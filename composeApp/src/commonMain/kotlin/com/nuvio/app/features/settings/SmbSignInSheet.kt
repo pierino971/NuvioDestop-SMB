@@ -69,6 +69,8 @@ import nuvio.composeapp.generated.resources.servers_error_unreachable
 import nuvio.composeapp.generated.resources.servers_error_unsupported
 import nuvio.composeapp.generated.resources.smb_address
 import nuvio.composeapp.generated.resources.smb_address_hint
+import nuvio.composeapp.generated.resources.smb_auto_add_saved
+import nuvio.composeapp.generated.resources.smb_auto_add_saved_description
 import nuvio.composeapp.generated.resources.smb_browse_empty
 import nuvio.composeapp.generated.resources.smb_browse_subfolders
 import nuvio.composeapp.generated.resources.smb_browse_up
@@ -120,6 +122,9 @@ internal fun SmbSignInSheet(
     var username by rememberSaveable { mutableStateOf(initialSplit.second) }
     var password by remember { mutableStateOf("") }
     var domain by rememberSaveable { mutableStateOf(initialSplit.first) }
+    var autoAddToSaved by rememberSaveable {
+        mutableStateOf(existingConnection?.let { provider.isAutoAddToSavedEnabled(it.id) } ?: true)
+    }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<ServerFailure?>(null) }
 
@@ -247,6 +252,7 @@ internal fun SmbSignInSheet(
                         guest = username.isBlank() && password.isBlank(),
                         displayName = displayName.trim(),
                         customFolders = folders,
+                        autoAddToSaved = autoAddToSaved,
                     )
                 }
                 password = ""
@@ -446,6 +452,33 @@ internal fun SmbSignInSheet(
                                 )
                             }
                         }
+                    }
+                    Spacer(modifier = Modifier.height(NuvioTokens.Space.s16))
+                    HorizontalDivider(color = tokens.colors.borderSubtle)
+                    Spacer(modifier = Modifier.height(NuvioTokens.Space.s12))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = stringResource(Res.string.smb_auto_add_saved),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = tokens.colors.textPrimary,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = stringResource(Res.string.smb_auto_add_saved_description),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.colors.textMuted,
+                            )
+                        }
+                        Switch(
+                            checked = autoAddToSaved,
+                            enabled = !busy,
+                            onCheckedChange = { autoAddToSaved = it },
+                        )
                     }
                     SignInErrorText(error?.smbSignInMessage(provider))
                     Spacer(modifier = Modifier.height(NuvioTokens.Space.s20))

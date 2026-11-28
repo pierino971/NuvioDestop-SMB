@@ -142,5 +142,8 @@
     <string name="smb_index_summary">%1$d movies · %2$d series · %3$d episodes indexed</string>
     <string name="smb_index_empty">Not indexed yet. Open a library or tap Re-index library.</string>
     <string name="smb_reindex_done">Indexed %1$d movies and %2$d series.</string>
+    <string name="smb_reindex_done_saved">Indexed %1$d movies and %2$d series (added to Saved).</string>
+    <string name="smb_auto_add_saved">Add to Saved automatically</string>
+    <string name="smb_auto_add_saved_description">Automatically add indexed movies and TV shows from this share to your Saved library.</string>
     <string name="smb_error_address">Enter a valid SMB address including host and share name (e.g. smb://192.168.1.10/Media).</string>
 </resources>

@@ -5,6 +5,7 @@ import com.nuvio.app.features.details.MetaPerson
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.PosterShape
+import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.servers.ServerCandidate
 import com.nuvio.app.features.servers.ServerItemDetails
 import com.nuvio.app.features.servers.ServerItemRef
@@ -54,6 +55,46 @@ internal class SmbMapper(
         ),
         externalIds = series.externalIds.toTrackingExternalIds(),
     )
+
+    fun movieLibraryItem(movie: SmbIndexedMovie, savedAtEpochMs: Long): LibraryItem {
+        val trackingIds = movie.externalIds.toTrackingExternalIds()
+        return LibraryItem(
+            id = ref(movie.id),
+            type = ServerMediaKind.MOVIE.contentType,
+            name = movie.displayTitle,
+            poster = movie.metadata.posterUrl ?: resolveLocalArtUrl(movie.localPosterPath),
+            banner = movie.metadata.backdropUrl ?: resolveLocalArtUrl(movie.localBackdropPath),
+            logo = movie.metadata.logoUrl ?: resolveLocalArtUrl(movie.localLogoPath),
+            description = movie.metadata.overview,
+            releaseInfo = movie.displayYear?.toString(),
+            imdbRating = movie.metadata.rating?.formatRating(),
+            genres = movie.metadata.genres,
+            posterShape = PosterShape.Poster,
+            imdbId = trackingIds.imdb,
+            tmdbId = trackingIds.tmdb?.takeIf { it in 1L..Int.MAX_VALUE }?.toInt(),
+            savedAtEpochMs = savedAtEpochMs,
+        )
+    }
+
+    fun seriesLibraryItem(series: SmbIndexedSeries, savedAtEpochMs: Long): LibraryItem {
+        val trackingIds = series.externalIds.toTrackingExternalIds()
+        return LibraryItem(
+            id = ref(series.id),
+            type = ServerMediaKind.SERIES.contentType,
+            name = series.displayTitle,
+            poster = series.metadata.posterUrl ?: resolveLocalArtUrl(series.localPosterPath),
+            banner = series.metadata.backdropUrl ?: resolveLocalArtUrl(series.localBackdropPath),
+            logo = series.metadata.logoUrl ?: resolveLocalArtUrl(series.localLogoPath),
+            description = series.metadata.overview,
+            releaseInfo = series.releaseInfo(),
+            imdbRating = series.metadata.rating?.formatRating(),
+            genres = series.metadata.genres,
+            posterShape = PosterShape.Poster,
+            imdbId = trackingIds.imdb,
+            tmdbId = trackingIds.tmdb?.takeIf { it in 1L..Int.MAX_VALUE }?.toInt(),
+            savedAtEpochMs = savedAtEpochMs,
+        )
+    }
 
     fun movieDetails(movie: SmbIndexedMovie): ServerItemDetails {
         val externalIds = movie.externalIds.toTrackingExternalIds()

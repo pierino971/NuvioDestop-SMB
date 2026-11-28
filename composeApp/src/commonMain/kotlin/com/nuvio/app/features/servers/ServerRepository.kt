@@ -279,12 +279,18 @@ object ServerRepository {
     }
 
     fun setLibrarySelected(connectionId: String, libraryId: String, selected: Boolean) {
+        var isSmb = false
         updateConnection(connectionId) { connection ->
+            isSmb = connection.providerId == SmbProvider.ID
             val updated = provider(connection)?.updateLibrarySelection(connection.libraries, libraryId, selected)
                 ?: connection.libraries.map {
                     if (it.id == libraryId) it.copy(selected = selected) else it
                 }
             connection.copy(libraries = updated)
+        }
+        if (isSmb) {
+            val smbProvider = (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
+            scope.launch { runCatching { smbProvider.onConnectionStateChanged(connectionId) } }
         }
     }
 
@@ -297,7 +303,15 @@ object ServerRepository {
     }
 
     fun setEnabled(connectionId: String, enabled: Boolean) {
-        updateConnection(connectionId) { it.copy(enabled = enabled) }
+        var isSmb = false
+        updateConnection(connectionId) { connection ->
+            isSmb = connection.providerId == SmbProvider.ID
+            connection.copy(enabled = enabled)
+        }
+        if (isSmb) {
+            val smbProvider = (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
+            scope.launch { runCatching { smbProvider.onConnectionStateChanged(connectionId) } }
+        }
     }
 
     fun remove(connectionId: String) {
@@ -433,6 +447,11 @@ object ServerRepository {
         runCatching {
             ServerStorage.read(syncKey(profileId))?.let { json.decodeFromString(ServerSyncState.serializer(), it) }
         }.getOrNull() ?: ServerSyncState()
+
+    internal fun tokenFor(connectionId: String): String? {
+        val connection = connection(connectionId) ?: return null
+        return token(connection.credentialRef)
+    }
 
     private fun token(ref: String): String? = synchronized(lock) {
         tokens[ref] ?: readCredential(ref)?.also { tokens[ref] = it }

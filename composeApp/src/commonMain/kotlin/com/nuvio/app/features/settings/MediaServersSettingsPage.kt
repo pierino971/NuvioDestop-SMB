@@ -77,7 +77,7 @@ internal fun LazyListScope.mediaServersSettingsContent(
                     SettingsNavigationRow(
                         title = connection.name,
                         description = connection.statusText(uiState.failures[connection.id]),
-                        icon = Icons.Rounded.Dns,
+                        icon = if (connection.providerId == SmbProvider.ID) Icons.Rounded.FolderShared else Icons.Rounded.Dns,
                         isTablet = isTablet,
                         onClick = { open(connection) },
                     )

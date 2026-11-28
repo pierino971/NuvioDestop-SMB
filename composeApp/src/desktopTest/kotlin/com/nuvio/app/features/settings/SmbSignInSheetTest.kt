@@ -108,6 +108,9 @@ class SmbSignInSheetTest {
             compose.onAllNodesWithText("Browse").fetchSemanticsNodes().size >= 2
         }
 
+        // Add to Saved automatically toggle is shown on Step 2 and defaults to ON
+        compose.onNodeWithText("Add to Saved automatically").assertIsDisplayed()
+
         // Connect & index
         compose.onNodeWithText("Connect & index").performClick()
         compose.waitUntil(timeoutMillis = 5_000L) { connected != null }
@@ -116,6 +119,7 @@ class SmbSignInSheetTest {
         assertEquals("Living Room NAS", result.name)
         assertEquals("smb://192.168.1.99/Media", result.address)
         assertEquals(listOf("Movies", "TV Shows"), result.libraries.map { it.name })
+        assertTrue(provider.isAutoAddToSavedEnabled(result.id))
     }
 
     @Test

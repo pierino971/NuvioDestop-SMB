@@ -2,6 +2,7 @@ package com.nuvio.app.features.library
 
 import com.nuvio.app.features.library.sync.LibraryDeltaEvent
 import com.nuvio.app.features.library.sync.LibrarySyncKey
+import com.nuvio.app.features.servers.ServerItemRef
 
 internal data class LibrarySnapshotReconciliation(
     val itemsByKey: MutableMap<String, LibraryItem>,
@@ -30,6 +31,13 @@ internal fun reconcileLibrarySnapshot(
     pendingDeletes.keys.forEach(serverItemsByKey::remove)
     pendingUpserts.keys.forEach { key ->
         localItemsByKey[key]?.let { item -> serverItemsByKey[key] = item }
+    }
+    // Device-local server items (e.g. auto-saved SMB library items) are excluded from cloud sync
+    // and must survive cloud snapshot reconciliation unless explicitly deleted locally.
+    localItemsByKey.forEach { (key, item) ->
+        if (ServerItemRef.isServerId(item.id) && key !in pendingDeletes) {
+            serverItemsByKey[key] = item
+        }
     }
 
     return LibrarySnapshotReconciliation(

@@ -1,6 +1,10 @@
 package com.nuvio.app.features.servers.smb
 
 import com.nuvio.app.features.catalog.CatalogTarget
+import com.nuvio.app.features.library.LibraryItem
+import com.nuvio.app.features.library.LibraryRepository
+import com.nuvio.app.features.library.libraryItemKey
+import com.nuvio.app.features.library.reconcileLibrarySnapshot
 import com.nuvio.app.features.servers.MatchRequest
 import com.nuvio.app.features.servers.ServerCatalog
 import com.nuvio.app.features.servers.ServerException
@@ -283,6 +287,8 @@ class SmbProviderIntegrationTest {
         )
         assertEquals(1, matched?.size)
         assertEquals(ServerItemRef.parse(dune.preview.id)!!.itemId, matched?.single()?.itemId)
+
+        provider.signOut(session)
     }
 
     @Test
@@ -486,7 +492,16 @@ class SmbProviderIntegrationTest {
             indexStorageClear = {},
         )
 
-        val signIn = offlineProvider.signIn("smb://nas/Share", "", "")
+        val signIn = offlineProvider.signIn(
+            address = "smb://nas/Share",
+            username = "",
+            password = "",
+            domain = "",
+            guest = true,
+            displayName = "Share",
+            customFolders = emptyList(),
+            autoAddToSaved = false,
+        )
         val flatLib = ServerLibrary("Flat", "Flat", ServerMediaKind.MOVIE, selected = true)
         val session = ServerSession(
             connection = com.nuvio.app.features.servers.ServerConnection(
@@ -555,6 +570,9 @@ class SmbProviderIntegrationTest {
                 ),
             ),
         )
+
+        provider.signOut(tvSession)
+        offlineProvider.signOut(session)
     }
 
     @Test
@@ -740,6 +758,112 @@ class SmbProviderIntegrationTest {
         installedConnectionIds.remove(connection.id)
         assertNull(storage[connection.id])
         assertNull(provider.indexSummary(connection.id))
+    }
+
+    @Test
+    fun autoAddsIndexedSmbItemsToSavedLibraryPreservesOnCloudPullAndCleansUpOnDisableOrRemoval() = runTest {
+        val transport = FakeSmbTransport(
+            files = linkedMapOf(
+                "Movies/The Matrix (1999)/The.Matrix.1999.1080p.mkv" to FakeFile(size = 10_000_000_000L),
+                "Movies/Inception (2010)/Inception.2010.1080p.mkv" to FakeFile(size = 8_000_000_000L),
+                "Movies/Inception (2010)/poster.jpg" to FakeFile(size = 50_000L),
+                "TV Shows/Breaking Bad (2008)/Season 01/Breaking.Bad.S01E01.mkv" to FakeFile(size = 4_000_000_000L),
+            ),
+        )
+        val storage = mutableMapOf<String, String>()
+        var clock = 1_700_000_000_000L
+        val provider = SmbProvider(
+            transport = transport,
+            enricher = SmbMetadataEnricher(apiKeyProvider = { "" }),
+            indexStorageRead = storage::get,
+            indexStorageWrite = { k, v -> if (v == null) storage.remove(k) else storage[k] = v },
+            indexStorageClear = storage::clear,
+            nowMs = { clock },
+        )
+        ServerProviders.registered.removeAll { it.id == SmbProvider.ID }
+        ServerProviders.registered += provider
+
+        // Default autoAddToSaved = true
+        val connection = ServerRepository.connect(provider) {
+            provider.signIn(
+                address = "smb://nas.local/Media",
+                username = "",
+                password = "",
+                domain = "",
+                guest = true,
+                displayName = "Media NAS",
+                customFolders = listOf(
+                    SmbFolderConfig("Movies", "Movies", ServerMediaKind.MOVIE, selected = true),
+                    SmbFolderConfig("TV Shows", "TV Shows", ServerMediaKind.SERIES, selected = true),
+                ),
+            )
+        }
+        installedConnectionIds += connection.id
+        assertTrue(provider.isAutoAddToSavedEnabled(connection.id))
+
+        // Re-index -> movies & series are automatically added to LibraryRepository (Saved)!
+        provider.reindex(connection.id)
+        val savedItems = LibraryRepository.uiState.value.items
+            .filter { ServerItemRef.parse(it.id)?.connectionId == connection.id }
+        assertEquals(setOf("Breaking Bad", "Inception", "The Matrix"), savedItems.map { it.name }.toSet())
+        val inception = savedItems.first { it.name == "Inception" }
+        assertEquals("movie", inception.type)
+        assertTrue(inception.poster?.startsWith("http://127.0.0.1:") == true)
+        assertEquals(clock, inception.savedAtEpochMs)
+        assertTrue(LibraryRepository.isSaved(inception.id, inception.type))
+
+        // Cloud snapshot reconciliation MUST preserve device-local SMB items!
+        val localMap = savedItems.associateBy { libraryItemKey(it.id, it.type) }
+        val cloudItem = LibraryItem(
+            id = "tt0133093",
+            type = "movie",
+            name = "Cloud Matrix",
+            savedAtEpochMs = 1_600_000_000_000L,
+        )
+        val reconciled = reconcileLibrarySnapshot(
+            serverItems = listOf(cloudItem),
+            localItemsByKey = localMap,
+            pendingUpsertKeysByKey = emptyMap(),
+            pendingDeleteKeysByKey = emptyMap(),
+        )
+        assertTrue(libraryItemKey(inception.id, inception.type) in reconciled.itemsByKey)
+        assertTrue(libraryItemKey(cloudItem.id, cloudItem.type) in reconciled.itemsByKey)
+
+        // Removing a movie on NAS and re-indexing removes it from Saved while keeping unchanged savedAtEpochMs
+        clock += 60_000L
+        transport.files.remove("Movies/The Matrix (1999)/The.Matrix.1999.1080p.mkv")
+        provider.reindex(connection.id)
+        val afterDelete = LibraryRepository.uiState.value.items
+            .filter { ServerItemRef.parse(it.id)?.connectionId == connection.id }
+        assertEquals(setOf("Breaking Bad", "Inception"), afterDelete.map { it.name }.toSet())
+        assertEquals(1_700_000_000_000L, afterDelete.first { it.name == "Inception" }.savedAtEpochMs)
+
+        // Turning autoAddToSaved OFF removes this connection's items from Saved
+        provider.setAutoAddToSaved(connection.id, false)
+        assertFalse(provider.isAutoAddToSavedEnabled(connection.id))
+        assertTrue(
+            LibraryRepository.uiState.value.items
+                .none { ServerItemRef.parse(it.id)?.connectionId == connection.id },
+        )
+
+        // Turning autoAddToSaved back ON restores them from the cached index immediately
+        provider.setAutoAddToSaved(connection.id, true)
+        assertTrue(provider.isAutoAddToSavedEnabled(connection.id))
+        assertEquals(
+            setOf("Breaking Bad", "Inception"),
+            LibraryRepository.uiState.value.items
+                .filter { ServerItemRef.parse(it.id)?.connectionId == connection.id }
+                .map { it.name }
+                .toSet(),
+        )
+
+        // Removing the SMB connection cleans up all its auto-saved items
+        ServerRepository.remove(connection.id)
+        installedConnectionIds.remove(connection.id)
+        assertTrue(
+            LibraryRepository.uiState.value.items
+                .none { ServerItemRef.parse(it.id)?.connectionId == connection.id },
+        )
     }
 
     private data class FakeFile(

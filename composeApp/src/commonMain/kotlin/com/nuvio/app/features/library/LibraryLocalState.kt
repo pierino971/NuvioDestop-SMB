@@ -3,6 +3,7 @@ package com.nuvio.app.features.library
 import com.nuvio.app.features.library.sync.LibraryDeltaEvent
 import com.nuvio.app.features.library.sync.LibrarySyncKey
 import com.nuvio.app.features.library.sync.toLibrarySyncKey
+import com.nuvio.app.features.servers.ServerItemRef
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.Job
@@ -310,6 +311,52 @@ internal class LibraryLocalState {
         if (removedItem != null) {
             pendingUpsertKeysByKey.remove(key)
             pendingDeleteKeysByKey[key] = removedItem.toLibrarySyncKey()
+            revision += 1L
+            contentRevision += 1L
+        }
+        LibraryLocalMutation(
+            snapshot = snapshotLocked(),
+            affectedCount = affectedCount,
+        )
+    }
+
+    /**
+     * Atomically replaces all device-local [LibraryItem] entries belonging to [connectionId]
+     * without queuing any cloud sync upserts or deletes.
+     */
+    fun replaceServerConnectionItems(
+        connectionId: String,
+        items: List<LibraryItem>,
+    ): LibraryLocalMutation = synchronized(lock) {
+        val incomingByKey = items.associateBy { libraryItemKey(it.id, it.type) }
+        val existingConnectionKeys = itemsById.entries
+            .filter { (_, item) -> ServerItemRef.parse(item.id)?.connectionId == connectionId }
+            .map { it.key }
+
+        var affectedCount = 0
+        for (existingKey in existingConnectionKeys) {
+            if (existingKey !in incomingByKey) {
+                itemsById.remove(existingKey)
+                pendingUpsertKeysByKey.remove(existingKey)
+                pendingDeleteKeysByKey.remove(existingKey)
+                affectedCount++
+            }
+        }
+        for ((key, item) in incomingByKey) {
+            val existing = itemsById[key]
+            val nextItem = if (existing != null) {
+                item.copy(savedAtEpochMs = existing.savedAtEpochMs)
+            } else {
+                item
+            }
+            if (existing != nextItem) {
+                itemsById[key] = nextItem
+                pendingUpsertKeysByKey.remove(key)
+                pendingDeleteKeysByKey.remove(key)
+                affectedCount++
+            }
+        }
+        if (affectedCount > 0) {
             revision += 1L
             contentRevision += 1L
         }

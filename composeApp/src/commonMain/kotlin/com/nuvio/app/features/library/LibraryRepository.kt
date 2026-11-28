@@ -368,6 +368,23 @@ object LibraryRepository {
         pushToServer(snapshot)
     }
 
+    internal fun syncServerConnectionItems(connectionId: String, items: List<LibraryItem>) {
+        ensureLoaded()
+        val result = localState.replaceServerConnectionItems(connectionId, items)
+        if (result.affectedCount > 0) {
+            log.i {
+                "Synced device-local server items connection=$connectionId " +
+                    "count=${items.size} affected=${result.affectedCount} profile=${result.snapshot.token.profileId}"
+            }
+            persist(result.snapshot)
+            publish()
+        }
+    }
+
+    internal fun removeServerConnectionItems(connectionId: String) {
+        syncServerConnectionItems(connectionId, emptyList())
+    }
+
     fun remove(id: String) {
         ensureLoaded()
         val removedType = if (AddonEventDispatcher.hasEnabledAddonFor(ADDON_LIBRARY_RESOURCE)) savedItem(id)?.type else null

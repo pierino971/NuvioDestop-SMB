@@ -231,6 +231,7 @@ internal data class SmbCredentials(
     val domain: String = "",
     val guest: Boolean = false,
     val customFolders: List<SmbFolderConfig> = emptyList(),
+    val autoAddToSaved: Boolean = true,
 ) {
     val isGuest: Boolean
         get() = guest || (username.isBlank() && password.isBlank())
@@ -271,6 +272,7 @@ internal data class SmbCredentials(
             domain: String = "",
             guest: Boolean = false,
             customFolders: List<SmbFolderConfig> = emptyList(),
+            autoAddToSaved: Boolean = true,
         ): SmbCredentials {
             val trimmedUser = username.trim()
             val trimmedDomain = domain.trim()
@@ -286,6 +288,7 @@ internal data class SmbCredentials(
                 domain = if (effectiveGuest) "" else parsedDomain,
                 guest = effectiveGuest,
                 customFolders = customFolders,
+                autoAddToSaved = autoAddToSaved,
             )
         }
     }

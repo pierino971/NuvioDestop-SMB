@@ -1,6 +1,8 @@
 package com.nuvio.app.features.servers.smb
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.features.library.LibraryItem
+import com.nuvio.app.features.library.LibraryRepository
 import com.nuvio.app.features.servers.ServerCandidate
 import com.nuvio.app.features.servers.ServerCapability
 import com.nuvio.app.features.servers.ServerEpisode
@@ -43,6 +45,12 @@ internal class SmbProvider(
     private val indexStorageWrite: (String, String?) -> Unit = SmbIndexStorage::write,
     private val indexStorageClear: () -> Unit = SmbIndexStorage::clearAll,
     private val nowMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    private val syncSavedItems: (String, List<LibraryItem>) -> Unit = { connectionId, items ->
+        LibraryRepository.syncServerConnectionItems(connectionId, items)
+    },
+    private val removeSavedItems: (String) -> Unit = { connectionId ->
+        LibraryRepository.removeServerConnectionItems(connectionId)
+    },
 ) : ServerProvider {
     constructor(
         transport: SmbTransport,
@@ -51,6 +59,12 @@ internal class SmbProvider(
         indexStorageWrite: (String, String?) -> Unit = SmbIndexStorage::write,
         indexStorageClear: () -> Unit = SmbIndexStorage::clearAll,
         nowMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+        syncSavedItems: (String, List<LibraryItem>) -> Unit = { connectionId, items ->
+            LibraryRepository.syncServerConnectionItems(connectionId, items)
+        },
+        removeSavedItems: (String) -> Unit = { connectionId ->
+            LibraryRepository.removeServerConnectionItems(connectionId)
+        },
     ) : this(
         transportProvider = { transport },
         enricher = enricher,
@@ -58,6 +72,8 @@ internal class SmbProvider(
         indexStorageWrite = indexStorageWrite,
         indexStorageClear = indexStorageClear,
         nowMs = nowMs,
+        syncSavedItems = syncSavedItems,
+        removeSavedItems = removeSavedItems,
     )
 
     private val log = Logger.withTag("SmbProvider")
@@ -122,6 +138,7 @@ internal class SmbProvider(
             guest = username.isBlank() && password.isBlank(),
             displayName = "",
             customFolders = emptyList(),
+            autoAddToSaved = true,
         )
 
     suspend fun signIn(
@@ -132,6 +149,7 @@ internal class SmbProvider(
         guest: Boolean,
         displayName: String,
         customFolders: List<SmbFolderConfig>,
+        autoAddToSaved: Boolean = true,
     ): ServerSignIn {
         requireSupported()
         val parsed = SmbLocation.parse(address)
@@ -146,6 +164,7 @@ internal class SmbProvider(
             customFolders = customFolders.map { folder ->
                 folder.copy(path = normalizeSmbRelativePath(folder.path))
             }.distinctBy { it.path.lowercase() },
+            autoAddToSaved = autoAddToSaved,
         )
         val check = transport.testConnection(parsed.location, credentials)
         val name = displayName.trim().ifEmpty { check.serverName.ifBlank { parsed.location.defaultDisplayName } }
@@ -637,6 +656,7 @@ internal class SmbProvider(
             localArtUrls.keys.removeAll { it.startsWith("$connectionId|") }
         }
         runCatching { indexStorageWrite(connectionId, null) }
+        removeSavedItems(connectionId)
         _progress.update { it - connectionId }
         _summaries.update { it - connectionId }
     }
@@ -669,6 +689,102 @@ internal class SmbProvider(
         val summary = loaded.summary()
         _summaries.update { it + (connectionId to summary) }
         return summary
+    }
+
+    fun isAutoAddToSavedEnabled(connectionId: String): Boolean {
+        val rawToken = ServerRepository.tokenFor(connectionId) ?: return true
+        return runCatching { SmbCredentials.decode(rawToken).autoAddToSaved }.getOrDefault(true)
+    }
+
+    suspend fun setAutoAddToSaved(connectionId: String, enabled: Boolean) {
+        val connection = ServerRepository.connection(connectionId)
+            ?: throw ServerException(ServerFailure.NOT_FOUND)
+        val rawToken = ServerRepository.tokenFor(connectionId)
+            ?: throw ServerException(ServerFailure.AUTH_REQUIRED)
+        val credentials = SmbCredentials.decode(rawToken)
+        if (credentials.autoAddToSaved != enabled) {
+            ServerRepository.store(connection, credentials.copy(autoAddToSaved = enabled).encode())
+        }
+        if (!enabled || !connection.enabled) {
+            removeSavedItems(connectionId)
+            return
+        }
+        val current = loadOrCreateIndex(connectionId)
+        val selectedMissing = connection.selectedLibraries.any { it.id !in current.libraries }
+        if (current.libraries.isEmpty() || selectedMissing) {
+            reindex(connectionId)
+        } else {
+            val session = ServerRepository.session(connectionId) ?: return
+            syncIndexToSavedIfEnabled(session, current)
+        }
+    }
+
+    suspend fun onConnectionStateChanged(connectionId: String) {
+        val connection = ServerRepository.connection(connectionId)
+        val session = ServerRepository.session(connectionId)
+        if (connection == null || !connection.enabled || session == null) {
+            removeSavedItems(connectionId)
+            return
+        }
+        val credentials = runCatching { SmbCredentials.decode(session.token) }.getOrNull() ?: return
+        if (!credentials.autoAddToSaved) {
+            removeSavedItems(connectionId)
+            return
+        }
+        val current = loadOrCreateIndex(connectionId)
+        if (current.libraries.isNotEmpty()) {
+            syncIndexToSavedIfEnabled(session, current)
+        }
+    }
+
+    internal suspend fun syncIndexToSavedIfEnabled(
+        session: ServerSession,
+        index: SmbConnectionIndex,
+    ) {
+        val connectionId = session.connection.id
+        val credentials = runCatching { SmbCredentials.decode(session.token) }.getOrNull() ?: return
+        if (!session.connection.enabled || !credentials.autoAddToSaved) {
+            removeSavedItems(connectionId)
+            return
+        }
+        val selectedLibs = session.connection.selectedLibraries.mapNotNull { lib ->
+            index.libraries[lib.id]?.let { indexed -> lib.kind to indexed }
+        }
+        val movies = mutableListOf<SmbIndexedMovie>()
+        val series = mutableListOf<SmbIndexedSeries>()
+        val seenMovieIds = mutableSetOf<String>()
+        val seenSeriesIds = mutableSetOf<String>()
+        for ((kind, indexed) in selectedLibs) {
+            if (kind != ServerMediaKind.SERIES) {
+                for (movie in indexed.movies) {
+                    if (seenMovieIds.add(movie.id)) movies += movie
+                }
+            }
+            if (kind != ServerMediaKind.MOVIE) {
+                for (show in indexed.series) {
+                    if (seenSeriesIds.add(show.id)) series += show
+                }
+            }
+        }
+        val artPaths = buildList {
+            movies.forEach { m ->
+                if (m.metadata.posterUrl == null) m.localPosterPath?.let(::add)
+                if (m.metadata.backdropUrl == null) m.localBackdropPath?.let(::add)
+                if (m.metadata.logoUrl == null) m.localLogoPath?.let(::add)
+            }
+            series.forEach { s ->
+                if (s.metadata.posterUrl == null) s.localPosterPath?.let(::add)
+                if (s.metadata.backdropUrl == null) s.localBackdropPath?.let(::add)
+                if (s.metadata.logoUrl == null) s.localLogoPath?.let(::add)
+            }
+        }
+        val mapper = mapperFor(session, artPaths)
+        val savedAt = nowMs()
+        val libraryItems = buildList(movies.size + series.size) {
+            movies.forEach { add(mapper.movieLibraryItem(it, savedAt)) }
+            series.forEach { add(mapper.seriesLibraryItem(it, savedAt)) }
+        }
+        syncSavedItems(connectionId, libraryItems)
     }
 
     suspend fun reindex(connectionId: String): SmbIndexSummary {
@@ -718,6 +834,7 @@ internal class SmbProvider(
                         libraries = current.libraries + (library.id to updatedLibrary),
                     )
                     saveIndex(connectionId, updatedIndex)
+                    syncIndexToSavedIfEnabled(session, updatedIndex)
                 }
                 updatedLibrary
             } finally {
@@ -774,6 +891,7 @@ internal class SmbProvider(
                 )
                 if (generationOf(connectionId) == startedGeneration) {
                     saveIndex(connectionId, index)
+                    syncIndexToSavedIfEnabled(session, index)
                 }
                 index
             } finally {

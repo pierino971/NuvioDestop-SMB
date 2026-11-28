@@ -64,12 +64,15 @@ import nuvio.composeapp.generated.resources.servers_signed_in_as
 import nuvio.composeapp.generated.resources.servers_status_auth
 import nuvio.composeapp.generated.resources.servers_status_disabled
 import nuvio.composeapp.generated.resources.servers_status_unreachable
+import nuvio.composeapp.generated.resources.smb_auto_add_saved
+import nuvio.composeapp.generated.resources.smb_auto_add_saved_description
 import nuvio.composeapp.generated.resources.smb_index_empty
 import nuvio.composeapp.generated.resources.smb_index_enriching
 import nuvio.composeapp.generated.resources.smb_index_scanning
 import nuvio.composeapp.generated.resources.smb_index_summary
 import nuvio.composeapp.generated.resources.smb_reindex_description
 import nuvio.composeapp.generated.resources.smb_reindex_done
+import nuvio.composeapp.generated.resources.smb_reindex_done_saved
 import nuvio.composeapp.generated.resources.smb_reindex_library
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
@@ -124,6 +127,14 @@ private fun MediaServerSettingsBody(
     val smbProgress = if (smbProvider != null) smbProgressMap[connection.id] else null
     val smbSummary = remember(smbProvider, connection.id, smbSummariesMap) {
         smbProvider?.indexSummary(connection.id)
+    }
+    var autoAddToSaved by remember(connection.id, smbProvider) {
+        mutableStateOf(smbProvider?.isAutoAddToSavedEnabled(connection.id) ?: true)
+    }
+    LaunchedEffect(connection.id, connection.libraries, connection.enabled, smbProvider) {
+        if (smbProvider != null) {
+            autoAddToSaved = smbProvider.isAutoAddToSavedEnabled(connection.id)
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(tokens.spacing.listGap)) {
@@ -216,6 +227,27 @@ private fun MediaServerSettingsBody(
                     onCheckedChange = { ServerRepository.setImportWatchState(connection.id, it) },
                 )
             }
+            if (smbProvider != null) {
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsSwitchRow(
+                    title = stringResource(Res.string.smb_auto_add_saved),
+                    description = stringResource(Res.string.smb_auto_add_saved_description),
+                    checked = autoAddToSaved,
+                    enabled = connection.enabled && !reindexing && smbProgress == null,
+                    isTablet = isTablet,
+                    onCheckedChange = { checked ->
+                        autoAddToSaved = checked
+                        scope.launch {
+                            runCatching { smbProvider.setAutoAddToSaved(connection.id, checked) }
+                                .onFailure { if (it is CancellationException) throw it }
+                                .onFailure {
+                                    autoAddToSaved = smbProvider.isAutoAddToSavedEnabled(connection.id)
+                                    NuvioToastController.show(getString(it.serverFailure().message()))
+                                }
+                        }
+                    },
+                )
+            }
         }
 
         SettingsSection(
@@ -269,9 +301,12 @@ private fun MediaServerSettingsBody(
                         scope.launch {
                             runCatching { smbProvider.reindex(connection.id) }
                                 .onSuccess { summary ->
-                                    NuvioToastController.show(
-                                        getString(Res.string.smb_reindex_done, summary.movieCount, summary.seriesCount),
-                                    )
+                                    val msg = if (autoAddToSaved) {
+                                        getString(Res.string.smb_reindex_done_saved, summary.movieCount, summary.seriesCount)
+                                    } else {
+                                        getString(Res.string.smb_reindex_done, summary.movieCount, summary.seriesCount)
+                                    }
+                                    NuvioToastController.show(msg)
                                 }
                                 .onFailure { if (it is CancellationException) throw it }
                                 .onFailure { NuvioToastController.show(getString(it.serverFailure().message())) }
