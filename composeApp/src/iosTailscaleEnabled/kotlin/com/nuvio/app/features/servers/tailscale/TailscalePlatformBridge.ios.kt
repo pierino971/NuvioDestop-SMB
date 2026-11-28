@@ -39,9 +39,9 @@ internal actual object TailscalePlatformBridge {
             val stateDir = "$appSupport/tailscale"
             NSFileManager.defaultManager.createDirectoryAtPath(
                 stateDir,
-                withIntermediateDirectories = true,
-                attributes = null,
-                error = null,
+                true,
+                null,
+                null,
             )
             val ptr = nuvio_tsbridge_start(stateDir)
                 ?: error("Failed to start embedded Tailscale bridge.")

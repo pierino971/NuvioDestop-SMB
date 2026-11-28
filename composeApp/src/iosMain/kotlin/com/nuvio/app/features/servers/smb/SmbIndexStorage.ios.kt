@@ -11,6 +11,7 @@ import platform.Foundation.NSSearchPathForDirectoriesInDomains
 import platform.Foundation.NSString
 import platform.Foundation.NSUTF8StringEncoding
 import platform.Foundation.NSUserDomainMask
+import platform.Foundation.create
 import platform.Foundation.stringWithContentsOfFile
 import platform.Foundation.writeToFile
 
@@ -37,8 +38,7 @@ internal actual object SmbIndexStorage {
     actual fun read(connectionId: String): String? = synchronized(lock) {
         val path = filePath(connectionId)
         if (!NSFileManager.defaultManager.fileExistsAtPath(path)) return@synchronized null
-        @Suppress("CAST_NEVER_SUCCEEDS")
-        NSString.stringWithContentsOfFile(path, encoding = NSUTF8StringEncoding, error = null) as? String
+        NSString.stringWithContentsOfFile(path, NSUTF8StringEncoding, null)
     }
 
     actual fun write(connectionId: String, value: String?) {
@@ -47,22 +47,21 @@ internal actual object SmbIndexStorage {
             val path = filePath(connectionId)
             if (value == null) {
                 if (fm.fileExistsAtPath(path)) {
-                    fm.removeItemAtPath(path, error = null)
+                    fm.removeItemAtPath(path, null)
                 }
                 return
             }
             fm.createDirectoryAtPath(
                 indexDir(),
-                withIntermediateDirectories = true,
-                attributes = null,
-                error = null,
+                true,
+                null,
+                null,
             )
-            @Suppress("CAST_NEVER_SUCCEEDS")
-            (value as NSString).writeToFile(
+            NSString.create(string = value).writeToFile(
                 path,
-                atomically = true,
-                encoding = NSUTF8StringEncoding,
-                error = null,
+                true,
+                NSUTF8StringEncoding,
+                null,
             )
         }
     }
@@ -72,7 +71,7 @@ internal actual object SmbIndexStorage {
             val dir = indexDir()
             val fm = NSFileManager.defaultManager
             if (fm.fileExistsAtPath(dir)) {
-                fm.removeItemAtPath(dir, error = null)
+                fm.removeItemAtPath(dir, null)
             }
         }
     }

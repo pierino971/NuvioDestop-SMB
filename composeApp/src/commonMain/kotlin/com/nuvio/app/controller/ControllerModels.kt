@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.concurrent.Volatile
+import kotlin.time.Clock
 
 /**
  * Standard Windows 11 Xbox controller button layout.
@@ -147,7 +149,7 @@ object ControllerManager {
     private var lastControllerInputEpochMs: Long = 0L
 
     fun notifyControllerInput(): Boolean {
-        lastControllerInputEpochMs = System.currentTimeMillis()
+        lastControllerInputEpochMs = Clock.System.now().toEpochMilliseconds()
         notifyNavigationInput()
         val transitioned = !_isControllerActive.value
         if (transitioned) {
@@ -158,7 +160,7 @@ object ControllerManager {
 
     /** Marks spatial navigation as active without enabling controller-only hint UI. */
     fun notifyNavigationInput(): Boolean {
-        lastControllerInputEpochMs = System.currentTimeMillis()
+        lastControllerInputEpochMs = Clock.System.now().toEpochMilliseconds()
         val transitioned = !_isNavigationActive.value
         if (transitioned) {
             _isNavigationActive.value = true
@@ -168,7 +170,7 @@ object ControllerManager {
 
     fun notifyMouseOrKeyboardInput() {
         // Guard against synthetic AWT mouse move events fired immediately during layout/cursor changes
-        val elapsed = System.currentTimeMillis() - lastControllerInputEpochMs
+        val elapsed = Clock.System.now().toEpochMilliseconds() - lastControllerInputEpochMs
         if (elapsed < 180L) return
         if (_isControllerActive.value) {
             _isControllerActive.value = false

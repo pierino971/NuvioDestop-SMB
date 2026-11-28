@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-char* nuvio_tsbridge_start(char* state_dir);
+char* nuvio_tsbridge_start(const char* state_dir);
 void nuvio_tsbridge_stop(void);
 void nuvio_tsbridge_free_string(char* str);
 
