@@ -27,7 +27,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -53,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -69,6 +72,8 @@ import com.nuvio.app.core.ui.NuvioNetworkOfflineCard
 import com.nuvio.app.core.ui.NuvioScreen
 import com.nuvio.app.core.ui.NuvioScreenHeader
 import com.nuvio.app.core.ui.NuvioShelfSection
+import com.nuvio.app.core.ui.NuvioStatusModal
+import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.NuvioViewAllPillSize
 import com.nuvio.app.core.ui.ScopedDisintegrationTracker
 import com.nuvio.app.core.ui.SkeletonBlock
@@ -99,10 +104,13 @@ import com.nuvio.app.features.watching.application.WatchingState
 import com.nuvio.app.core.poster.CustomPosterScreen
 import com.nuvio.app.core.poster.CustomPosterUrlRepository
 import com.nuvio.app.core.poster.withCustomPosterUrl
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import nuvio.composeapp.generated.resources.*
+import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
@@ -175,8 +183,20 @@ fun LibraryScreen(
     val libraryWatchedFilter = remember(libraryWatchedFilterName) {
         runCatching { LibraryWatchedFilter.valueOf(libraryWatchedFilterName) }.getOrDefault(LibraryWatchedFilter.ALL)
     }
+    var isUpdatingAll by remember { mutableStateOf(false) }
+    var isCleaningLibrary by remember { mutableStateOf(false) }
+    var showCleanConfirm by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+
+    val displayedServerShelves = remember(serverShelves, displaySettings.sortOption) {
+        val serverSort = effectiveServerSortOption(displaySettings.sortOption)
+        serverShelves?.map { shelf ->
+            val section = shelf.section ?: return@map shelf
+            shelf.copy(section = section.copy(items = sortMetaPreviews(section.items, serverSort)))
+        }
+    }
+    val effectiveCloudSort = effectiveCloudSortOption(displaySettings.sortOption)
 
     ScreenActivityEffect(listState) { screenActive ->
         if (!screenActive) listState.stopScroll()
@@ -402,12 +422,53 @@ fun LibraryScreen(
                                 }
                             },
                         )
-                        LibrarySourceSwitch(
+                        val activeSortOptions = when (sourceMode) {
+                            LibraryViewMode.Saved -> availableLibrarySortOptions(uiState.sourceMode)
+                            LibraryViewMode.Servers -> ServerLibrarySortOptions
+                            LibraryViewMode.Cloud -> CloudLibrarySortOptions
+                        }
+                        val activeSortOption = when (sourceMode) {
+                            LibraryViewMode.Saved -> visibleSortOption
+                            LibraryViewMode.Servers -> effectiveServerSortOption(displaySettings.sortOption)
+                            LibraryViewMode.Cloud -> effectiveCloudSort
+                        }
+                        LibrarySourceToolbar(
                             selectedMode = sourceMode,
                             showServers = hasServers,
                             onModeSelected = { mode ->
                                 sourceModeName = mode.name
                             },
+                            isUpdatingAll = isUpdatingAll,
+                            isCleaningLibrary = isCleaningLibrary,
+                            onUpdateAllClick = {
+                                if (isUpdatingAll || isCleaningLibrary) return@LibrarySourceToolbar
+                                isUpdatingAll = true
+                                coroutineScope.launch {
+                                    try {
+                                        val result = withContext(Dispatchers.Default) {
+                                            updateAllLibrarySources()
+                                        }
+                                        serverShelvesRequest++
+                                        val msg = if (result.failedSources > 0) {
+                                            getString(Res.string.library_update_all_partial, result.failedSources)
+                                        } else {
+                                            getString(Res.string.library_update_all_done)
+                                        }
+                                        NuvioToastController.show(msg)
+                                    } finally {
+                                        isUpdatingAll = false
+                                    }
+                                }
+                            },
+                            onCleanClick = {
+                                if (!isUpdatingAll && !isCleaningLibrary) {
+                                    showCleanConfirm = true
+                                }
+                            },
+                            sortOptions = activeSortOptions,
+                            selectedSortOption = activeSortOption,
+                            isServerOrCloudSort = sourceMode != LibraryViewMode.Saved,
+                            onSortSelected = LibraryDisplaySettingsRepository::setSortOption,
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
                         Spacer(modifier = Modifier.height(6.dp))
@@ -422,6 +483,7 @@ fun LibraryScreen(
                     selectedType = selectedType,
                     selectedCloudItemKey = selectedCloudItemKey,
                     searchQuery = cloudSearchQuery,
+                    sortOption = effectiveCloudSort,
                     onSearchQueryChange = {
                         cloudSearchQuery = it
                         selectedCloudItemKey = null
@@ -449,7 +511,7 @@ fun LibraryScreen(
                 )
             } else if (sourceMode == LibraryViewMode.Servers) {
                 serverLibraryContent(
-                    shelves = serverShelves,
+                    shelves = displayedServerShelves,
                     watchedKeys = watchedUiState.watchedKeys,
                     fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
                     onCatalogClick = onCatalogClick,
@@ -517,25 +579,27 @@ fun LibraryScreen(
                     }
 
                     else -> {
-                        item(
-                            key = "library-saved-controls:${uiState.sourceMode}:" +
-                                "${displaySettings.layoutMode}:$effectiveSortOption",
-                        ) {
-                            LibrarySavedControls(
-                                layoutMode = displaySettings.layoutMode,
-                                sourceMode = uiState.sourceMode,
-                                sortOption = effectiveSortOption,
-                                verticalProjection = verticalProjection,
-                                watchedFilter = libraryWatchedFilter,
-                                onSectionSelected = LibraryDisplaySettingsRepository::setSelectedSection,
-                                onTypeSelected = LibraryDisplaySettingsRepository::setSelectedType,
-                                onGenreSelected = { genre -> libraryGenre = genre },
-                                onYearSelected = { year -> libraryYear = year },
-                                onWatchedFilterSelected = { filter -> libraryWatchedFilterName = filter.name },
-                                onSortSelected = LibraryDisplaySettingsRepository::setSortOption,
-                                modifier = libraryContentTransitionModifier()
-                                    .padding(horizontal = 16.dp),
-                            )
+                        if (displaySettings.layoutMode == LibraryLayoutMode.VERTICAL) {
+                            item(
+                                key = "library-saved-controls:${uiState.sourceMode}:" +
+                                    "${displaySettings.layoutMode}:$effectiveSortOption",
+                            ) {
+                                LibrarySavedControls(
+                                    layoutMode = displaySettings.layoutMode,
+                                    sourceMode = uiState.sourceMode,
+                                    sortOption = effectiveSortOption,
+                                    verticalProjection = verticalProjection,
+                                    watchedFilter = libraryWatchedFilter,
+                                    onSectionSelected = LibraryDisplaySettingsRepository::setSelectedSection,
+                                    onTypeSelected = LibraryDisplaySettingsRepository::setSelectedType,
+                                    onGenreSelected = { genre -> libraryGenre = genre },
+                                    onYearSelected = { year -> libraryYear = year },
+                                    onWatchedFilterSelected = { filter -> libraryWatchedFilterName = filter.name },
+                                    onSortSelected = LibraryDisplaySettingsRepository::setSortOption,
+                                    modifier = libraryContentTransitionModifier()
+                                        .padding(horizontal = 16.dp),
+                                )
+                            }
                         }
                         when (displaySettings.layoutMode) {
                             LibraryLayoutMode.HORIZONTAL -> librarySections(
@@ -564,6 +628,42 @@ fun LibraryScreen(
             }
         }
     }
+
+    NuvioStatusModal(
+        title = stringResource(Res.string.library_clean_confirm_title),
+        message = stringResource(Res.string.library_clean_confirm_message),
+        isVisible = showCleanConfirm,
+        isBusy = isCleaningLibrary,
+        destructive = true,
+        confirmText = stringResource(Res.string.library_clean_confirm_action),
+        dismissText = stringResource(Res.string.action_cancel),
+        onConfirm = {
+            if (isCleaningLibrary) return@NuvioStatusModal
+            isCleaningLibrary = true
+            coroutineScope.launch {
+                try {
+                    val result = withContext(Dispatchers.Default) {
+                        cleanAllLibraryData()
+                    }
+                    serverShelvesRequest++
+                    showCleanConfirm = false
+                    val msg = if (result.removedItems > 0) {
+                        getString(Res.string.library_clean_done, result.removedItems)
+                    } else {
+                        getString(Res.string.library_clean_empty)
+                    }
+                    NuvioToastController.show(msg)
+                } finally {
+                    isCleaningLibrary = false
+                }
+            }
+        },
+        onDismiss = {
+            if (!isCleaningLibrary) {
+                showCleanConfirm = false
+            }
+        },
+    )
 }
 
 private fun LazyListScope.cloudLibraryContent(
@@ -572,6 +672,7 @@ private fun LazyListScope.cloudLibraryContent(
     selectedType: CloudLibraryItemType?,
     selectedCloudItemKey: String?,
     searchQuery: String,
+    sortOption: LibrarySortOption,
     onSearchQueryChange: (String) -> Unit,
     onProviderSelected: (String?) -> Unit,
     onTypeSelected: (CloudLibraryItemType?) -> Unit,
@@ -632,7 +733,8 @@ private fun LazyListScope.cloudLibraryContent(
                         item.files.any { file -> file.name.contains(trimmedQuery, ignoreCase = true) }
                 }
             }
-            val selectedItem = filteredItems.firstOrNull { it.stableKey == selectedCloudItemKey }
+            val displayedItems = sortCloudLibraryItems(filteredItems, sortOption)
+            val selectedItem = displayedItems.firstOrNull { it.stableKey == selectedCloudItemKey }
 
             if (selectedItem != null) {
                 item {
@@ -682,9 +784,9 @@ private fun LazyListScope.cloudLibraryContent(
                     }
                 }
 
-                if (uiState.isRefreshing && filteredItems.isEmpty()) {
+                if (uiState.isRefreshing && displayedItems.isEmpty()) {
                     cloudLibrarySkeletonItems()
-                } else if (filteredItems.isEmpty() && failedProviderStates.isEmpty()) {
+                } else if (displayedItems.isEmpty() && failedProviderStates.isEmpty()) {
                     item {
                         HomeEmptyStateCard(
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -708,7 +810,7 @@ private fun LazyListScope.cloudLibraryContent(
                     }
                 } else {
                     items(
-                        items = filteredItems,
+                        items = displayedItems,
                         key = { item -> item.stableKey },
                     ) { item ->
                         CloudLibraryRow(
@@ -766,31 +868,124 @@ private fun LazyListScope.cloudLibrarySkeletonItems() {
 }
 
 @Composable
-private fun LibrarySourceSwitch(
+private fun LibrarySourceToolbar(
     selectedMode: LibraryViewMode,
     showServers: Boolean,
     onModeSelected: (LibraryViewMode) -> Unit,
+    isUpdatingAll: Boolean,
+    isCleaningLibrary: Boolean,
+    onUpdateAllClick: () -> Unit,
+    onCleanClick: () -> Unit,
+    sortOptions: List<LibrarySortOption>,
+    selectedSortOption: LibrarySortOption,
+    isServerOrCloudSort: Boolean,
+    onSortSelected: (LibrarySortOption) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val actionsScrollState = rememberScrollState()
     Row(
         modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        LibraryChip(
-            label = stringResource(Res.string.library_source_saved),
-            selected = selectedMode == LibraryViewMode.Saved,
-            onClick = { onModeSelected(LibraryViewMode.Saved) },
-        )
-        LibraryChip(
-            label = stringResource(Res.string.library_source_cloud),
-            selected = selectedMode == LibraryViewMode.Cloud,
-            onClick = { onModeSelected(LibraryViewMode.Cloud) },
-        )
-        if (showServers) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .nuvioDesktopDragScroll(actionsScrollState)
+                .horizontalScroll(actionsScrollState),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             LibraryChip(
-                label = stringResource(Res.string.library_source_servers),
-                selected = selectedMode == LibraryViewMode.Servers,
-                onClick = { onModeSelected(LibraryViewMode.Servers) },
+                label = stringResource(Res.string.library_source_saved),
+                selected = selectedMode == LibraryViewMode.Saved,
+                onClick = { onModeSelected(LibraryViewMode.Saved) },
+            )
+            LibraryChip(
+                label = stringResource(Res.string.library_source_cloud),
+                selected = selectedMode == LibraryViewMode.Cloud,
+                onClick = { onModeSelected(LibraryViewMode.Cloud) },
+            )
+            if (showServers) {
+                LibraryChip(
+                    label = stringResource(Res.string.library_source_servers),
+                    selected = selectedMode == LibraryViewMode.Servers,
+                    onClick = { onModeSelected(LibraryViewMode.Servers) },
+                )
+            }
+            LibraryActionChip(
+                label = stringResource(
+                    if (isUpdatingAll) Res.string.library_action_updating else Res.string.library_action_update_all,
+                ),
+                icon = Icons.Rounded.Refresh,
+                loading = isUpdatingAll,
+                enabled = !isUpdatingAll && !isCleaningLibrary,
+                onClick = onUpdateAllClick,
+            )
+            LibraryActionChip(
+                label = stringResource(Res.string.library_action_clean),
+                icon = Icons.Rounded.DeleteSweep,
+                loading = isCleaningLibrary,
+                enabled = !isUpdatingAll && !isCleaningLibrary,
+                onClick = onCleanClick,
+            )
+        }
+        NuvioDropdownChip(
+            title = stringResource(Res.string.library_filter_sort),
+            label = librarySortOptionLabel(selectedSortOption, isServerOrCloud = isServerOrCloudSort),
+            selectedKey = selectedSortOption.name,
+            options = sortOptions.map { option ->
+                NuvioDropdownOption(
+                    key = option.name,
+                    label = librarySortOptionLabel(option, isServerOrCloud = isServerOrCloudSort),
+                )
+            },
+            enabled = sortOptions.size > 1,
+            onSelected = { option ->
+                LibrarySortOption.entries
+                    .firstOrNull { it.name == option.key }
+                    ?.let(onSortSelected)
+            },
+            leadingIcon = Icons.AutoMirrored.Rounded.Sort,
+        )
+    }
+}
+
+@Composable
+private fun LibraryActionChip(
+    label: String,
+    icon: ImageVector,
+    loading: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = colorScheme.surfaceContainerLow,
+    ) {
+        Row(
+            modifier = Modifier
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .shimmer(loading),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = if (enabled) colorScheme.onSurfaceVariant else colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (enabled) colorScheme.onSurfaceVariant else colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

@@ -41,6 +41,7 @@ import nuvio.composeapp.generated.resources.library_watched_filter_unwatched
 import nuvio.composeapp.generated.resources.library_watched_filter_watched
 import nuvio.composeapp.generated.resources.library_sort_added_asc
 import nuvio.composeapp.generated.resources.library_sort_added_desc
+import nuvio.composeapp.generated.resources.library_sort_default
 import nuvio.composeapp.generated.resources.library_sort_title_asc
 import nuvio.composeapp.generated.resources.library_sort_title_desc
 import nuvio.composeapp.generated.resources.library_sort_provider_order
@@ -63,9 +64,10 @@ internal fun LibrarySavedControls(
     onSortSelected: (LibrarySortOption) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val sortOptions = availableLibrarySortOptions(sourceMode)
     val allTypesLabel = stringResource(Res.string.library_filter_all_types)
     val allLabel = stringResource(Res.string.library_type_all)
+
+    if (layoutMode != LibraryLayoutMode.VERTICAL) return
 
     Column(
         modifier = modifier,
@@ -78,7 +80,7 @@ internal fun LibrarySavedControls(
                 .horizontalScroll(filterRowScrollState),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (layoutMode == LibraryLayoutMode.VERTICAL && sourceMode.isRemoteTrackingSource) {
+            if (sourceMode.isRemoteTrackingSource) {
                 val selectedSection = verticalProjection.availableSections
                     .firstOrNull { section -> section.type == verticalProjection.selectedSectionKey }
                 NuvioDropdownChip(
@@ -93,48 +95,30 @@ internal fun LibrarySavedControls(
                 )
             }
 
-            if (layoutMode == LibraryLayoutMode.VERTICAL) {
-                val typeOptions = buildList {
-                    add(NuvioDropdownOption(key = "", label = "$allTypesLabel (${verticalProjection.allTypesCount})"))
-                    addAll(
-                        verticalProjection.availableTypes.map { type ->
-                            NuvioDropdownOption(
-                                key = type,
-                                label = "${localizedMediaTypeLabel(type)} (${verticalProjection.typeCounts[type] ?: 0})",
-                            )
-                        },
-                    )
-                }
-                NuvioDropdownChip(
-                    title = stringResource(Res.string.library_filter_type),
-                    label = verticalProjection.selectedType
-                        ?.let(::localizedMediaTypeLabel)
-                        ?: allTypesLabel,
-                    selectedKey = verticalProjection.selectedType.orEmpty(),
-                    options = typeOptions,
-                    enabled = typeOptions.size > 1,
-                    onSelected = { option -> onTypeSelected(option.key.ifBlank { null }) },
+            val typeOptions = buildList {
+                add(NuvioDropdownOption(key = "", label = "$allTypesLabel (${verticalProjection.allTypesCount})"))
+                addAll(
+                    verticalProjection.availableTypes.map { type ->
+                        NuvioDropdownOption(
+                            key = type,
+                            label = "${localizedMediaTypeLabel(type)} (${verticalProjection.typeCounts[type] ?: 0})",
+                        )
+                    },
                 )
             }
-
             NuvioDropdownChip(
-                title = stringResource(Res.string.library_filter_sort),
-                label = librarySortOptionLabel(sortOption),
-                selectedKey = sortOption.name,
-                options = sortOptions.map { option ->
-                    NuvioDropdownOption(key = option.name, label = librarySortOptionLabel(option))
-                },
-                enabled = sortOptions.size > 1,
-                onSelected = { option ->
-                    LibrarySortOption.entries
-                        .firstOrNull { it.name == option.key }
-                        ?.let(onSortSelected)
-                },
+                title = stringResource(Res.string.library_filter_type),
+                label = verticalProjection.selectedType
+                    ?.let(::localizedMediaTypeLabel)
+                    ?: allTypesLabel,
+                selectedKey = verticalProjection.selectedType.orEmpty(),
+                options = typeOptions,
+                enabled = typeOptions.size > 1,
+                onSelected = { option -> onTypeSelected(option.key.ifBlank { null }) },
             )
         }
 
-        if (layoutMode == LibraryLayoutMode.VERTICAL) {
-            LibraryFilterRow {
+        LibraryFilterRow {
                 if (verticalProjection.availableGenres.isNotEmpty()) {
                     val genreTitle = stringResource(Res.string.library_filter_genre)
                     Box(propagateMinConstraints = true) {
@@ -178,7 +162,6 @@ internal fun LibrarySavedControls(
                         fillWidth = true,
                     )
                 }
-            }
         }
     }
 }
@@ -246,9 +229,14 @@ internal fun LazyItemScope.libraryContentTransitionModifier(): Modifier =
     )
 
 @Composable
-private fun librarySortOptionLabel(option: LibrarySortOption): String =
+internal fun librarySortOptionLabel(
+    option: LibrarySortOption,
+    isServerOrCloud: Boolean = false,
+): String =
     when (option) {
-        LibrarySortOption.DEFAULT -> stringResource(Res.string.library_sort_provider_order)
+        LibrarySortOption.DEFAULT -> stringResource(
+            if (isServerOrCloud) Res.string.library_sort_default else Res.string.library_sort_provider_order,
+        )
         LibrarySortOption.ADDED_DESC -> stringResource(Res.string.library_sort_added_desc)
         LibrarySortOption.ADDED_ASC -> stringResource(Res.string.library_sort_added_asc)
         LibrarySortOption.RELEASED_DESC -> stringResource(Res.string.library_sort_released_desc)

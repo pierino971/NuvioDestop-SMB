@@ -1,5 +1,8 @@
 package com.nuvio.app.features.library
 
+import com.nuvio.app.features.cloud.CloudLibraryItem
+import com.nuvio.app.features.cloud.CloudLibraryItemType
+import com.nuvio.app.features.home.MetaPreview
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -285,6 +288,52 @@ class LibraryDisplaySettingsTest {
         assertEquals(
             LibraryDisplaySettingsUiState(),
             decodeLibraryDisplaySettings("""{"layout_mode":"unknown","sort_option":"unknown"}"""),
+        )
+    }
+
+    @Test
+    fun `server and cloud sorting sorts alphabetically by title and release year`() {
+        val previews = listOf(
+            MetaPreview(id = "m3", type = "movie", name = "Zulu", releaseInfo = "2010"),
+            MetaPreview(id = "m1", type = "movie", name = "The Alpha", releaseInfo = "2024"),
+            MetaPreview(id = "m2", type = "movie", name = "A Bravo"),
+        )
+        assertEquals(
+            listOf("m1", "m2", "m3"),
+            sortMetaPreviews(previews, LibrarySortOption.TITLE_ASC).map { it.id },
+        )
+        assertEquals(
+            listOf("m3", "m2", "m1"),
+            sortMetaPreviews(previews, LibrarySortOption.TITLE_DESC).map { it.id },
+        )
+        assertEquals(
+            listOf("m1", "m3", "m2"),
+            sortMetaPreviews(previews, LibrarySortOption.RELEASED_DESC).map { it.id },
+        )
+        assertEquals(
+            listOf("m3", "m1", "m2"),
+            sortMetaPreviews(previews, LibrarySortOption.RELEASED_ASC).map { it.id },
+        )
+        assertEquals(
+            listOf("m3", "m1", "m2"),
+            sortMetaPreviews(previews, LibrarySortOption.ADDED_DESC).map { it.id },
+        )
+
+        val cloudItems = listOf(
+            CloudLibraryItem("rd", "Real-Debrid", "c2", CloudLibraryItemType.Torrent, "The Zebra"),
+            CloudLibraryItem("rd", "Real-Debrid", "c1", CloudLibraryItemType.Torrent, "Arrival"),
+        )
+        assertEquals(
+            listOf("c1", "c2"),
+            sortCloudLibraryItems(cloudItems, LibrarySortOption.TITLE_ASC).map { it.id },
+        )
+        assertEquals(
+            listOf("c2", "c1"),
+            sortCloudLibraryItems(cloudItems, LibrarySortOption.TITLE_DESC).map { it.id },
+        )
+        assertEquals(
+            listOf("c2", "c1"),
+            sortCloudLibraryItems(cloudItems, LibrarySortOption.RELEASED_DESC).map { it.id },
         )
     }
 

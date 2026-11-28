@@ -385,6 +385,26 @@ object LibraryRepository {
         syncServerConnectionItems(connectionId, emptyList())
     }
 
+    /**
+     * Removes all saved items from the local library state (including auto-added server titles),
+     * persists, publishes, and schedules cloud deletes for non-server items.
+     */
+    fun clearAllLocalItems(): Int {
+        ensureLoaded()
+        val result = localState.clearAll()
+        if (result.affectedCount > 0) {
+            log.i {
+                "Cleared all local library items count=${result.affectedCount} profile=${result.snapshot.token.profileId}"
+            }
+            persist(result.snapshot)
+            publish()
+            if (result.snapshot.hasPendingPush) {
+                pushToServer(result.snapshot)
+            }
+        }
+        return result.affectedCount
+    }
+
     fun remove(id: String) {
         ensureLoaded()
         val removedType = if (AddonEventDispatcher.hasEnabledAddonFor(ADDON_LIBRARY_RESOURCE)) savedItem(id)?.type else null

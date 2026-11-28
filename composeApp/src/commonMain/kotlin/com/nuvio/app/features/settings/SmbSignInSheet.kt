@@ -1,5 +1,8 @@
 package com.nuvio.app.features.settings
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,21 +11,27 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,12 +40,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import com.nuvio.app.core.ui.NuvioModalBottomSheet
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.dismissNuvioBottomSheet
@@ -46,8 +57,11 @@ import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
 import com.nuvio.app.features.servers.ServerMediaKind
 import com.nuvio.app.features.servers.ServerRepository
+import com.nuvio.app.features.servers.smb.DiscoveredSmbServer
+import com.nuvio.app.features.servers.smb.SmbDiscoveredShare
 import com.nuvio.app.features.servers.smb.SmbFilenameParser
 import com.nuvio.app.features.servers.smb.SmbFolderConfig
+import com.nuvio.app.features.servers.smb.SmbHostTarget
 import com.nuvio.app.features.servers.smb.SmbLocation
 import com.nuvio.app.features.servers.smb.SmbProvider
 import com.nuvio.app.features.servers.smb.normalizeSmbRelativePath
@@ -56,6 +70,7 @@ import com.nuvio.app.features.servers.smb.splitDomainAndUser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
@@ -77,6 +92,14 @@ import nuvio.composeapp.generated.resources.smb_browse_up
 import nuvio.composeapp.generated.resources.smb_content_mixed
 import nuvio.composeapp.generated.resources.smb_content_movies
 import nuvio.composeapp.generated.resources.smb_content_series
+import nuvio.composeapp.generated.resources.smb_detected_none
+import nuvio.composeapp.generated.resources.smb_detected_rescan
+import nuvio.composeapp.generated.resources.smb_detected_scanning
+import nuvio.composeapp.generated.resources.smb_detected_servers_title
+import nuvio.composeapp.generated.resources.smb_detected_shares_auth_hint
+import nuvio.composeapp.generated.resources.smb_detected_shares_empty_hint
+import nuvio.composeapp.generated.resources.smb_detected_shares_loading
+import nuvio.composeapp.generated.resources.smb_detected_shares_title
 import nuvio.composeapp.generated.resources.smb_display_name
 import nuvio.composeapp.generated.resources.smb_display_name_hint
 import nuvio.composeapp.generated.resources.smb_domain_optional
@@ -97,6 +120,11 @@ private val smbBackgroundIndexScope = CoroutineScope(SupervisorJob() + Dispatche
 private enum class SmbSignInStep {
     CREDENTIALS,
     FOLDERS,
+}
+
+private enum class SmbShareHint {
+    AUTH_REQUIRED,
+    EMPTY,
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -133,6 +161,68 @@ internal fun SmbSignInSheet(
     var browseStack by remember { mutableStateOf<List<String>>(emptyList()) }
     var browseEntries by remember { mutableStateOf<List<SmbFolderConfig>>(emptyList()) }
 
+    var scanningNetwork by remember { mutableStateOf(false) }
+    var discoveredServers by remember { mutableStateOf<List<DiscoveredSmbServer>>(emptyList()) }
+    var scanTrigger by remember {
+        mutableStateOf(if (existingConnection == null && provider.supportsNetworkDiscovery) 1 else 0)
+    }
+    var selectedHostTarget by remember { mutableStateOf<SmbHostTarget?>(null) }
+    var selectedHostLabel by remember { mutableStateOf<String?>(null) }
+    var loadingShares by remember { mutableStateOf(false) }
+    var discoveredShares by remember { mutableStateOf<List<SmbDiscoveredShare>>(emptyList()) }
+    var shareHint by remember { mutableStateOf<SmbShareHint?>(null) }
+    var shareFetchJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(scanTrigger, step) {
+        if (scanTrigger <= 0 || step != SmbSignInStep.CREDENTIALS || !provider.supportsNetworkDiscovery) return@LaunchedEffect
+        scanningNetwork = true
+        try {
+            provider.discoverNetworkServers().collect { servers ->
+                discoveredServers = servers
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // Manual address entry remains available
+        } finally {
+            scanningNetwork = false
+        }
+    }
+
+    fun fetchSharesForHost(targetAddress: String, hostLabel: String) {
+        shareFetchJob?.cancel()
+        loadingShares = true
+        selectedHostLabel = hostLabel
+        discoveredShares = emptyList()
+        shareHint = null
+        shareFetchJob = scope.launch {
+            try {
+                val (target, shares) = provider.discoverShares(
+                    address = targetAddress,
+                    username = username.trim(),
+                    password = password,
+                    domain = domain.trim(),
+                    guest = username.isBlank() && password.isBlank(),
+                )
+                selectedHostTarget = target
+                discoveredShares = shares
+                shareHint = if (shares.isEmpty()) SmbShareHint.EMPTY else null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: ServerException) {
+                shareHint = if (failure.failure == ServerFailure.AUTH_REQUIRED || failure.failure == ServerFailure.FORBIDDEN) {
+                    SmbShareHint.AUTH_REQUIRED
+                } else {
+                    SmbShareHint.EMPTY
+                }
+            } catch (_: Throwable) {
+                shareHint = null
+            } finally {
+                loadingShares = false
+            }
+        }
+    }
+
     fun mergeWithExisting(loc: SmbLocation, found: List<SmbFolderConfig>): List<SmbFolderConfig> {
         val existing = existingConnection ?: return found
         if (!existing.remoteServerId.equals(loc.serverId, ignoreCase = true)) return found
@@ -163,8 +253,27 @@ internal fun SmbSignInSheet(
         if (busy || address.isBlank()) return
         busy = true
         error = null
+        shareHint = null
         scope.launch {
             try {
+                val hostOnly = SmbLocation.parseHostOnly(address)
+                if (hostOnly != null) {
+                    val (target, shares) = provider.discoverShares(
+                        address = address,
+                        username = username.trim(),
+                        password = password,
+                        domain = domain.trim(),
+                        guest = username.isBlank() && password.isBlank(),
+                    )
+                    selectedHostTarget = target
+                    selectedHostLabel = target.host
+                    discoveredShares = shares
+                    if (shares.isEmpty()) {
+                        shareHint = SmbShareHint.EMPTY
+                        error = ServerFailure.NOT_FOUND
+                    }
+                    return@launch
+                }
                 val (loc, found) = provider.discoverFolders(
                     address = address,
                     username = username.trim(),
@@ -294,7 +403,41 @@ internal fun SmbSignInSheet(
                         title = stringResource(Res.string.smb_sign_in_title),
                         subtitle = stringResource(Res.string.smb_sign_in_subtitle),
                     )
-                    Spacer(modifier = Modifier.height(NuvioTokens.Space.s20))
+                    if (provider.supportsNetworkDiscovery) {
+                        Spacer(modifier = Modifier.height(NuvioTokens.Space.s16))
+                        SmbDetectedNetworkSection(
+                            servers = discoveredServers,
+                            scanning = scanningNetwork,
+                            selectedHostLabel = selectedHostLabel,
+                            loadingShares = loadingShares,
+                            shares = discoveredShares,
+                            shareHint = shareHint,
+                            enabled = !busy,
+                            onRescan = {
+                                if (!scanningNetwork) {
+                                    discoveredServers = emptyList()
+                                    scanTrigger++
+                                }
+                            },
+                            onSelectServer = { server ->
+                                address = server.baseAddress
+                                if (displayName.isBlank() && !server.name.equals(server.host, ignoreCase = true)) {
+                                    displayName = server.name
+                                }
+                                error = null
+                                fetchSharesForHost(server.baseAddress, server.displayTitle)
+                            },
+                            onSelectShare = { share ->
+                                val base = selectedHostTarget?.baseAddress
+                                    ?: SmbLocation.parseHostOnly(address)?.baseAddress
+                                    ?: address.trim().trimEnd('/')
+                                address = "$base/${share.name}"
+                                error = null
+                                shareHint = null
+                            },
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(NuvioTokens.Space.s16))
                     Column(verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s12)) {
                         OutlinedTextField(
                             value = address,
@@ -500,6 +643,162 @@ internal fun SmbSignInSheet(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SmbDetectedNetworkSection(
+    servers: List<DiscoveredSmbServer>,
+    scanning: Boolean,
+    selectedHostLabel: String?,
+    loadingShares: Boolean,
+    shares: List<SmbDiscoveredShare>,
+    shareHint: SmbShareHint?,
+    enabled: Boolean,
+    onRescan: () -> Unit,
+    onSelectServer: (DiscoveredSmbServer) -> Unit,
+    onSelectShare: (SmbDiscoveredShare) -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
+            ) {
+                Text(
+                    text = stringResource(Res.string.smb_detected_servers_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = tokens.colors.textPrimary,
+                    fontWeight = FontWeight.Medium,
+                )
+                if (scanning) {
+                    NuvioLoadingIndicator(modifier = Modifier.size(tokens.icons.sm))
+                }
+            }
+            TextButton(enabled = enabled && !scanning, onClick = onRescan) {
+                Text(stringResource(Res.string.smb_detected_rescan))
+            }
+        }
+
+        if (servers.isEmpty()) {
+            Text(
+                text = stringResource(
+                    if (scanning) Res.string.smb_detected_scanning else Res.string.smb_detected_none,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.colors.textMuted,
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s6)) {
+                servers.forEach { server ->
+                    val isSelected = selectedHostLabel == server.displayTitle
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(tokens.shapes.compactCard)
+                            .clickable(enabled = enabled) { onSelectServer(server) },
+                        shape = tokens.shapes.compactCard,
+                        color = tokens.colors.surface,
+                        border = if (isSelected) BorderStroke(1.dp, tokens.colors.accent) else null,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = NuvioTokens.Space.s12, vertical = NuvioTokens.Space.s10),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s10),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Dns,
+                                contentDescription = null,
+                                modifier = Modifier.size(tokens.icons.sm),
+                                tint = if (isSelected) tokens.colors.accent else tokens.colors.textMuted,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = server.displayTitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = tokens.colors.textPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!server.displayTitle.equals(server.host, ignoreCase = true)) {
+                                    Text(
+                                        text = server.host,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (loadingShares) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
+            ) {
+                NuvioLoadingIndicator(modifier = Modifier.size(tokens.icons.sm))
+                Text(
+                    text = stringResource(Res.string.smb_detected_shares_loading, selectedHostLabel.orEmpty()),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.colors.textMuted,
+                )
+            }
+        } else if (shares.isNotEmpty()) {
+            val hostLabel = selectedHostLabel.orEmpty()
+            Text(
+                text = stringResource(Res.string.smb_detected_shares_title, hostLabel),
+                style = MaterialTheme.typography.labelLarge,
+                color = tokens.colors.textPrimary,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
+            ) {
+                shares.forEach { share ->
+                    FilterChip(
+                        selected = false,
+                        enabled = enabled,
+                        onClick = { onSelectShare(share) },
+                        label = { Text(share.name, style = MaterialTheme.typography.labelMedium) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = tokens.colors.surface,
+                            labelColor = tokens.colors.textPrimary,
+                        ),
+                    )
+                }
+            }
+        } else if (shareHint != null) {
+            val hintText = when (shareHint) {
+                SmbShareHint.AUTH_REQUIRED -> stringResource(
+                    Res.string.smb_detected_shares_auth_hint,
+                    selectedHostLabel.orEmpty(),
+                )
+                SmbShareHint.EMPTY -> stringResource(Res.string.smb_detected_shares_empty_hint)
+            }
+            Text(
+                text = hintText,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.colors.textMuted,
+            )
         }
     }
 }

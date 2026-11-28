@@ -16,16 +16,23 @@ import com.nuvio.app.features.servers.ServerLibrary
 import com.nuvio.app.features.servers.ServerMediaKind
 import com.nuvio.app.features.servers.ServerProviders
 import com.nuvio.app.features.servers.ServerRepository
+import com.nuvio.app.features.servers.smb.DiscoveredSmbServer
+import com.nuvio.app.features.servers.smb.EmptySmbNetworkDiscovery
 import com.nuvio.app.features.servers.smb.SmbConnectionCheck
 import com.nuvio.app.features.servers.smb.SmbCredentials
+import com.nuvio.app.features.servers.smb.SmbDiscoveredShare
+import com.nuvio.app.features.servers.smb.SmbDiscoverySource
 import com.nuvio.app.features.servers.smb.SmbFileEntry
 import com.nuvio.app.features.servers.smb.SmbFolderConfig
 import com.nuvio.app.features.servers.smb.SmbLocation
 import com.nuvio.app.features.servers.smb.SmbMetadataEnricher
+import com.nuvio.app.features.servers.smb.SmbNetworkDiscovery
 import com.nuvio.app.features.servers.smb.SmbPlatformBackend
 import com.nuvio.app.features.servers.smb.SmbProvider
 import com.nuvio.app.features.servers.smb.SmbStreamHandle
 import com.nuvio.app.features.servers.smb.SmbTransport
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import org.junit.Rule
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -301,7 +308,74 @@ class SmbSignInSheetTest {
         assertEquals(ServerMediaKind.MIXED, kindChanged.first { it.path == "Movies" }.kind)
     }
 
-    private fun fakeSmbProvider(dirs: Map<String, List<SmbFileEntry>>): SmbProvider {
+    @Test
+    fun autoDetectsNetworkServerFetchesSharesAndAdvancesToFolders() {
+        val discovery = object : SmbNetworkDiscovery {
+            override val isSupported: Boolean = true
+            override fun discoverServers(timeoutMs: Long): Flow<List<DiscoveredSmbServer>> = flowOf(
+                listOf(
+                    DiscoveredSmbServer(
+                        host = "192.168.1.50",
+                        port = 445,
+                        name = "AutoNAS",
+                        sources = setOf(SmbDiscoverySource.MDNS),
+                    ),
+                ),
+            )
+        }
+        val provider = fakeSmbProvider(
+            dirs = mapOf(
+                "" to listOf(
+                    SmbFileEntry("Movies", "Movies", isDirectory = true, sizeBytes = 0L, lastModifiedEpochMs = 0L),
+                ),
+            ),
+            shares = mapOf(
+                "192.168.1.50:445" to listOf(
+                    SmbDiscoveredShare("Media"),
+                    SmbDiscoveredShare("Backups"),
+                ),
+            ),
+            discovery = discovery,
+        )
+
+        compose.setContent {
+            NuvioTheme {
+                SmbSignInSheet(
+                    provider = provider,
+                    initialAddress = "",
+                    initialUsername = "",
+                    onConnected = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        // Detected server appears automatically
+        compose.waitUntil(timeoutMillis = 5_000L) {
+            compose.onAllNodesWithText("AutoNAS").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("AutoNAS").performClick()
+
+        // Shares are fetched and listed
+        compose.waitUntil(timeoutMillis = 5_000L) {
+            compose.onAllNodesWithText("Media").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Media").performClick()
+        compose.onNode(hasText("smb://192.168.1.50/Media")).assertIsDisplayed()
+
+        // Continue advances to Step 2 folder selection
+        compose.onNodeWithText("Continue").performClick()
+        compose.waitUntil(timeoutMillis = 5_000L) {
+            compose.onAllNodesWithText("Movies").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onAllNodesWithText("Movies")[0].assertIsDisplayed()
+    }
+
+    private fun fakeSmbProvider(
+        dirs: Map<String, List<SmbFileEntry>>,
+        shares: Map<String, List<SmbDiscoveredShare>> = emptyMap(),
+        discovery: SmbNetworkDiscovery = EmptySmbNetworkDiscovery,
+    ): SmbProvider {
         val transport = object : SmbTransport {
             override val isSupported: Boolean = true
             override suspend fun testConnection(location: SmbLocation, credentials: SmbCredentials) =
@@ -309,6 +383,8 @@ class SmbSignInSheetTest {
             override suspend fun listDirectory(location: SmbLocation, credentials: SmbCredentials, relativePath: String) =
                 dirs[relativePath].orEmpty()
             override suspend fun readTextFile(location: SmbLocation, credentials: SmbCredentials, relativePath: String, maxBytes: Int) = null
+            override suspend fun listShares(host: String, port: Int, credentials: SmbCredentials) =
+                shares["$host:$port"].orEmpty()
             override suspend fun openStreamUrl(
                 connectionId: String,
                 location: SmbLocation,
@@ -322,6 +398,7 @@ class SmbSignInSheetTest {
         }
         return SmbProvider(
             transport = transport,
+            discoveryProvider = { discovery },
             enricher = SmbMetadataEnricher(apiKeyProvider = { "" }),
             indexStorageRead = { null },
             indexStorageWrite = { _, _ -> },

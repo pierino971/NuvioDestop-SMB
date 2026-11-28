@@ -151,6 +151,38 @@ internal class JvmSmbTransport(
         httpServer.unregister(token)
     }
 
+    override suspend fun listShares(
+        host: String,
+        port: Int,
+        credentials: SmbCredentials,
+    ): List<SmbDiscoveredShare> = withContext(Dispatchers.IO) {
+        val connection: Connection = try {
+            client.connect(host, port)
+        } catch (error: Throwable) {
+            throw mapSmbException(error)
+        }
+        val session: Session = try {
+            authenticate(connection, credentials)
+        } catch (error: Throwable) {
+            runCatching { connection.close() }
+            throw mapSmbException(error)
+        }
+        try {
+            enumerateSharesOverSession(session, host)
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            val mapped = mapSmbException(error)
+            if (mapped.failure == ServerFailure.AUTH_REQUIRED || mapped.failure == ServerFailure.UNREACHABLE) {
+                throw mapped
+            }
+            log.d(error) { "Unable to enumerate SMB shares on $host:$port" }
+            emptyList()
+        } finally {
+            runCatching { session.close() }
+            runCatching { connection.close() }
+        }
+    }
+
     override fun releaseConnectionStreams(connectionId: String) {
         httpServer.unregisterConnection(connectionId)
     }

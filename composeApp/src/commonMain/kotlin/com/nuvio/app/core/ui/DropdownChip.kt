@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.controller.ControllerFocusEngine
@@ -64,6 +65,7 @@ fun NuvioDropdownChip(
     modifier: Modifier = Modifier,
     focusId: String? = null,
     fillWidth: Boolean = false,
+    leadingIcon: ImageVector? = null,
 ) {
     val tokens = MaterialTheme.nuvio
     var isSheetVisible by remember { mutableStateOf(false) }
@@ -95,6 +97,14 @@ fun NuvioDropdownChip(
             horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s6),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    modifier = Modifier.size(NuvioTokens.Icon.sm),
+                    tint = if (enabled) tokens.colors.textMuted else tokens.colors.borderDefault,
+                )
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,

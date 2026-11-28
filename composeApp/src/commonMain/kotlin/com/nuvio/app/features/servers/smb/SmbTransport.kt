@@ -27,6 +27,12 @@ internal interface SmbTransport {
         sizeBytes: Long?,
     ): SmbStreamHandle
 
+    suspend fun listShares(
+        host: String,
+        port: Int = SMB_DEFAULT_PORT,
+        credentials: SmbCredentials,
+    ): List<SmbDiscoveredShare> = emptyList()
+
     fun releaseStream(token: String)
 
     fun releaseConnectionStreams(connectionId: String)
@@ -35,6 +41,7 @@ internal interface SmbTransport {
 internal expect object SmbPlatformBackend {
     val isSupported: Boolean
     val transport: SmbTransport
+    val discovery: SmbNetworkDiscovery
     fun shutdown()
 }
 

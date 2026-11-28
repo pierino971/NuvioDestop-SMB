@@ -366,6 +366,33 @@ internal class LibraryLocalState {
         )
     }
 
+    /**
+     * Removes all items from the local library state. Non-server items are queued for cloud delete
+     * while device-local server items (`srv1:`) are removed locally only.
+     */
+    fun clearAll(): LibraryLocalMutation = synchronized(lock) {
+        if (itemsById.isEmpty()) {
+            return@synchronized LibraryLocalMutation(
+                snapshot = snapshotLocked(),
+                affectedCount = 0,
+            )
+        }
+        val removedCount = itemsById.size
+        for ((key, item) in itemsById) {
+            pendingUpsertKeysByKey.remove(key)
+            if (!ServerItemRef.isServerId(item.id)) {
+                pendingDeleteKeysByKey[key] = item.toLibrarySyncKey()
+            }
+        }
+        itemsById.clear()
+        revision += 1L
+        contentRevision += 1L
+        LibraryLocalMutation(
+            snapshot = snapshotLocked(),
+            affectedCount = removedCount,
+        )
+    }
+
     fun contains(id: String, type: String): Boolean = synchronized(lock) {
         itemsById.containsKey(libraryItemKey(id, type))
     }

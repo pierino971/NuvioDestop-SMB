@@ -6,6 +6,8 @@ import com.nuvio.app.features.servers.ServerFailure
 internal actual object SmbPlatformBackend {
     actual val isSupported: Boolean = false
 
+    actual val discovery: SmbNetworkDiscovery = EmptySmbNetworkDiscovery
+
     actual val transport: SmbTransport = object : SmbTransport {
         override val isSupported: Boolean = false
 

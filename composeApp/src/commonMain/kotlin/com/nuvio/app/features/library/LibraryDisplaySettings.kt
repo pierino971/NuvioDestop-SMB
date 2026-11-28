@@ -1,5 +1,7 @@
 package com.nuvio.app.features.library
 
+import com.nuvio.app.features.cloud.CloudLibraryItem
+import com.nuvio.app.features.home.MetaPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -342,15 +344,85 @@ private val LibraryDisplaySettingsJson = Json {
 
 private val LeadingLibraryTitleArticle = Regex("^(the|an|a)\\s+", RegexOption.IGNORE_CASE)
 
-private fun libraryTitleSortKey(item: LibraryItem): String =
-    libraryTitleTieBreakKey(item)
+private fun normalizeSortableTitle(title: String, fallbackId: String): String =
+    title
+        .ifBlank { fallbackId }
+        .lowercase()
         .trim()
         .replace(LeadingLibraryTitleArticle, "")
 
+private fun libraryTitleSortKey(item: LibraryItem): String =
+    normalizeSortableTitle(item.name, item.id)
+
 private val LibraryReleaseYear = Regex("""\d{4}""")
 
+private fun parseReleaseYear(releaseInfo: String?): Int? =
+    releaseInfo?.let { LibraryReleaseYear.find(it)?.value?.toIntOrNull() }
+
 private fun libraryReleaseYear(item: LibraryItem): Int? =
-    item.releaseInfo?.let { LibraryReleaseYear.find(it)?.value?.toIntOrNull() }
+    parseReleaseYear(item.releaseInfo)
+
+internal val ServerLibrarySortOptions: List<LibrarySortOption> = listOf(
+    LibrarySortOption.DEFAULT,
+    LibrarySortOption.TITLE_ASC,
+    LibrarySortOption.TITLE_DESC,
+    LibrarySortOption.RELEASED_DESC,
+    LibrarySortOption.RELEASED_ASC,
+)
+
+internal val CloudLibrarySortOptions: List<LibrarySortOption> = listOf(
+    LibrarySortOption.DEFAULT,
+    LibrarySortOption.TITLE_ASC,
+    LibrarySortOption.TITLE_DESC,
+)
+
+internal fun effectiveServerSortOption(selected: LibrarySortOption): LibrarySortOption =
+    selected.takeIf { it in ServerLibrarySortOptions } ?: LibrarySortOption.DEFAULT
+
+internal fun effectiveCloudSortOption(selected: LibrarySortOption): LibrarySortOption =
+    selected.takeIf { it in CloudLibrarySortOptions } ?: LibrarySortOption.DEFAULT
+
+internal fun sortMetaPreviews(
+    items: List<MetaPreview>,
+    selected: LibrarySortOption,
+): List<MetaPreview> =
+    when (effectiveServerSortOption(selected)) {
+        LibrarySortOption.TITLE_ASC -> items.sortedWith(
+            compareBy<MetaPreview> { normalizeSortableTitle(it.name, it.id) }
+                .thenBy { it.id },
+        )
+        LibrarySortOption.TITLE_DESC -> items.sortedWith(
+            compareByDescending<MetaPreview> { normalizeSortableTitle(it.name, it.id) }
+                .thenBy { it.id },
+        )
+        LibrarySortOption.RELEASED_DESC -> items.sortedWith(
+            compareBy<MetaPreview, Int?>(nullsLast(reverseOrder())) { parseReleaseYear(it.releaseInfo) }
+                .thenBy { normalizeSortableTitle(it.name, it.id) }
+                .thenBy { it.id },
+        )
+        LibrarySortOption.RELEASED_ASC -> items.sortedWith(
+            compareBy<MetaPreview, Int?>(nullsLast()) { parseReleaseYear(it.releaseInfo) }
+                .thenBy { normalizeSortableTitle(it.name, it.id) }
+                .thenBy { it.id },
+        )
+        else -> items
+    }
+
+internal fun sortCloudLibraryItems(
+    items: List<CloudLibraryItem>,
+    selected: LibrarySortOption,
+): List<CloudLibraryItem> =
+    when (effectiveCloudSortOption(selected)) {
+        LibrarySortOption.TITLE_ASC -> items.sortedWith(
+            compareBy<CloudLibraryItem> { normalizeSortableTitle(it.name, it.stableKey) }
+                .thenBy { it.stableKey },
+        )
+        LibrarySortOption.TITLE_DESC -> items.sortedWith(
+            compareByDescending<CloudLibraryItem> { normalizeSortableTitle(it.name, it.stableKey) }
+                .thenBy { it.stableKey },
+        )
+        else -> items
+    }
 
 private fun libraryTitleTieBreakKey(item: LibraryItem): String =
     item.name

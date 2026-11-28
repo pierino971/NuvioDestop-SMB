@@ -78,9 +78,64 @@ internal data class SmbLocation(
     }
 
     companion object {
+        fun parseHostOnly(rawAddress: String): SmbHostTarget? {
+            val parts = decomposeRawAddress(rawAddress) ?: return null
+            if (parts.segments.isNotEmpty()) return null
+            val (host, port) = runCatching { parseHostPort(parts.hostPort) }.getOrNull() ?: return null
+            if (host.isEmpty() || host.any { it.isWhitespace() || it == '/' || it == '\\' }) return null
+            return SmbHostTarget(
+                host = host,
+                port = port,
+                embeddedDomain = parts.embeddedDomain,
+                embeddedUsername = parts.embeddedUsername,
+                embeddedPassword = parts.embeddedPassword,
+            )
+        }
+
         fun parse(rawAddress: String): SmbParsedAddress {
+            val parts = decomposeRawAddress(rawAddress)
+                ?: throw ServerException(ServerFailure.NOT_FOUND, "Invalid SMB address")
+
+            val (host, port) = parseHostPort(parts.hostPort)
+            if (host.isEmpty() || host.any { it.isWhitespace() || it == '/' || it == '\\' }) {
+                throw ServerException(ServerFailure.NOT_FOUND, "Invalid SMB host")
+            }
+
+            val segments = parts.segments
+            if (segments.isEmpty()) {
+                throw ServerException(ServerFailure.NOT_FOUND, "SMB address must include a share name")
+            }
+            if (segments.any { it == "." || it == ".." }) {
+                throw ServerException(ServerFailure.NOT_FOUND, "Invalid path segment in SMB address")
+            }
+
+            val share = segments.first()
+            val basePath = segments.drop(1).joinToString("/")
+
+            return SmbParsedAddress(
+                location = SmbLocation(
+                    host = host,
+                    port = port,
+                    share = share,
+                    basePath = basePath,
+                ),
+                embeddedUsername = parts.embeddedUsername,
+                embeddedPassword = parts.embeddedPassword,
+                embeddedDomain = parts.embeddedDomain,
+            )
+        }
+
+        private data class DecomposedAddress(
+            val hostPort: String,
+            val segments: List<String>,
+            val embeddedDomain: String,
+            val embeddedUsername: String,
+            val embeddedPassword: String,
+        )
+
+        private fun decomposeRawAddress(rawAddress: String): DecomposedAddress? {
             val trimmed = rawAddress.trim()
-            if (trimmed.isEmpty()) throw ServerException(ServerFailure.NOT_FOUND, "Empty SMB address")
+            if (trimmed.isEmpty()) return null
 
             val isUrlScheme = trimmed.startsWith("smb://", ignoreCase = true) ||
                 trimmed.startsWith("cifs://", ignoreCase = true)
@@ -92,17 +147,11 @@ internal data class SmbLocation(
                 else -> trimmed.replace('\\', '/')
             }.trimStart('/')
 
-            if (withoutScheme.isEmpty()) {
-                throw ServerException(ServerFailure.NOT_FOUND, "Invalid SMB address")
-            }
+            if (withoutScheme.isEmpty()) return null
 
             val firstSlash = withoutScheme.indexOf('/')
-            if (firstSlash <= 0) {
-                throw ServerException(ServerFailure.NOT_FOUND, "SMB address must include host and share name")
-            }
-
-            val authority = withoutScheme.substring(0, firstSlash)
-            val pathPart = withoutScheme.substring(firstSlash + 1)
+            val authority = if (firstSlash >= 0) withoutScheme.substring(0, firstSlash) else withoutScheme
+            val pathPart = if (firstSlash >= 0) withoutScheme.substring(firstSlash + 1) else ""
 
             var embeddedDomain = ""
             var embeddedUsername = ""
@@ -126,34 +175,16 @@ internal data class SmbLocation(
                 authority
             }
 
-            val (host, port) = parseHostPort(hostPort)
-            if (host.isEmpty() || host.any { it.isWhitespace() || it == '/' || it == '\\' }) {
-                throw ServerException(ServerFailure.NOT_FOUND, "Invalid SMB host")
-            }
-
             val segments = pathPart.split('/')
                 .map { segment -> (if (isUrlScheme) percentDecode(segment) else segment).trim() }
                 .filter { it.isNotEmpty() }
-            if (segments.isEmpty()) {
-                throw ServerException(ServerFailure.NOT_FOUND, "SMB address must include a share name")
-            }
-            if (segments.any { it == "." || it == ".." }) {
-                throw ServerException(ServerFailure.NOT_FOUND, "Invalid path segment in SMB address")
-            }
 
-            val share = segments.first()
-            val basePath = segments.drop(1).joinToString("/")
-
-            return SmbParsedAddress(
-                location = SmbLocation(
-                    host = host,
-                    port = port,
-                    share = share,
-                    basePath = basePath,
-                ),
+            return DecomposedAddress(
+                hostPort = hostPort,
+                segments = segments,
+                embeddedDomain = embeddedDomain,
                 embeddedUsername = embeddedUsername,
                 embeddedPassword = embeddedPassword,
-                embeddedDomain = embeddedDomain,
             )
         }
 
@@ -207,6 +238,27 @@ internal data class SmbLocation(
             return bytes.copyOf(byteCount).decodeToString()
         }
     }
+}
+
+internal data class SmbHostTarget(
+    val host: String,
+    val port: Int = SMB_DEFAULT_PORT,
+    val embeddedDomain: String = "",
+    val embeddedUsername: String = "",
+    val embeddedPassword: String = "",
+) {
+    val baseAddress: String
+        get() = buildString {
+            append("smb://")
+            if (':' in host) {
+                append('[').append(host).append(']')
+            } else {
+                append(host)
+            }
+            if (port != SMB_DEFAULT_PORT) {
+                append(':').append(port)
+            }
+        }
 }
 
 internal data class SmbParsedAddress(

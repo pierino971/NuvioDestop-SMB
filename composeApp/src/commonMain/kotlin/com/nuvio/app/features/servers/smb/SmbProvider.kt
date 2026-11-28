@@ -28,6 +28,7 @@ import com.nuvio.app.features.streams.StreamSubtitle
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,6 +41,7 @@ import kotlin.time.Clock
 
 internal class SmbProvider(
     private val transportProvider: () -> SmbTransport = { SmbPlatformBackend.transport },
+    private val discoveryProvider: () -> SmbNetworkDiscovery = { SmbPlatformBackend.discovery },
     private val enricher: SmbMetadataEnricher = SmbMetadataEnricher(),
     private val indexStorageRead: (String) -> String? = SmbIndexStorage::read,
     private val indexStorageWrite: (String, String?) -> Unit = SmbIndexStorage::write,
@@ -54,6 +56,7 @@ internal class SmbProvider(
 ) : ServerProvider {
     constructor(
         transport: SmbTransport,
+        discoveryProvider: () -> SmbNetworkDiscovery = { EmptySmbNetworkDiscovery },
         enricher: SmbMetadataEnricher = SmbMetadataEnricher(),
         indexStorageRead: (String) -> String? = SmbIndexStorage::read,
         indexStorageWrite: (String, String?) -> Unit = SmbIndexStorage::write,
@@ -67,6 +70,7 @@ internal class SmbProvider(
         },
     ) : this(
         transportProvider = { transport },
+        discoveryProvider = discoveryProvider,
         enricher = enricher,
         indexStorageRead = indexStorageRead,
         indexStorageWrite = indexStorageWrite,
@@ -177,6 +181,43 @@ internal class SmbProvider(
             token = credentials.encode(),
         )
     }
+
+    suspend fun discoverShares(
+        address: String,
+        username: String,
+        password: String,
+        domain: String,
+        guest: Boolean,
+    ): Pair<SmbHostTarget, List<SmbDiscoveredShare>> {
+        requireSupported()
+        val hostTarget = SmbLocation.parseHostOnly(address) ?: run {
+            val parsed = SmbLocation.parse(address)
+            SmbHostTarget(
+                host = parsed.location.host,
+                port = parsed.location.port,
+                embeddedDomain = parsed.embeddedDomain,
+                embeddedUsername = parsed.embeddedUsername,
+                embeddedPassword = parsed.embeddedPassword,
+            )
+        }
+        val effectiveUser = username.trim().ifEmpty { hostTarget.embeddedUsername }
+        val effectivePass = if (password.isNotEmpty()) password else hostTarget.embeddedPassword
+        val effectiveDomain = domain.trim().ifEmpty { hostTarget.embeddedDomain }
+        val credentials = SmbCredentials.fromInputs(
+            username = effectiveUser,
+            password = effectivePass,
+            domain = effectiveDomain,
+            guest = guest && effectiveUser.isBlank() && effectivePass.isBlank(),
+        )
+        val shares = transport.listShares(hostTarget.host, hostTarget.port, credentials)
+        return hostTarget to shares
+    }
+
+    val supportsNetworkDiscovery: Boolean
+        get() = discoveryProvider().isSupported
+
+    fun discoverNetworkServers(timeoutMs: Long = 3_000L): Flow<List<DiscoveredSmbServer>> =
+        discoveryProvider().discoverServers(timeoutMs)
 
     suspend fun discoverFolders(
         address: String,
@@ -681,6 +722,30 @@ internal class SmbProvider(
         runCatching { indexStorageClear() }
         _progress.value = emptyMap()
         _summaries.value = emptyMap()
+    }
+
+    /**
+     * Clears cached SMB indexes from memory and disk while keeping SMB server connections and
+     * saved media server configuration intact.
+     */
+    fun clearCachedIndexes(): Int {
+        val (connectionIds, hadIndexes) = synchronized(lock) {
+            val ids = (connectionGenerations.keys + memoryIndexes.keys).toSet()
+            val count = memoryIndexes.size.coerceAtLeast(_summaries.value.size)
+            ids.forEach { id ->
+                connectionGenerations[id] = (connectionGenerations[id] ?: 0L) + 1L
+            }
+            memoryIndexes.clear()
+            localArtUrls.clear()
+            ids to count
+        }
+        if (transportLazy.isInitialized()) {
+            connectionIds.forEach(transportLazy.value::releaseConnectionStreams)
+        }
+        runCatching { indexStorageClear() }
+        _summaries.value = emptyMap()
+        ServerRepository.notifyIndexUpdated()
+        return hadIndexes
     }
 
     fun indexSummary(connectionId: String): SmbIndexSummary? {

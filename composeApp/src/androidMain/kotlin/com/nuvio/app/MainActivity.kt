@@ -127,6 +127,7 @@ open class MainActivity : AppCompatActivity() {
         PlatformMdbListAuthPersistence.initialize(applicationContext)
         ServerStorage.initialize(applicationContext)
         com.nuvio.app.features.servers.smb.SmbIndexStorage.initialize(applicationContext)
+        com.nuvio.app.features.servers.smb.SmbPlatformBackend.initialize(applicationContext)
         PlatformMdbListSyncStorage.initialize(applicationContext)
         SimklAuthStorage.initialize(applicationContext)
         SimklSyncStorage.initialize(applicationContext)
