@@ -27,9 +27,10 @@ import "unsafe"
 //export Java_com_nuvio_app_features_servers_tailscale_AndroidTailscaleNativeBridge_nativeStart
 func Java_com_nuvio_app_features_servers_tailscale_AndroidTailscaleNativeBridge_nativeStart(
 	env *C.JNIEnv,
-	_ C.jobject,
+	thiz C.jobject,
 	stateDir C.jstring,
 ) C.jstring {
+	_ = thiz
 	cDir := C.nuvio_jni_get_utf(env, stateDir)
 	dir := ""
 	if cDir != nil {
@@ -44,8 +45,10 @@ func Java_com_nuvio_app_features_servers_tailscale_AndroidTailscaleNativeBridge_
 
 //export Java_com_nuvio_app_features_servers_tailscale_AndroidTailscaleNativeBridge_nativeStop
 func Java_com_nuvio_app_features_servers_tailscale_AndroidTailscaleNativeBridge_nativeStop(
-	_ *C.JNIEnv,
-	_ C.jobject,
+	env *C.JNIEnv,
+	thiz C.jobject,
 ) {
+	_ = env
+	_ = thiz
 	stopBridgeGo()
 }
