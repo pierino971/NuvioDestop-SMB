@@ -34,6 +34,10 @@ AGENTS.md
 PERFORMANCE_FINDINGS.md
 scripts/*
 !scripts/sign-ios-device-app.py
+!scripts/build-tailscale-bridge.sh
+tailscaleBridge/build/
+composeApp/src/desktopMain/native/*/tailscale/
+composeApp/src/full/jniLibs/*/libnuvio_tsbridge.so
 iosApp/Configuration/DeviceSigning.local.json
 
 # Local MPVKit iOS build environment (sparse APFS image, see MPVKit docs)

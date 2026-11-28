@@ -153,5 +153,21 @@
     <string name="smb_detected_shares_loading">Checking shares on %1$s…</string>
     <string name="smb_detected_shares_auth_hint">Enter username and password below, then tap Continue to list shares on %1$s.</string>
     <string name="smb_detected_shares_empty_hint">No public shares listed. Enter credentials below or add /ShareName to the address.</string>
+    <string name="tailscale_section_title">REMOTE ACCESS (TAILSCALE)</string>
+    <string name="tailscale_title">Built-in Tailscale</string>
+    <string name="tailscale_description_disconnected">Access your home SMB shares from anywhere using your Tailscale account. Client-only: never exposes your LAN or opens ports.</string>
+    <string name="tailscale_description_starting">Starting built-in Tailscale…</string>
+    <string name="tailscale_description_needs_login">Finish signing in to your Tailscale account in the browser to connect.</string>
+    <string name="tailscale_description_connected">Connected · %1$s · %2$d online devices</string>
+    <string name="tailscale_description_unavailable">Built-in Tailscale is not bundled in this build.</string>
+    <string name="tailscale_connect">Connect with Tailscale</string>
+    <string name="tailscale_open_login">Open Tailscale sign-in</string>
+    <string name="tailscale_copy_login">Copy sign-in link</string>
+    <string name="tailscale_login_copied">Tailscale sign-in link copied.</string>
+    <string name="tailscale_disconnect">Disconnect</string>
+    <string name="tailscale_logout">Sign out of Tailscale</string>
+    <string name="tailscale_logout_confirm_title">Sign out of Tailscale?</string>
+    <string name="tailscale_logout_confirm_message">This disconnects Nuvio from your Tailscale account on this device. You can sign back in anytime.</string>
+    <string name="tailscale_peer_badge">Tailscale</string>
     <string name="smb_error_address">Enter a valid SMB address including host and share name (e.g. smb://192.168.1.10/Media).</string>
 </resources>

@@ -504,6 +504,7 @@ internal class JvmSmbTransport(
 
         private fun createDefaultSmbClient(): SMBClient {
             val config = SmbConfig.builder()
+                .withSocketFactory(TailscaleAwareSocketFactory())
                 .withDialects(
                     SMB2Dialect.SMB_3_1_1,
                     SMB2Dialect.SMB_3_0_2,

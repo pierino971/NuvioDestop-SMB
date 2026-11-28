@@ -26,25 +26,24 @@ Download the latest build from [GitHub Releases](https://github.com/NuvioMedia/N
 - macOS: DMG installer
 - Linux: DEB, RPM, Flatpak, or AppImage
 
-## SMB Network Share Indexing (Desktop & Android)
+## SMB Network Share Indexing & Built-in Tailscale (Desktop, Android, iOS/iPadOS)
 
-This fork adds native SMB 2.0.2–3.1.1 library indexing and direct playback on Windows, macOS, Linux, and Android, so you can index NAS/Samba folders directly in Nuvio without Kodi or an external server bridge.
+This fork adds native SMB 2.0.2–3.1.1 library indexing, automatic LAN/share discovery, Library bulk actions (`Update all`, `Clean`, right-aligned `Sort`), and **client-only Built-in Tailscale (`tsnet`)** across Windows, macOS, Linux, Android, and iOS/iPadOS—with zero router port-forwarding and zero Apple developer fees (unsigned macOS `.dmg` & iOS/iPadOS `.ipa`).
 
 ### Features
 
-- **Direct SMB2/SMB3 & DFS support:** Connects via `smb://192.168.1.10/Media`, `cifs://...`, Windows UNC (`\\192.168.1.10\Media`), IPv6 (`smb://[host]:port/Share`), or `host/Share`, using NTLM (with optional domain/workgroup) or Guest/Anonymous authentication.
-- **Kodi-compatible library scanning:** Recursively indexes movies and TV shows with support for Kodi `.nfo` metadata (`movie.nfo`, `tvshow.nfo`, per-file `.nfo`, plain-URL `.nfo`), local artwork (`poster.jpg`, `fanart.jpg`, `clearlogo.png`, or per-file `-poster`/`-fanart`/`-clearlogo`), inline `{tmdb-...}` / `{tvdb-...}` / `tt...` IDs, multi-version movies, and multi-episode TV files (`S01E01-E02`, `1x02`, `Season XX`, `Specials`, anime, and date-based naming).
-- **Sidecar subtitles:** Automatically matches sibling subtitles and `Subs/` / `Subtitles/` folders (including language tags like `en`, `pt-br`, `zh-tw`, `forced`, and `sdh`).
-- **TMDB enrichment & offline mode:** Fetches artwork, descriptions, cast, and episode details from TMDB when an API key is configured, and falls back cleanly to `.nfo` + local artwork + filename metadata when offline.
-- **Incremental caching & loopback streaming:** Persists per-connection indexes locally on disk for fast startup and incremental re-indexing, and streams video/subtitles/artwork through a local `127.0.0.1` HTTP Range proxy for direct playback and seeking.
-- **Device-local credentials:** SMB connections and credentials remain strictly on-device and are excluded from Nuvio cloud account sync.
+- **Automatic LAN & Share Detection:** Scans your local network via mDNS (`_smb._tcp.local.`), NetBIOS `NBSTAT`, and TCP port `445`, and lists available shares via DCE/RPC `srvsvc` (or enter `smb://host` and tap **Continue**).
+- **Direct SMB2/SMB3 & DFS support:** Connects via `smb://192.168.1.10/Media`, `cifs://...`, Windows UNC (`\\192.168.1.10\Media`), IPv6 (`smb://[host]:port/Share`), or `host/Share`, using NTLM or Guest/Anonymous authentication.
+- **Built-in Client-Only Tailscale (`tsnet`):** Sign in to your own Tailscale account under **Settings → Media servers → Remote Access (Tailscale)** without installing a system VPN or exposing your home LAN. All local bridge/streaming sockets bind strictly to `127.0.0.1` with per-session token auth, never advertise routes, and never accept inbound connections. Online Tailscale peers appear automatically in **Add Server → SMB**.
+- **Auto-Added to Saved & Library Controls:** Indexed SMB titles automatically sync to your device-local **Saved** library (configurable per share), alongside **Update all**, **Clean**, and per-tab **Sort** controls.
+- **Kodi-compatible library scanning & TMDB enrichment:** Supports `.nfo` metadata, local artwork (`poster.jpg`, `fanart.jpg`, `clearlogo.png`), sidecar subtitles, incremental caching, and HTTP Range playback.
 
 ### Setup
 
-1. Open **Settings → Media servers → Add Server → SMB**.
-2. Enter your share address (e.g., `smb://192.168.1.10/Media`) and optional display name, username, password, and domain/workgroup (leave username and password blank for Guest access).
-3. Select the folders to index (use **Browse** / **Up** to pick nested subfolders), set each folder's content type (`Auto`, `Movies`, or `TV Shows`), and click **Connect & index**.
-4. Use **Re-index library** on the server's settings page anytime you add or remove files on the share.
+1. Open **Settings → Media servers**.
+2. *(Optional, for outside your LAN)* Under **Remote Access (Tailscale)**, tap **Connect with Tailscale** and approve sign-in in your browser.
+3. Tap **Add Server → SMB**, pick an auto-detected LAN or Tailscale device and share (or enter `smb://192.168.1.10/Media`), configure folders, and tap **Connect & index**.
+4. *(Free Apple install notes)* macOS `.dmg` and iOS/iPadOS `.ipa` builds are unsigned to avoid the Apple Developer Program fee: on macOS open once via **Right-click → Open** (or `xattr -cr /Applications/Nuvio.app`); on iPhone/iPad sideload the `.ipa` with AltStore, SideStore, or Sideloadly.
 
 Example Kodi-style share layout:
 

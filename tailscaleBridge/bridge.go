@@ -1,0 +1,572 @@
+package tsbridge
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"tailscale.com/tsnet"
+)
+
+type PeerInfo struct {
+	HostName    string `json:"hostName"`
+	DNSName     string `json:"dnsName"`
+	TailscaleIP string `json:"tailscaleIp"`
+	Online      bool   `json:"online"`
+	OS          string `json:"os"`
+}
+
+type StatusSnapshot struct {
+	State       string     `json:"state"`
+	AuthURL     string     `json:"authUrl,omitempty"`
+	SelfIP      string     `json:"selfIp,omitempty"`
+	Hostname    string     `json:"hostname,omitempty"`
+	TailnetName string     `json:"tailnetName,omitempty"`
+	SocksPort   int        `json:"socksPort"`
+	Peers       []PeerInfo `json:"peers"`
+	Error       string     `json:"error,omitempty"`
+}
+
+type Bridge struct {
+	token           string
+	defaultStateDir string
+	controlListener net.Listener
+	socksListener   net.Listener
+	controlPort     int
+	socksPort       int
+	httpServer      *http.Server
+
+	mu          sync.RWMutex
+	tsServer    *tsnet.Server
+	watchCancel context.CancelFunc
+	stateDir    string
+	hostname    string
+	state       string
+	authURL     string
+	selfIP      string
+	tailnetName string
+	lastError   string
+	peers       []PeerInfo
+	closed      bool
+
+	streamsMu sync.RWMutex
+	streams   map[string]smbStreamEntry
+}
+
+func StartBridge(defaultStateDir string) (*Bridge, error) {
+	tokenBytes := make([]byte, 32)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return nil, fmt.Errorf("generate bridge token: %w", err)
+	}
+	controlLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("bind control listener: %w", err)
+	}
+	socksLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_ = controlLn.Close()
+		return nil, fmt.Errorf("bind socks listener: %w", err)
+	}
+
+	b := &Bridge{
+		token:           hex.EncodeToString(tokenBytes),
+		defaultStateDir: strings.TrimSpace(defaultStateDir),
+		controlListener: controlLn,
+		socksListener:   socksLn,
+		controlPort:     controlLn.Addr().(*net.TCPAddr).Port,
+		socksPort:       socksLn.Addr().(*net.TCPAddr).Port,
+		state:           "stopped",
+		peers:           []PeerInfo{},
+		streams:         make(map[string]smbStreamEntry),
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/status", b.requireAuth(b.handleStatus))
+	mux.HandleFunc("/v1/start", b.requireAuth(b.handleStart))
+	mux.HandleFunc("/v1/stop", b.requireAuth(b.handleStop))
+	mux.HandleFunc("/v1/logout", b.requireAuth(b.handleLogout))
+	mux.HandleFunc("/v1/smb/test", b.requireAuth(b.handleSmbTest))
+	mux.HandleFunc("/v1/smb/list", b.requireAuth(b.handleSmbList))
+	mux.HandleFunc("/v1/smb/read-text", b.requireAuth(b.handleSmbReadText))
+	mux.HandleFunc("/v1/smb/list-shares", b.requireAuth(b.handleSmbListShares))
+	mux.HandleFunc("/v1/smb/open-stream", b.requireAuth(b.handleSmbOpenStream))
+	mux.HandleFunc("/v1/smb/release-stream", b.requireAuth(b.handleSmbReleaseStream))
+	mux.HandleFunc("/v1/smb/release-connection", b.requireAuth(b.handleSmbReleaseConnection))
+	mux.HandleFunc("/v1/smb/stream/", b.handleSmbStream)
+
+	b.httpServer = &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+
+	go func() {
+		_ = b.httpServer.Serve(controlLn)
+	}()
+	go b.serveSocks5()
+
+	return b, nil
+}
+
+func (b *Bridge) ControlPort() int { return b.controlPort }
+func (b *Bridge) SocksPort() int   { return b.socksPort }
+func (b *Bridge) Token() string    { return b.token }
+
+func (b *Bridge) Close() error {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return nil
+	}
+	b.closed = true
+	b.mu.Unlock()
+
+	_ = b.StopTailscale()
+	if b.httpServer != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = b.httpServer.Shutdown(ctx)
+		cancel()
+	}
+	_ = b.controlListener.Close()
+	_ = b.socksListener.Close()
+	return nil
+}
+
+func (b *Bridge) StartTailscale(stateDir, hostname string) error {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return errors.New("bridge is closed")
+	}
+	if b.tsServer != nil {
+		b.mu.Unlock()
+		return nil
+	}
+
+	resolvedDir := strings.TrimSpace(stateDir)
+	if resolvedDir == "" {
+		resolvedDir = b.defaultStateDir
+	}
+	if resolvedDir == "" {
+		if cfg, err := os.UserConfigDir(); err == nil && cfg != "" {
+			resolvedDir = filepath.Join(cfg, "nuvio", "tailscale")
+		} else {
+			resolvedDir = filepath.Join(os.TempDir(), "nuvio-tailscale")
+		}
+	}
+	_ = os.MkdirAll(resolvedDir, 0o700)
+
+	resolvedHost := sanitizeHostname(hostname)
+	srv := &tsnet.Server{
+		Hostname: resolvedHost,
+		Dir:      resolvedDir,
+		Logf:     func(string, ...any) {},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	b.tsServer = srv
+	b.watchCancel = cancel
+	b.stateDir = resolvedDir
+	b.hostname = resolvedHost
+	b.state = "starting"
+	b.authURL = ""
+	b.lastError = ""
+	b.mu.Unlock()
+
+	if err := srv.Start(); err != nil {
+		cancel()
+		_ = srv.Close()
+		b.mu.Lock()
+		if b.tsServer == srv {
+			b.tsServer = nil
+			b.watchCancel = nil
+			b.state = "error"
+			b.lastError = err.Error()
+		}
+		b.mu.Unlock()
+		return err
+	}
+
+	go b.monitorTailscale(ctx, srv)
+	return nil
+}
+
+func (b *Bridge) StopTailscale() error {
+	b.mu.Lock()
+	cancel := b.watchCancel
+	srv := b.tsServer
+	b.watchCancel = nil
+	b.tsServer = nil
+	b.state = "stopped"
+	b.authURL = ""
+	b.selfIP = ""
+	b.tailnetName = ""
+	b.lastError = ""
+	b.peers = []PeerInfo{}
+	b.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if srv != nil {
+		return srv.Close()
+	}
+	return nil
+}
+
+func (b *Bridge) LogoutTailscale(ctx context.Context) error {
+	b.mu.RLock()
+	srv := b.tsServer
+	dir := b.stateDir
+	if dir == "" {
+		dir = b.defaultStateDir
+	}
+	b.mu.RUnlock()
+
+	if srv != nil {
+		if lc, err := srv.LocalClient(); err == nil {
+			_ = lc.Logout(ctx)
+		}
+	}
+	_ = b.StopTailscale()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+		_ = os.MkdirAll(dir, 0o700)
+	}
+	return nil
+}
+
+func (b *Bridge) monitorTailscale(ctx context.Context, srv *tsnet.Server) {
+	lc, err := srv.LocalClient()
+	if err != nil {
+		b.mu.Lock()
+		if b.tsServer == srv {
+			b.state = "error"
+			b.lastError = err.Error()
+		}
+		b.mu.Unlock()
+		return
+	}
+
+	refresh := func() {
+		statusCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		st, err := lc.Status(statusCtx)
+		if err != nil {
+			if ctx.Err() == nil {
+				b.mu.Lock()
+				if b.tsServer == srv {
+					b.lastError = err.Error()
+				}
+				b.mu.Unlock()
+			}
+			return
+		}
+
+		mappedState := "starting"
+		switch st.BackendState {
+		case "Running":
+			mappedState = "connected"
+		case "NeedsLogin", "NeedsMachineAuth":
+			mappedState = "needs_login"
+		case "Stopped", "NoState":
+			mappedState = "stopped"
+		}
+
+		var selfIP string
+		if len(st.TailscaleIPs) > 0 {
+			selfIP = st.TailscaleIPs[0].String()
+		} else if st.Self != nil && len(st.Self.TailscaleIPs) > 0 {
+			selfIP = st.Self.TailscaleIPs[0].String()
+		}
+
+		var tailnetName string
+		if st.CurrentTailnet != nil {
+			tailnetName = st.CurrentTailnet.Name
+		}
+
+		peers := make([]PeerInfo, 0, len(st.Peer))
+		for _, p := range st.Peer {
+			if p == nil || len(p.TailscaleIPs) == 0 {
+				continue
+			}
+			var ip string
+			for _, candidate := range p.TailscaleIPs {
+				if candidate.Is4() {
+					ip = candidate.String()
+					break
+				}
+			}
+			if ip == "" {
+				ip = p.TailscaleIPs[0].String()
+			}
+			peers = append(peers, PeerInfo{
+				HostName:    p.HostName,
+				DNSName:     strings.TrimSuffix(p.DNSName, "."),
+				TailscaleIP: ip,
+				Online:      p.Online,
+				OS:          p.OS,
+			})
+		}
+		sort.Slice(peers, func(i, j int) bool {
+			if peers[i].Online != peers[j].Online {
+				return peers[i].Online
+			}
+			return strings.ToLower(peers[i].HostName) < strings.ToLower(peers[j].HostName)
+		})
+
+		b.mu.Lock()
+		if b.tsServer == srv {
+			b.state = mappedState
+			if st.AuthURL != "" {
+				b.authURL = st.AuthURL
+			} else if mappedState == "connected" {
+				b.authURL = ""
+			}
+			b.selfIP = selfIP
+			b.tailnetName = tailnetName
+			b.peers = peers
+			if mappedState == "connected" {
+				b.lastError = ""
+			}
+		}
+		b.mu.Unlock()
+	}
+
+	refresh()
+
+	go func() {
+		watcher, err := lc.WatchIPNBus(ctx, 0)
+		if err != nil {
+			return
+		}
+		defer watcher.Close()
+		for {
+			n, err := watcher.Next()
+			if err != nil {
+				return
+			}
+			if n.BrowseToURL != nil && *n.BrowseToURL != "" {
+				b.mu.Lock()
+				if b.tsServer == srv {
+					b.authURL = *n.BrowseToURL
+					if b.state != "connected" {
+						b.state = "needs_login"
+					}
+				}
+				b.mu.Unlock()
+			}
+			if n.ErrMessage != nil && *n.ErrMessage != "" {
+				b.mu.Lock()
+				if b.tsServer == srv {
+					b.lastError = *n.ErrMessage
+				}
+				b.mu.Unlock()
+			}
+			refresh()
+		}
+	}()
+
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			refresh()
+		}
+	}
+}
+
+func (b *Bridge) Snapshot() StatusSnapshot {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	peersCopy := make([]PeerInfo, len(b.peers))
+	copy(peersCopy, b.peers)
+	return StatusSnapshot{
+		State:       b.state,
+		AuthURL:     b.authURL,
+		SelfIP:      b.selfIP,
+		Hostname:    b.hostname,
+		TailnetName: b.tailnetName,
+		SocksPort:   b.socksPort,
+		Peers:       peersCopy,
+		Error:       b.lastError,
+	}
+}
+
+func (b *Bridge) DialTailscaleOnly(ctx context.Context, network, address string) (net.Conn, error) {
+	b.mu.RLock()
+	srv := b.tsServer
+	b.mu.RUnlock()
+	if srv == nil {
+		return nil, errors.New("tailscale is not started")
+	}
+	return srv.Dial(ctx, network, address)
+}
+
+func (b *Bridge) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		host = address
+	}
+
+	b.mu.RLock()
+	srv := b.tsServer
+	connected := b.state == "connected"
+	peers := b.peers
+	b.mu.RUnlock()
+
+	if srv != nil && b.isTailscaleTarget(host, peers) {
+		return srv.Dial(ctx, network, address)
+	}
+
+	directDialer := &net.Dialer{Timeout: 4 * time.Second}
+	conn, directErr := directDialer.DialContext(ctx, network, address)
+	if directErr == nil {
+		return conn, nil
+	}
+	if srv != nil && connected {
+		if tsConn, tsErr := srv.Dial(ctx, network, address); tsErr == nil {
+			return tsConn, nil
+		}
+	}
+	return nil, directErr
+}
+
+func (b *Bridge) isTailscaleTarget(host string, peers []PeerInfo) bool {
+	trimmed := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	if trimmed == "" {
+		return false
+	}
+	if strings.HasSuffix(trimmed, ".ts.net") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(trimmed); err == nil {
+		tsV4Range := netip.MustParsePrefix("100.64.0.0/10")
+		tsV6Range := netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+		if tsV4Range.Contains(addr) || tsV6Range.Contains(addr) {
+			return true
+		}
+	}
+	for _, p := range peers {
+		if strings.EqualFold(p.TailscaleIP, trimmed) ||
+			strings.EqualFold(p.HostName, trimmed) ||
+			strings.EqualFold(strings.TrimSuffix(p.DNSName, "."), trimmed) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Bridge) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		provided := r.Header.Get("X-Nuvio-Bridge-Token")
+		if len(provided) != len(b.token) ||
+			subtle.ConstantTimeCompare([]byte(provided), []byte(b.token)) != 1 {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (b *Bridge) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, http.StatusOK, b.Snapshot())
+}
+
+type startRequest struct {
+	StateDir string `json:"stateDir"`
+	Hostname string `json:"hostname"`
+}
+
+func (b *Bridge) handleStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req startRequest
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := b.StartTailscale(req.StateDir, req.Hostname); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, b.Snapshot())
+}
+
+func (b *Bridge) handleStop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	_ = b.StopTailscale()
+	writeJSON(w, http.StatusOK, b.Snapshot())
+}
+
+func (b *Bridge) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	_ = b.LogoutTailscale(r.Context())
+	writeJSON(w, http.StatusOK, b.Snapshot())
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func sanitizeHostname(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		if sys, err := os.Hostname(); err == nil && sys != "" {
+			trimmed = "nuvio-" + sys
+		} else {
+			trimmed = "nuvio-device"
+		}
+	}
+	var out strings.Builder
+	for _, r := range strings.ToLower(trimmed) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-':
+			out.WriteRune(r)
+		case r == ' ' || r == '_' || r == '.':
+			out.WriteRune('-')
+		}
+	}
+	cleaned := strings.Trim(out.String(), "-")
+	if cleaned == "" {
+		return "nuvio-device"
+	}
+	if len(cleaned) > 63 {
+		cleaned = strings.TrimRight(cleaned[:63], "-")
+	}
+	return cleaned
+}
+
+func formatHostPort(host string, port int) string {
+	if port <= 0 {
+		port = 445
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}

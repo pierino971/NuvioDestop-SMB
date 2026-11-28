@@ -7,6 +7,7 @@ internal enum class SmbDiscoverySource {
     MDNS,
     NETBIOS,
     LAN_SCAN,
+    TAILSCALE,
 }
 
 internal data class DiscoveredSmbServer(

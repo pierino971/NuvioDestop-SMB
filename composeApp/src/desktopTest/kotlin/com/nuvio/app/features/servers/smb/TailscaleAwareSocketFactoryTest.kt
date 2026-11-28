@@ -1,0 +1,115 @@
+package com.nuvio.app.features.servers.smb
+
+import com.nuvio.app.features.servers.tailscale.isTailscaleHost
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+class TailscaleAwareSocketFactoryTest {
+    @Test
+    fun routesTailscaleHostsViaAuthenticatedSocks5AndDirectHostsDirectly() {
+        val proxyAccepted = mutableListOf<String>()
+        val proxyServer = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val proxyThread = thread(isDaemon = true) {
+            while (!proxyServer.isClosed) {
+                val client = runCatching { proxyServer.accept() }.getOrNull() ?: break
+                thread(isDaemon = true) {
+                    client.use { sock ->
+                        val inp = sock.getInputStream()
+                        val out = sock.getOutputStream()
+                        // Greeting: ver + nmethods + methods
+                        val greet = readExact(inp, 3)
+                        assertEquals(0x05, greet[0].toInt() and 0xFF)
+                        assertEquals(0x02, greet[2].toInt() and 0xFF)
+                        out.write(byteArrayOf(0x05, 0x02))
+                        out.flush()
+
+                        // User/Pass auth
+                        val authHdr = readExact(inp, 2)
+                        val uLen = authHdr[1].toInt() and 0xFF
+                        val user = readExact(inp, uLen).decodeToString()
+                        val pLen = inp.read()
+                        val pass = readExact(inp, pLen).decodeToString()
+                        assertEquals("nuvio", user)
+                        assertEquals("tok-secret", pass)
+                        out.write(byteArrayOf(0x01, 0x00))
+                        out.flush()
+
+                        // CONNECT ATYP=0x03
+                        val reqHdr = readExact(inp, 4)
+                        assertEquals(0x01, reqHdr[1].toInt() and 0xFF)
+                        assertEquals(0x03, reqHdr[3].toInt() and 0xFF)
+                        val hostLen = inp.read()
+                        val host = readExact(inp, hostLen).decodeToString()
+                        val portBytes = readExact(inp, 2)
+                        val port = ((portBytes[0].toInt() and 0xFF) shl 8) or (portBytes[1].toInt() and 0xFF)
+                        synchronized(proxyAccepted) { proxyAccepted += "$host:$port" }
+
+                        out.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0))
+                        out.write("PROXY".encodeToByteArray())
+                        out.flush()
+                    }
+                }
+            }
+        }
+
+        val directServer = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        val directThread = thread(isDaemon = true) {
+            while (!directServer.isClosed) {
+                val client = runCatching { directServer.accept() }.getOrNull() ?: break
+                client.use {
+                    it.getOutputStream().write("DIRECT".encodeToByteArray())
+                    it.getOutputStream().flush()
+                }
+            }
+        }
+
+        try {
+            val factory = TailscaleAwareSocketFactory(
+                socksEndpointProvider = { proxyServer.localPort to "tok-secret" },
+                isTailscaleHost = { isTailscaleHost(it) },
+                directConnectTimeoutMs = 500,
+            )
+
+            // 1. Tailscale IP must route through SOCKS5
+            factory.createSocket("100.64.10.2", 445).use { sock ->
+                val banner = sock.getInputStream().readAllBytes().decodeToString()
+                assertEquals("PROXY", banner)
+            }
+
+            // 2. Reachable direct LAN socket connects directly
+            factory.createSocket("127.0.0.1", directServer.localPort).use { sock ->
+                val banner = sock.getInputStream().readAllBytes().decodeToString()
+                assertEquals("DIRECT", banner)
+            }
+
+            // 3. Unreachable non-Tailscale address falls back through SOCKS5 (subnet router support)
+            val unusedPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            factory.createSocket("127.0.0.1", unusedPort).use { sock ->
+                val banner = sock.getInputStream().readAllBytes().decodeToString()
+                assertEquals("PROXY", banner)
+            }
+
+            assertEquals(listOf("100.64.10.2:445", "127.0.0.1:$unusedPort"), proxyAccepted)
+        } finally {
+            runCatching { proxyServer.close() }
+            runCatching { directServer.close() }
+            proxyThread.join(1_000)
+            directThread.join(1_000)
+        }
+    }
+
+    private fun readExact(input: InputStream, count: Int): ByteArray {
+        val buf = ByteArray(count)
+        var offset = 0
+        while (offset < count) {
+            val read = input.read(buf, offset, count - offset)
+            check(read >= 0) { "Unexpected EOF" }
+            offset += read
+        }
+        return buf
+    }
+}

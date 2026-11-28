@@ -966,6 +966,10 @@ val prepareMacosPlayerAppResources = tasks.register<Sync>("prepareMacosPlayerApp
         include("*.dylib")
     }
     from(layout.projectDirectory.file("src/desktopMain/native/macos/engine/libnuvio_engine.dylib"))
+    val macosTailscaleBin = layout.projectDirectory.file("src/desktopMain/native/macos/tailscale/nuvio-tsbridge")
+    if (macosTailscaleBin.asFile.isFile) {
+        from(macosTailscaleBin)
+    }
     into(macosPlayerAppResourcesRoot.map { it.dir("macos/native/macos") })
 }
 
@@ -981,6 +985,12 @@ tasks.withType<Jar>().configureEach {
         from(layout.projectDirectory.file("src/desktopMain/native/windows/engine/nuvio_engine.dll")) {
             into("native/windows")
         }
+        val windowsTailscaleBin = layout.projectDirectory.file("src/desktopMain/native/windows/tailscale/nuvio-tsbridge.exe")
+        if (windowsTailscaleBin.asFile.isFile) {
+            from(windowsTailscaleBin) {
+                into("native/windows")
+            }
+        }
     }
     if (isLinuxHost && name == "desktopJar") {
         dependsOn(buildLinuxPlayerBridge)
@@ -989,6 +999,12 @@ tasks.withType<Jar>().configureEach {
         }
         from(layout.projectDirectory.file("src/desktopMain/native/linux/engine/libnuvio_engine.so")) {
             into("native/linux")
+        }
+        val linuxTailscaleBin = layout.projectDirectory.file("src/desktopMain/native/linux/tailscale/nuvio-tsbridge")
+        if (linuxTailscaleBin.asFile.isFile) {
+            from(linuxTailscaleBin) {
+                into("native/linux")
+            }
         }
     }
 }
@@ -1070,6 +1086,8 @@ kotlin {
             "ios-arm64_x86_64-simulator"
         }
         val nuvioEngineSliceDirectory = nuvioEngineAppleFramework.resolve(nuvioEngineSlice)
+        val tailscaleAppleSliceDirectory = rootProject.file("tailscaleBridge/build/ios/$nuvioEngineSlice")
+        val hasTailscaleAppleBridge = tailscaleAppleSliceDirectory.resolve("libnuvio_tsbridge.a").isFile
         iosTarget.compilations.getByName("main") {
             cinterops {
                 create("commoncrypto") {
@@ -1079,6 +1097,13 @@ kotlin {
                 create("appicon") {
                     defFile(project.file("src/nativeInterop/cinterop/appicon.def"))
                     compilerOpts("-I${project.projectDir}/src/nativeInterop/cinterop")
+                }
+                if (hasTailscaleAppleBridge) {
+                    create("tailscalebridge") {
+                        defFile(project.file("src/nativeInterop/cinterop/tailscalebridge.def"))
+                        compilerOpts("-I${project.projectDir}/src/nativeInterop/cinterop")
+                        extraOpts("-libraryPath", tailscaleAppleSliceDirectory.absolutePath)
+                    }
                 }
                 if (iosDistribution == "full") {
                     check(nuvioEngineSliceDirectory.resolve("libCNuvioEngine.a").isFile) {
@@ -1098,6 +1123,9 @@ kotlin {
             if (iosDistribution == "full") {
                 defaultSourceSet.kotlin.srcDir(fullCommonSourceDir)
             }
+            defaultSourceSet.kotlin.srcDir(
+                project.file(if (hasTailscaleAppleBridge) "src/iosTailscaleEnabled/kotlin" else "src/iosTailscaleStub/kotlin"),
+            )
             defaultSourceSet.kotlin.srcDir(project.file(iosDistributionSourceDir))
             defaultSourceSet.dependencies {
                 implementation(libs.ktor.client.darwin)
@@ -1112,6 +1140,15 @@ kotlin {
             baseName = "ComposeApp"
             isStatic = true
             freeCompilerArgs += listOf("-Xbinary=bundleId=$iosFrameworkBundleId")
+            if (hasTailscaleAppleBridge) {
+                linkerOpts(
+                    "-framework", "Security",
+                    "-framework", "SystemConfiguration",
+                    "-framework", "CoreFoundation",
+                    "-framework", "Network",
+                    "-lresolv",
+                )
+            }
             if (iosDistribution == "full") {
                 linkerOpts(
                     "-lc++",

@@ -31,7 +31,11 @@ import com.nuvio.app.features.servers.smb.SmbPlatformBackend
 import com.nuvio.app.features.servers.smb.SmbProvider
 import com.nuvio.app.features.servers.smb.SmbStreamHandle
 import com.nuvio.app.features.servers.smb.SmbTransport
+import com.nuvio.app.features.servers.tailscale.TailscaleConnectionState
+import com.nuvio.app.features.servers.tailscale.TailscalePeer
+import com.nuvio.app.features.servers.tailscale.TailscaleUiState
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Rule
 import kotlin.test.AfterTest
@@ -369,6 +373,58 @@ class SmbSignInSheetTest {
             compose.onAllNodesWithText("Movies").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onAllNodesWithText("Movies")[0].assertIsDisplayed()
+    }
+
+    @Test
+    fun listsOnlineTailscalePeersWhenConnectedAndAllowsShareDiscovery() {
+        val provider = fakeSmbProvider(
+            dirs = mapOf(
+                "" to listOf(
+                    SmbFileEntry("Movies", "Movies", isDirectory = true, sizeBytes = 0L, lastModifiedEpochMs = 0L),
+                ),
+            ),
+            shares = mapOf(
+                "100.101.2.3:445" to listOf(SmbDiscoveredShare("Media")),
+            ),
+        )
+        val tailscaleFlow = MutableStateFlow(
+            TailscaleUiState(
+                isSupported = true,
+                state = TailscaleConnectionState.CONNECTED,
+                selfIp = "100.101.2.1",
+                peers = listOf(
+                    TailscalePeer(
+                        hostName = "home-nas",
+                        dnsName = "home-nas.tail.ts.net",
+                        tailscaleIp = "100.101.2.3",
+                        online = true,
+                    ),
+                ),
+            ),
+        )
+
+        compose.setContent {
+            NuvioTheme {
+                SmbSignInSheet(
+                    provider = provider,
+                    initialAddress = "",
+                    initialUsername = "",
+                    onConnected = {},
+                    onDismiss = {},
+                    tailscaleUiState = tailscaleFlow,
+                )
+            }
+        }
+
+        compose.onNodeWithText("home-nas").assertIsDisplayed()
+        compose.onNodeWithText("Tailscale · 100.101.2.3").assertIsDisplayed()
+        compose.onNodeWithText("home-nas").performClick()
+
+        compose.waitUntil(timeoutMillis = 5_000L) {
+            compose.onAllNodesWithText("Media").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Media").performClick()
+        compose.onNode(hasText("smb://100.101.2.3/Media")).assertIsDisplayed()
     }
 
     private fun fakeSmbProvider(

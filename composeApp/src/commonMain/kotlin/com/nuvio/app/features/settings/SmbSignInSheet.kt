@@ -58,7 +58,9 @@ import com.nuvio.app.features.servers.ServerFailure
 import com.nuvio.app.features.servers.ServerMediaKind
 import com.nuvio.app.features.servers.ServerRepository
 import com.nuvio.app.features.servers.smb.DiscoveredSmbServer
+import com.nuvio.app.features.servers.smb.SMB_DEFAULT_PORT
 import com.nuvio.app.features.servers.smb.SmbDiscoveredShare
+import com.nuvio.app.features.servers.smb.SmbDiscoverySource
 import com.nuvio.app.features.servers.smb.SmbFilenameParser
 import com.nuvio.app.features.servers.smb.SmbFolderConfig
 import com.nuvio.app.features.servers.smb.SmbHostTarget
@@ -67,6 +69,11 @@ import com.nuvio.app.features.servers.smb.SmbProvider
 import com.nuvio.app.features.servers.smb.normalizeSmbRelativePath
 import com.nuvio.app.features.servers.smb.smbPathsOverlap
 import com.nuvio.app.features.servers.smb.splitDomainAndUser
+import com.nuvio.app.features.servers.tailscale.TailscaleConnectionState
+import com.nuvio.app.features.servers.tailscale.TailscaleRepository
+import com.nuvio.app.features.servers.tailscale.TailscaleUiState
+import kotlinx.coroutines.flow.StateFlow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -113,6 +120,7 @@ import nuvio.composeapp.generated.resources.smb_save_and_index
 import nuvio.composeapp.generated.resources.smb_sign_in_subtitle
 import nuvio.composeapp.generated.resources.smb_sign_in_title
 import nuvio.composeapp.generated.resources.smb_username_optional
+import nuvio.composeapp.generated.resources.tailscale_peer_badge
 import org.jetbrains.compose.resources.stringResource
 
 private val smbBackgroundIndexScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -136,6 +144,7 @@ internal fun SmbSignInSheet(
     existingConnection: ServerConnection? = null,
     onConnected: (ServerConnection) -> Unit,
     onDismiss: () -> Unit,
+    tailscaleUiState: StateFlow<TailscaleUiState> = TailscaleRepository.uiState,
 ) {
     val tokens = MaterialTheme.nuvio
     val scope = rememberCoroutineScope()
@@ -172,6 +181,39 @@ internal fun SmbSignInSheet(
     var discoveredShares by remember { mutableStateOf<List<SmbDiscoveredShare>>(emptyList()) }
     var shareHint by remember { mutableStateOf<SmbShareHint?>(null) }
     var shareFetchJob by remember { mutableStateOf<Job?>(null) }
+    val tailscaleState by tailscaleUiState.collectAsStateWithLifecycle()
+    val tailscaleServers = remember(tailscaleState.state, tailscaleState.peers) {
+        if (tailscaleState.state != TailscaleConnectionState.CONNECTED) {
+            emptyList()
+        } else {
+            tailscaleState.peers
+                .filter { it.online && it.tailscaleIp.isNotBlank() }
+                .map { peer ->
+                    DiscoveredSmbServer(
+                        host = peer.tailscaleIp,
+                        port = SMB_DEFAULT_PORT,
+                        name = peer.displayName,
+                        sources = setOf(SmbDiscoverySource.TAILSCALE),
+                    )
+                }
+        }
+    }
+    val allDetectedServers = remember(discoveredServers, tailscaleServers) {
+        val merged = linkedMapOf<String, DiscoveredSmbServer>()
+        (discoveredServers + tailscaleServers).forEach { entry ->
+            val key = "${entry.host.lowercase()}:${entry.port}"
+            val prev = merged[key]
+            merged[key] = if (prev == null) {
+                entry
+            } else {
+                prev.copy(
+                    name = prev.name.takeIf { !it.equals(prev.host, ignoreCase = true) } ?: entry.name,
+                    sources = prev.sources + entry.sources,
+                )
+            }
+        }
+        merged.values.toList()
+    }
 
     LaunchedEffect(scanTrigger, step) {
         if (scanTrigger <= 0 || step != SmbSignInStep.CREDENTIALS || !provider.supportsNetworkDiscovery) return@LaunchedEffect
@@ -403,10 +445,10 @@ internal fun SmbSignInSheet(
                         title = stringResource(Res.string.smb_sign_in_title),
                         subtitle = stringResource(Res.string.smb_sign_in_subtitle),
                     )
-                    if (provider.supportsNetworkDiscovery) {
+                    if (provider.supportsNetworkDiscovery || allDetectedServers.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(NuvioTokens.Space.s16))
                         SmbDetectedNetworkSection(
-                            servers = discoveredServers,
+                            servers = allDetectedServers,
                             scanning = scanningNetwork,
                             selectedHostLabel = selectedHostLabel,
                             loadingShares = loadingShares,
@@ -732,7 +774,15 @@ private fun SmbDetectedNetworkSection(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (!server.displayTitle.equals(server.host, ignoreCase = true)) {
+                                if (SmbDiscoverySource.TAILSCALE in server.sources) {
+                                    Text(
+                                        text = "${stringResource(Res.string.tailscale_peer_badge)} · ${server.host}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                } else if (!server.displayTitle.equals(server.host, ignoreCase = true)) {
                                     Text(
                                         text = server.host,
                                         style = MaterialTheme.typography.bodySmall,

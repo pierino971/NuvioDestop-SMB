@@ -44,6 +44,7 @@ import com.nuvio.app.features.player.desktop.registerDesktopAppFullscreenToggle
 import com.nuvio.app.features.player.desktop.trackMaximizedBoundsForCurrentScreen
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.servers.smb.SmbPlatformBackend
+import com.nuvio.app.features.servers.tailscale.TailscaleRepository
 import com.nuvio.app.features.settings.AppIconRepository
 import com.nuvio.app.features.settings.applyDesktopRendererPreference
 import com.nuvio.app.features.settings.transparentPreviewResource
@@ -76,6 +77,7 @@ fun main(args: Array<String>) {
     AppIconRepository.ensureLoaded()
     AutoSyncPreferencesDesktop.initialize()
     DiscordPresenceManager.start()
+    TailscaleRepository.restoreIfEnabled()
 
     application {
         val appIconState by AppIconRepository.state.collectAsState()
@@ -129,6 +131,7 @@ fun main(args: Array<String>) {
         val fullscreenController = remember { DesktopAppFullscreenController() }
         val closeApplication = {
             SmbPlatformBackend.shutdown()
+            TailscaleRepository.shutdown()
             P2pStreamingEngine.shutdown()
             DiscordPresenceManager.shutdown()
             SentryInitializer.close()

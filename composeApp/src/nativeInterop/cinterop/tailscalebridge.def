@@ -1,0 +1,3 @@
+headers = nuvio_tsbridge.h
+package = com.nuvio.app.features.servers.tailscale.native
+staticLibraries = libnuvio_tsbridge.a

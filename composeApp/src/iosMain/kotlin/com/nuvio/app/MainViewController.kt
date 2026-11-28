@@ -8,6 +8,7 @@ import com.nuvio.app.core.ui.LocalFold
 import com.nuvio.app.core.ui.LocalVerticalBarPadding
 import com.nuvio.app.core.ui.NativeProfileSwitcherController
 import com.nuvio.app.features.autosync.AutoSyncPreferencesIos
+import com.nuvio.app.features.servers.tailscale.TailscaleRepository
 import com.nuvio.app.navigation.AppRoute
 import platform.UIKit.UIColor
 import platform.UIKit.UIViewController
@@ -16,6 +17,7 @@ private val nuvioBackgroundColor = UIColor(red = 0.051, green = 0.051, blue = 0.
 
 @Suppress("unused")
 fun MainViewController(): UIViewController = nuvioComposeViewController {
+    TailscaleRepository.restoreIfEnabled()
     App()
 }
 
@@ -33,6 +35,9 @@ fun MainViewController(
     verticalBar: VerticalBar,
 ): UIViewController {
     val initialTab = AppScreenTab.fromName(initialTabName)
+    if (initialTab == AppScreenTab.Home) {
+        TailscaleRepository.restoreIfEnabled()
+    }
     return nuvioComposeViewController(verticalBar) {
         App(
             initialTab = initialTab,

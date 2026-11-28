@@ -1,4 +1,4 @@
-name: Build SMB Release (Windows & Android)
+name: Build SMB & Tailscale Release (All Platforms)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish Windows MSI and Android APKs to GitHub Releases
+        description: Publish Windows MSI, macOS DMG, Android APKs, and iOS IPA to GitHub Releases
         required: true
         type: boolean
         default: true
@@ -93,6 +93,15 @@ jobs:
             fi
           fi
           ls -lh "${runtime_path}"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Build Windows Tailscale + SMB sidecar
+        shell: bash
+        run: bash ./scripts/build-tailscale-bridge.sh windows
 
       - name: Set up Java
         uses: actions/setup-java@v5
@@ -200,7 +209,8 @@ jobs:
             "native/windows/vcruntime140.dll",
             "native/windows/msvcp140.dll",
             "native/windows/runtime-files.txt",
-            "native/windows/nuvio_engine.dll"
+            "native/windows/nuvio_engine.dll",
+            "native/windows/nuvio-tsbridge.exe"
           )
           foreach ($entry in $requiredEntries) {
             if ($jarEntries -notcontains $entry) {
@@ -236,6 +246,96 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  macos:
+    name: macOS arm64 DMG (Unsigned)
+    runs-on: macos-15
+    continue-on-error: true
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          lfs: false
+          persist-credentials: false
+
+      - name: Read desktop version
+        run: |
+          set -euo pipefail
+          version="$(grep -E '^VERSION_NAME=' composeApp/Configuration/DesktopVersion.properties | head -n 1 | cut -d= -f2- | tr -d '\r' | xargs)"
+          echo "RELEASE_VERSION=${version}" >> "${GITHUB_ENV}"
+
+      - name: Fetch macOS arm64 libmpv runtime
+        run: |
+          set -euo pipefail
+          if git remote get-url upstream-lfs >/dev/null 2>&1; then
+            git remote set-url upstream-lfs https://github.com/NuvioMedia/NuvioDesktop.git
+          else
+            git remote add upstream-lfs https://github.com/NuvioMedia/NuvioDesktop.git
+          fi
+          git lfs pull upstream-lfs --include="composeApp/src/desktopMain/native/macos/runtime/arm64/**" --exclude="" || true
+
+          while IFS= read -r -d '' dylib; do
+            if head -n 1 "${dylib}" | grep -q '^version https://git-lfs\.github\.com/spec/v1'; then
+              echo "Downloading LFS asset ${dylib}..."
+              curl -fL "https://media.githubusercontent.com/media/NuvioMedia/NuvioDesktop/Dev/${dylib}" -o "${dylib}"
+            fi
+          done < <(find composeApp/src/desktopMain/native/macos/runtime/arm64 -type f -name '*.dylib' -print0)
+
+          ls -lh composeApp/src/desktopMain/native/macos/runtime/arm64/libmpv.2.dylib
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Build macOS Tailscale + SMB sidecar
+        run: ./scripts/build-tailscale-bridge.sh macos arm64
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure optional runtime properties
+        env:
+          LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${LOCAL_PROPERTIES_BASE64}" ]]; then
+            printf '%s' "${LOCAL_PROPERTIES_BASE64}" | base64 --decode > local.properties
+            sed -i '' -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_(STORE_FILE|STORE_PASSWORD|KEY_ALIAS|KEY_PASSWORD)|NUVIO_MACOS_(SIGNING_IDENTITY|NOTARY_APPLE_ID|NOTARY_TEAM_ID|NOTARY_PASSWORD|NOTARY_KEYCHAIN_PROFILE|NOTARY_KEYCHAIN_PATH))[[:space:]]*=/d' local.properties
+          elif [[ -n "${TMDB_API_KEY}" ]]; then
+            printf 'TMDB_API_KEY=%s\n' "${TMDB_API_KEY}" > local.properties
+          else
+            : > local.properties
+          fi
+
+      - name: Build unsigned macOS DMG
+        env:
+          NUVIO_MACOS_NOTARY_KEYCHAIN_PROFILE: ''
+          NUVIO_MACOS_SIGNING_IDENTITY: ''
+        run: |
+          ./gradlew \
+            :composeApp:packageReleaseDmg \
+            "-Pnuvio.macos.arch=arm64" \
+            -Pcompose.desktop.packaging.checkJdkVendor=false \
+            --no-configuration-cache \
+            --no-daemon \
+            --stacktrace
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuvio-smb-macos-arm64-${{ env.RELEASE_VERSION }}
+          path: composeApp/build/compose/release-dmgs/Nuvio-macOS-arm64-${{ env.RELEASE_VERSION }}.dmg
+          if-no-files-found: error
+          retention-days: 30
+
   android:
     name: Android Full APKs
     runs-on: ubuntu-latest
@@ -258,6 +358,14 @@ jobs:
           fi
           echo "ANDROID_VERSION=${version}" >> "${GITHUB_ENV}"
           echo "Building Nuvio Android full APKs version ${version}"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Build Android Tailscale native libraries
+        run: ./scripts/build-tailscale-bridge.sh android
 
       - name: Set up Java
         uses: actions/setup-java@v5
@@ -337,12 +445,94 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  ios:
+    name: iOS & iPadOS IPA (Unsigned)
+    runs-on: xcode-27
+    continue-on-error: true
+    timeout-minutes: 75
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      GRADLE_OPTS: -Dfile.encoding=UTF-8
+      IOS_CONFIGURATION: Release
+      KOTLIN_DAEMON_JVMARGS: -Xmx2048M
+      NUVIO_GRADLE_JVMARGS: -Xmx4608M -Dfile.encoding=UTF-8 -XX:MaxMetaspaceSize=768M
+      NUVIO_KOTLIN_NATIVE_JVMARGS: -Xmx4608M
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          lfs: false
+          persist-credentials: false
+
+      - name: Read iOS version
+        run: |
+          set -euo pipefail
+          version="$(grep -E '^MARKETING_VERSION=' iosApp/Configuration/Version.xcconfig | head -n 1 | cut -d= -f2- | tr -d '\r' | xargs)"
+          echo "IOS_VERSION=${version}" >> "${GITHUB_ENV}"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Build iOS Tailscale + SMB bridge archive
+        run: ./scripts/build-tailscale-bridge.sh ios
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Cache Kotlin Native
+        uses: actions/cache@v5
+        with:
+          path: ~/.konan
+          key: konan-smb-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            konan-smb-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Configure optional runtime properties
+        env:
+          LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_LOCAL_PROPERTIES_BASE64 }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${LOCAL_PROPERTIES_BASE64}" ]]; then
+            printf '%s' "${LOCAL_PROPERTIES_BASE64}" | base64 --decode > local.properties
+            sed -i '' -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_STORE_FILE)[[:space:]]*=/d' local.properties
+          elif [[ -n "${TMDB_API_KEY}" ]]; then
+            printf 'TMDB_API_KEY=%s\n' "${TMDB_API_KEY}" > local.properties
+          else
+            : > local.properties
+          fi
+
+      - name: Prepare iOS dependencies
+        run: ./scripts/prepare-ios-dependencies.sh
+
+      - name: Build unsigned full Release IPA
+        run: ./scripts/build-ios-ipa.sh
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuvio-smb-ios-${{ env.IOS_VERSION }}
+          path: build/ios-ipa/*.ipa
+          if-no-files-found: error
+          retention-days: 30
+
   release:
     name: Publish GitHub Release
     needs:
       - windows
+      - macos
       - android
-    if: github.ref_type == 'tag' || inputs.publish_release == true
+      - ios
+    if: (github.ref_type == 'tag' || inputs.publish_release == true) && needs.windows.result == 'success' && needs.android.result == 'success'
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -369,13 +559,16 @@ jobs:
             RELEASE_TAG="v${RELEASE_VERSION}-smb-${GITHUB_RUN_NUMBER}"
           fi
 
-          mapfile -t assets < <(find release-assets -maxdepth 1 -type f \( -name '*.msi' -o -name '*.apk' \) | sort)
+          mapfile -t assets < <(find release-assets -maxdepth 1 -type f \( -name '*.msi' -o -name '*.dmg' -o -name '*.apk' -o -name '*.ipa' \) | sort)
           if (( ${#assets[@]} == 0 )); then
             echo "No release assets found in release-assets/." >&2
             exit 1
           fi
 
-          (cd release-assets && sha256sum *.msi *.apk > SHA256SUMS.txt)
+          (
+            cd release-assets
+            sha256sum *.msi *.apk $(ls *.dmg 2>/dev/null || true) $(ls *.ipa 2>/dev/null || true) > SHA256SUMS.txt
+          )
           cat release-assets/SHA256SUMS.txt
           assets+=("release-assets/SHA256SUMS.txt")
 
@@ -386,19 +579,22 @@ jobs:
               "${assets[@]}"
           else
             printf '%s\n' \
-              "Windows x64 (.msi) and Android (.apk) installers for Nuvio with native SMB2/SMB3 library indexing and playback." \
+              "Installers for Nuvio with native SMB2/SMB3 indexing, automatic LAN/share detection, and client-only Built-in Tailscale remote access." \
               "" \
               "### Install" \
               "- **Windows:** Download \`Nuvio-Windows-x64-${RELEASE_VERSION}.msi\` and run it." \
-              "- **Android / Android TV:** Download the matching \`*.apk\` (most modern phones/tablets/TVs use \`arm64-v8a\`) and install it." \
+              "- **macOS (Apple Silicon, unsigned):** Download \`Nuvio-macOS-arm64-${RELEASE_VERSION}.dmg\`, drag Nuvio to Applications, then open via Right-click → Open (or \`xattr -cr /Applications/Nuvio.app\`)." \
+              "- **Android / Android TV:** Download the matching \`*.apk\` (\`arm64-v8a\` for most devices) and install it." \
+              "- **iOS / iPadOS (unsigned IPA, free sideload):** Download the \`*.ipa\` (if present) and sideload for free with AltStore, SideStore, or Sideloadly." \
               "" \
-              "### Setup SMB" \
-              "Open **Settings → Media servers → Add Server → SMB** and enter your share URL (e.g., \`smb://192.168.1.10/Media\`)." \
+              "### Setup SMB & Built-in Tailscale" \
+              "1. Local network: **Settings → Media servers → Add Server → SMB** auto-detects LAN shares." \
+              "2. Outside your LAN: Enable **Remote Access (Tailscale) → Connect with Tailscale** in **Settings → Media servers**, sign in to your Tailscale account, and tap your Tailscale server in **Add Server → SMB**." \
               > release-notes.md
             gh release create "${RELEASE_TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
-              --title "Nuvio ${RELEASE_TAG} (Windows & Android SMB)" \
+              --title "Nuvio ${RELEASE_TAG} (SMB & Built-in Tailscale)" \
               --latest \
               --notes-file release-notes.md \
               "${assets[@]}"
