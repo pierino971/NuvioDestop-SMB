@@ -35,6 +35,7 @@ PERFORMANCE_FINDINGS.md
 scripts/*
 !scripts/sign-ios-device-app.py
 !scripts/build-tailscale-bridge.sh
+!scripts/publish-release-asset.sh
 tailscaleBridge/build/
 composeApp/src/desktopMain/native/*/tailscale/
 composeApp/src/full/jniLibs/*/libnuvio_tsbridge.so

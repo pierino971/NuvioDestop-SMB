@@ -247,6 +247,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Publish Windows MSI to GitHub Release
+        if: github.ref_type == 'tag' || inputs.publish_release == true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: bash ./scripts/publish-release-asset.sh "composeApp/build/compose/release-msis/Nuvio-Windows-x64-${RELEASE_VERSION}.msi"
+
   macos:
     name: macOS arm64 DMG (Unsigned)
     runs-on: macos-15
@@ -338,6 +346,13 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Publish macOS DMG to GitHub Release
+        if: github.ref_type == 'tag' || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: ./scripts/publish-release-asset.sh "composeApp/build/compose/release-dmgs/Nuvio-macOS-arm64-${RELEASE_VERSION}.dmg"
+
   android:
     name: Android Full APKs
     runs-on: ubuntu-latest
@@ -424,8 +439,26 @@ jobs:
             echo "Generated ephemeral signing keystore for directly installable Android APKs."
           fi
 
+      - name: Add swap space
+        run: |
+          set -euo pipefail
+          # The default gradle.properties asks for a 12 GB Gradle heap plus an 8 GB Kotlin daemon,
+          # which exceeds the 16 GB hosted runner and gets the job killed mid-build. Add swap as a
+          # safety net on top of the explicit heap caps used below.
+          sudo fallocate -l 8G /mnt/nuvio-swapfile
+          sudo chmod 600 /mnt/nuvio-swapfile
+          sudo mkswap /mnt/nuvio-swapfile
+          sudo swapon /mnt/nuvio-swapfile
+          free -h
+
       - name: Build Android full release APKs
-        run: ./gradlew :androidApp:assembleFullRelease --no-daemon --stacktrace
+        run: |
+          ./gradlew :androidApp:assembleFullRelease \
+            "-Dorg.gradle.jvmargs=-Xmx7g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8" \
+            "-Pkotlin.daemon.jvmargs=-Xmx3g" \
+            --max-workers=2 \
+            --no-daemon \
+            --stacktrace
 
       - name: Collect Android APKs
         shell: bash
@@ -447,6 +480,14 @@ jobs:
           path: release-android/*.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish Android APKs to GitHub Release
+        if: github.ref_type == 'tag' || inputs.publish_release == true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: ./scripts/publish-release-asset.sh release-android/*.apk
 
   ios:
     name: iOS & iPadOS IPA (Unsigned)
@@ -519,7 +560,35 @@ jobs:
         run: ./scripts/prepare-ios-dependencies.sh
 
       - name: Build unsigned full Release IPA
-        run: ./scripts/build-ios-ipa.sh
+        run: |
+          set -o pipefail
+          ./scripts/build-ios-ipa.sh 2>&1 | tee "${RUNNER_TEMP}/ios-build.log"
+
+      - name: Report iOS build errors
+        if: failure()
+        run: |
+          log="${RUNNER_TEMP}/ios-build.log"
+          [[ -f "${log}" ]] || exit 0
+          # Surface the real compiler/linker errors as annotations (readable without log access).
+          grep -E '^e: |error:|What went wrong|Undefined symbols|ld: |OutOfMemory|Execution failed for task|Compilation finished with errors' "${log}" \
+            | grep -v '^note:' \
+            | awk '!seen[$0]++' \
+            | head -n 9 \
+            | while IFS= read -r line; do
+                echo "::error title=iOS build::${line:0:900}"
+              done
+          echo "::group::Last 200 lines of iOS build log"
+          tail -n 200 "${log}"
+          echo "::endgroup::"
+
+      - name: Upload iOS build log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-build-log
+          path: ${{ runner.temp }}/ios-build.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v7
@@ -529,21 +598,38 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Publish iOS IPA to GitHub Release
+        if: github.ref_type == 'tag' || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: ./scripts/publish-release-asset.sh build/ios-ipa/*.ipa
+
   release:
-    name: Publish GitHub Release
+    name: Finalize GitHub Release
     needs:
       - windows
       - macos
       - android
       - ios
-    if: (github.ref_type == 'tag' || inputs.publish_release == true) && needs.windows.result == 'success' && needs.android.result == 'success'
+    # Each platform publishes its own installer as soon as it is built; this only adds a combined
+    # checksum file for whatever platforms succeeded.
+    if: always() && (github.ref_type == 'tag' || inputs.publish_release == true) && (needs.windows.result == 'success' || needs.android.result == 'success')
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      RELEASE_VERSION: ${{ needs.windows.outputs.version }}
       INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
 
     steps:
+      - name: Check out scripts
+        uses: actions/checkout@v6
+        with:
+          lfs: false
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            composeApp/Configuration
+
       - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
@@ -551,55 +637,16 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Create checksums and publish release
+      - name: Publish combined checksums
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            RELEASE_TAG="${GITHUB_REF_NAME}"
-          elif [[ -n "${INPUT_RELEASE_TAG}" ]]; then
-            RELEASE_TAG="${INPUT_RELEASE_TAG}"
-          else
-            RELEASE_TAG="v${RELEASE_VERSION}-smb-${GITHUB_RUN_NUMBER}"
+          shopt -s nullglob
+          files=(release-assets/*.msi release-assets/*.apk release-assets/*.dmg release-assets/*.ipa)
+          if (( ${#files[@]} == 0 )); then
+            echo "No release assets were built."
+            exit 0
           fi
-
-          mapfile -t assets < <(find release-assets -maxdepth 1 -type f \( -name '*.msi' -o -name '*.dmg' -o -name '*.apk' -o -name '*.ipa' \) | sort)
-          if (( ${#assets[@]} == 0 )); then
-            echo "No release assets found in release-assets/." >&2
-            exit 1
-          fi
-
-          (
-            cd release-assets
-            sha256sum *.msi *.apk $(ls *.dmg 2>/dev/null || true) $(ls *.ipa 2>/dev/null || true) > SHA256SUMS.txt
-          )
+          (cd release-assets && sha256sum "${files[@]##*/}" > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
-          assets+=("release-assets/SHA256SUMS.txt")
-
-          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${RELEASE_TAG}" \
-              --repo "${GITHUB_REPOSITORY}" \
-              --clobber \
-              "${assets[@]}"
-          else
-            printf '%s\n' \
-              "Installers for Nuvio with native SMB2/SMB3 indexing, automatic LAN/share detection, and client-only Built-in Tailscale remote access." \
-              "" \
-              "### Install" \
-              "- **Windows:** Download \`Nuvio-Windows-x64-${RELEASE_VERSION}.msi\` and run it." \
-              "- **macOS (Apple Silicon, unsigned):** Download \`Nuvio-macOS-arm64-${RELEASE_VERSION}.dmg\`, drag Nuvio to Applications, then open via Right-click → Open (or \`xattr -cr /Applications/Nuvio.app\`)." \
-              "- **Android / Android TV:** Download the matching \`*.apk\` (\`arm64-v8a\` for most devices) and install it." \
-              "- **iOS / iPadOS (unsigned IPA, free sideload):** Download the \`*.ipa\` (if present) and sideload for free with AltStore, SideStore, or Sideloadly." \
-              "" \
-              "### Setup SMB & Built-in Tailscale" \
-              "1. Local network: **Settings → Media servers → Add Server → SMB** auto-detects LAN shares." \
-              "2. Outside your LAN: Enable **Remote Access (Tailscale) → Connect with Tailscale** in **Settings → Media servers**, sign in to your Tailscale account, and tap your Tailscale server in **Add Server → SMB**." \
-              > release-notes.md
-            gh release create "${RELEASE_TAG}" \
-              --repo "${GITHUB_REPOSITORY}" \
-              --target "${GITHUB_SHA}" \
-              --title "Nuvio ${RELEASE_TAG} (SMB & Built-in Tailscale)" \
-              --latest \
-              --notes-file release-notes.md \
-              "${assets[@]}"
-          fi
+          ./scripts/publish-release-asset.sh release-assets/SHA256SUMS.txt
