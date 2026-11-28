@@ -273,7 +273,7 @@ jobs:
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
               --title "Nuvio Desktop ${RELEASE_TAG} (Windows SMB)" \
-              --prerelease \
+              --latest \
               --notes-file release-notes.md \
               "${msi_path}" \
               "${sums_path}"
