@@ -44,6 +44,9 @@ jobs:
           fetch-depth: 0
 
       - name: Download and verify published IPA
+        id: ipa
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           release_json="${RUNNER_TEMP}/release.json"
           gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" > "${release_json}"
@@ -54,6 +57,11 @@ jobs:
           fi
 
           mapfile -t ipa_names < <(jq -r '.assets[] | select(.name | endswith(".ipa")) | .name' "${release_json}")
+          if [[ "${EVENT_NAME}" == "release" ]] && (( ${#ipa_names[@]} == 0 )); then
+            echo "No .ipa asset in release ${RELEASE_TAG}; skipping iOS sideload source update."
+            echo "has_ipa=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
           if (( ${#ipa_names[@]} != 1 )); then
             echo "Expected exactly one published IPA, found ${#ipa_names[@]}." >&2
             exit 1
@@ -80,8 +88,10 @@ jobs:
             echo "Published IPA digest ${remote_digest} does not match downloaded digest sha256:${local_digest}." >&2
             exit 1
           fi
+          echo "has_ipa=true" >> "${GITHUB_OUTPUT}"
 
       - name: Update sideload sources
+        if: steps.ipa.outputs.has_ipa == 'true'
         run: |
           release_json="${RUNNER_TEMP}/release.json"
           release_notes="${RUNNER_TEMP}/release-notes.md"
@@ -110,6 +120,7 @@ jobs:
           done
 
       - name: Commit sideload sources
+        if: steps.ipa.outputs.has_ipa == 'true'
         run: |
           if [[ -z "$(git status --porcelain -- store.json store-beta.json)" ]]; then
             echo "Sideload sources are already current for ${RELEASE_VERSION}."
