@@ -6,25 +6,23 @@ package main
 #include <jni.h>
 #include <stdlib.h>
 
-extern char* nuvio_tsbridge_start(char* state_dir);
-extern void nuvio_tsbridge_stop(void);
-extern void nuvio_tsbridge_free_string(char* str);
+static const char* nuvio_jni_get_utf(JNIEnv* env, jstring s) {
+    return s ? (*env)->GetStringUTFChars(env, s, NULL) : NULL;
+}
 
-static jstring call_nuvio_tsbridge_start(JNIEnv* env, jstring jstate_dir) {
-    const char* raw_dir = jstate_dir ? (*env)->GetStringUTFChars(env, jstate_dir, NULL) : NULL;
-    char* res = nuvio_tsbridge_start((char*)raw_dir);
-    if (jstate_dir && raw_dir) {
-        (*env)->ReleaseStringUTFChars(env, jstate_dir, raw_dir);
+static void nuvio_jni_release_utf(JNIEnv* env, jstring s, const char* c) {
+    if (s && c) {
+        (*env)->ReleaseStringUTFChars(env, s, c);
     }
-    if (!res) {
-        return (*env)->NewStringUTF(env, "");
-    }
-    jstring out = (*env)->NewStringUTF(env, res);
-    nuvio_tsbridge_free_string(res);
-    return out;
+}
+
+static jstring nuvio_jni_new_string(JNIEnv* env, const char* c) {
+    return (*env)->NewStringUTF(env, c ? c : "");
 }
 */
 import "C"
+
+import "unsafe"
 
 //export Java_com_nuvio_app_features_servers_tailscale_AndroidTailscaleNativeBridge_nativeStart
 func Java_com_nuvio_app_features_servers_tailscale_AndroidTailscaleNativeBridge_nativeStart(
@@ -32,7 +30,16 @@ func Java_com_nuvio_app_features_servers_tailscale_AndroidTailscaleNativeBridge_
 	_ C.jobject,
 	stateDir C.jstring,
 ) C.jstring {
-	return C.call_nuvio_tsbridge_start(env, stateDir)
+	cDir := C.nuvio_jni_get_utf(env, stateDir)
+	dir := ""
+	if cDir != nil {
+		dir = C.GoString(cDir)
+		C.nuvio_jni_release_utf(env, stateDir, cDir)
+	}
+	result, _ := startBridgeGo(dir)
+	cResult := C.CString(result)
+	defer C.free(unsafe.Pointer(cResult))
+	return C.nuvio_jni_new_string(env, cResult)
 }
 
 //export Java_com_nuvio_app_features_servers_tailscale_AndroidTailscaleNativeBridge_nativeStop
@@ -40,5 +47,5 @@ func Java_com_nuvio_app_features_servers_tailscale_AndroidTailscaleNativeBridge_
 	_ *C.JNIEnv,
 	_ C.jobject,
 ) {
-	C.nuvio_tsbridge_stop()
+	stopBridgeGo()
 }

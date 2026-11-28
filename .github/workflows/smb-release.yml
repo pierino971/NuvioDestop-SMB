@@ -95,9 +95,10 @@ jobs:
           ls -lh "${runtime_path}"
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: '1.24'
+          cache: false
 
       - name: Build Windows Tailscale + SMB sidecar
         shell: bash
@@ -284,9 +285,10 @@ jobs:
           ls -lh composeApp/src/desktopMain/native/macos/runtime/arm64/libmpv.2.dylib
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: '1.24'
+          cache: false
 
       - name: Build macOS Tailscale + SMB sidecar
         run: ./scripts/build-tailscale-bridge.sh macos arm64
@@ -360,9 +362,10 @@ jobs:
           echo "Building Nuvio Android full APKs version ${version}"
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: '1.24'
+          cache: false
 
       - name: Build Android Tailscale native libraries
         run: ./scripts/build-tailscale-bridge.sh android
@@ -472,9 +475,10 @@ jobs:
           echo "IOS_VERSION=${version}" >> "${GITHUB_ENV}"
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: '1.24'
+          cache: false
 
       - name: Build iOS Tailscale + SMB bridge archive
         run: ./scripts/build-tailscale-bridge.sh ios

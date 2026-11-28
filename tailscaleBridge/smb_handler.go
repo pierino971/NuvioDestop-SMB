@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hierynomus/go-smb2"
+	"github.com/hirochachacha/go-smb2"
 )
 
 type smbTargetRequest struct {

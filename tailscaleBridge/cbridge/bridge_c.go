@@ -20,28 +20,21 @@ var (
 
 func main() {}
 
-//export nuvio_tsbridge_start
-func nuvio_tsbridge_start(stateDir *C.char) *C.char {
+func startBridgeGo(stateDir string) (string, bool) {
 	cBridgeMu.Lock()
 	defer cBridgeMu.Unlock()
 
 	if cBridge == nil {
-		dir := ""
-		if stateDir != nil {
-			dir = C.GoString(stateDir)
-		}
-		bridge, err := tsbridge.StartBridge(dir)
+		bridge, err := tsbridge.StartBridge(stateDir)
 		if err != nil {
-			return nil
+			return "", false
 		}
 		cBridge = bridge
 	}
-	result := fmt.Sprintf("%d|%d|%s", cBridge.ControlPort(), cBridge.SocksPort(), cBridge.Token())
-	return C.CString(result)
+	return fmt.Sprintf("%d|%d|%s", cBridge.ControlPort(), cBridge.SocksPort(), cBridge.Token()), true
 }
 
-//export nuvio_tsbridge_stop
-func nuvio_tsbridge_stop() {
+func stopBridgeGo() {
 	cBridgeMu.Lock()
 	bridge := cBridge
 	cBridge = nil
@@ -49,6 +42,24 @@ func nuvio_tsbridge_stop() {
 	if bridge != nil {
 		_ = bridge.Close()
 	}
+}
+
+//export nuvio_tsbridge_start
+func nuvio_tsbridge_start(stateDir *C.char) *C.char {
+	dir := ""
+	if stateDir != nil {
+		dir = C.GoString(stateDir)
+	}
+	result, ok := startBridgeGo(dir)
+	if !ok {
+		return nil
+	}
+	return C.CString(result)
+}
+
+//export nuvio_tsbridge_stop
+func nuvio_tsbridge_stop() {
+	stopBridgeGo()
 }
 
 //export nuvio_tsbridge_free_string

@@ -101,7 +101,7 @@ case "${platform}" in
     mkdir -p "${out_dir}"
     echo "Building iOS arm64 static library -> ${out_dir}/libnuvio_tsbridge.a"
     CC="${cc_path}" \
-    CGO_CFLAGS="-isysroot ${sdk_path} -miphoneos-version-min=16.1 -fembed-bitcode" \
+    CGO_CFLAGS="-isysroot ${sdk_path} -miphoneos-version-min=16.1" \
     CGO_LDFLAGS="-isysroot ${sdk_path} -miphoneos-version-min=16.1" \
     GOOS=ios \
     GOARCH=arm64 \
