@@ -275,8 +275,8 @@ func (b *Bridge) handleSmbListShares(w http.ResponseWriter, r *http.Request) {
 	}
 
 	shares, err := listWithReq(req)
-	if err != nil && req.Guest && strings.TrimSpace(req.Username) == "" && req.Password == "" {
-		// If guest session succeeded on logon but was denied IPC$ share enumeration, retry anonymous.
+	if (err != nil || len(shares) == 0) && req.Guest && strings.TrimSpace(req.Username) == "" && req.Password == "" {
+		// If guest session failed or saw no shares on IPC$ enumeration, retry anonymous on a fresh connection.
 		anonReq := req
 		anonReq.Guest = false
 		anonReq.Username = ""

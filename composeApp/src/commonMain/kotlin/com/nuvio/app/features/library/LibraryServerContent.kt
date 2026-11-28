@@ -68,9 +68,14 @@ internal fun LazyListScope.serverLibraryContent(
         else -> shelves.forEach { shelf ->
             val section = shelf.section
             if (section != null && section.items.isNotEmpty()) {
+                val displaySection = if (section.availableItemCount > 0) {
+                    section.copy(title = "${section.title} (${section.availableItemCount})")
+                } else {
+                    section
+                }
                 item(key = "server-shelf:${section.key}") {
                     HomeCatalogRowSection(
-                        section = section,
+                        section = displaySection,
                         watchedKeys = watchedKeys,
                         fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
                         onViewAllClick = onCatalogClick?.takeIf { section.hasMore }?.let { open -> { open(section) } },

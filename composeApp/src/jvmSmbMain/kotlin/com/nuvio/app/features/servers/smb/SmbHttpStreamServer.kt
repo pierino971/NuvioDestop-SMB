@@ -300,6 +300,9 @@ internal class SmbHttpStreamServer {
                 if ("broken pipe" !in msg && "connection reset" !in msg && "socket closed" !in msg) {
                     log.w(error) { "SMB HTTP stream error for ${stream.fileName}" }
                 }
+            } catch (error: Throwable) {
+                if (error is Error) throw error
+                log.w(error) { "SMB HTTP unexpected stream failure for ${stream.fileName}" }
             }
         }
     }

@@ -114,6 +114,7 @@ import nuvio.composeapp.generated.resources.smb_display_name
 import nuvio.composeapp.generated.resources.smb_display_name_hint
 import nuvio.composeapp.generated.resources.smb_domain_optional
 import nuvio.composeapp.generated.resources.smb_error_address
+import nuvio.composeapp.generated.resources.smb_find_shares
 import nuvio.composeapp.generated.resources.smb_folder_root
 import nuvio.composeapp.generated.resources.smb_folders_subtitle
 import nuvio.composeapp.generated.resources.smb_folders_title
@@ -331,6 +332,9 @@ internal fun SmbSignInSheet(
             try {
                 val hostOnly = SmbLocation.parseHostOnly(address)
                 if (hostOnly != null) {
+                    selectedHostTarget = hostOnly
+                    selectedHostLabel = hostOnly.host
+                    discoveredShares = emptyList()
                     val (target, shares) = provider.discoverShares(
                         address = address,
                         username = username.trim(),
@@ -518,17 +522,47 @@ internal fun SmbSignInSheet(
                     }
                     Spacer(modifier = Modifier.height(NuvioTokens.Space.s16))
                     Column(verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s12)) {
+                        val manualHostTarget = remember(address) { SmbLocation.parseHostOnly(address) }
                         OutlinedTextField(
                             value = address,
-                            onValueChange = {
-                                address = it
+                            onValueChange = { nextAddress ->
+                                address = nextAddress
                                 error = null
+                                val nextHost = SmbLocation.parseHostOnly(nextAddress)?.host
+                                    ?: runCatching { SmbLocation.parse(nextAddress).location.host }.getOrNull()
+                                if (nextAddress.isBlank() ||
+                                    (selectedHostTarget != null && !nextHost.equals(selectedHostTarget?.host, ignoreCase = true))
+                                ) {
+                                    shareFetchJob?.cancel()
+                                    loadingShares = false
+                                    selectedHostTarget = null
+                                    selectedHostLabel = null
+                                    discoveredShares = emptyList()
+                                    shareHint = null
+                                }
                             },
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !busy,
                             singleLine = true,
                             label = { Text(stringResource(Res.string.smb_address)) },
                             placeholder = { Text(stringResource(Res.string.smb_address_hint)) },
+                            trailingIcon = if (manualHostTarget != null && !busy && !loadingShares) {
+                                {
+                                    TextButton(
+                                        onClick = {
+                                            error = null
+                                            fetchSharesForHost(address, manualHostTarget.host)
+                                        },
+                                    ) {
+                                        Text(
+                                            text = stringResource(Res.string.smb_find_shares),
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
                             keyboardOptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.None,
                                 autoCorrectEnabled = false,
@@ -546,10 +580,21 @@ internal fun SmbSignInSheet(
                                 shareHint = shareHint,
                                 enabled = !busy,
                                 onSelectShare = { share ->
-                                    val base = selectedHostTarget?.baseAddress
-                                        ?: SmbLocation.parseHostOnly(address)?.baseAddress
-                                        ?: address.trim().trimEnd('/', '\\')
-                                    address = "$base/${share.name}"
+                                    val hostInfo = selectedHostTarget ?: SmbLocation.parseHostOnly(address)
+                                    if (hostInfo != null) {
+                                        if (username.isBlank() && hostInfo.embeddedUsername.isNotBlank()) {
+                                            username = hostInfo.embeddedUsername
+                                        }
+                                        if (password.isEmpty() && hostInfo.embeddedPassword.isNotEmpty()) {
+                                            password = hostInfo.embeddedPassword
+                                        }
+                                        if (domain.isBlank() && hostInfo.embeddedDomain.isNotBlank()) {
+                                            domain = hostInfo.embeddedDomain
+                                        }
+                                    }
+                                    val base = hostInfo?.baseAddress ?: address.trim().trimEnd('/', '\\')
+                                    val safeShareName = share.name.replace("%", "%25")
+                                    address = "$base/$safeShareName"
                                     error = null
                                     shareHint = null
                                 },

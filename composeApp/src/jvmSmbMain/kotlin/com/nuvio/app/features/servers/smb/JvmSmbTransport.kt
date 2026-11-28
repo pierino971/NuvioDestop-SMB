@@ -194,6 +194,12 @@ internal class JvmSmbTransport(
             if (anonShares.isNotEmpty() || guestShares != null) {
                 anonShares
             } else {
+                val primary = guestError
+                if (primary != null &&
+                    (primary.failure == ServerFailure.AUTH_REQUIRED || primary.failure == ServerFailure.FORBIDDEN)
+                ) {
+                    throw primary
+                }
                 emptyList()
             }
         } catch (error: CancellationException) {
@@ -405,7 +411,11 @@ internal class JvmSmbTransport(
             when (cause) {
                 is SMBApiException -> cause.status == NtStatus.STATUS_USER_SESSION_DELETED ||
                     cause.status == NtStatus.STATUS_NETWORK_SESSION_EXPIRED ||
-                    cause.status == NtStatus.STATUS_NETWORK_NAME_DELETED
+                    cause.status == NtStatus.STATUS_NETWORK_NAME_DELETED ||
+                    cause.status == NtStatus.STATUS_FILE_CLOSED ||
+                    cause.status == NtStatus.STATUS_CONNECTION_DISCONNECTED ||
+                    cause.status == NtStatus.STATUS_CONNECTION_RESET ||
+                    cause.statusCode == 0xC0000008L // STATUS_INVALID_HANDLE
                 is IOException, is TimeoutException -> true
                 else -> false
             }

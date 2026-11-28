@@ -149,6 +149,7 @@
     <string name="smb_detected_scanning">Scanning local network…</string>
     <string name="smb_detected_none">No SMB servers detected automatically.</string>
     <string name="smb_detected_rescan">Scan</string>
+    <string name="smb_find_shares">Find shares</string>
     <string name="smb_detected_shares_title">Available shares on %1$s</string>
     <string name="smb_detected_shares_loading">Checking shares on %1$s…</string>
     <string name="smb_detected_shares_auth_hint">Enter username and password below, then tap Continue to list shares on %1$s.</string>

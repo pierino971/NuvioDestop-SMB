@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.features.servers.ServerConnection
 import com.nuvio.app.features.servers.ServerLibrary
@@ -499,6 +500,104 @@ class SmbSignInSheetTest {
             compose.onAllNodesWithText("Connect to SMB share").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("Connect to SMB share").assertIsDisplayed()
+    }
+
+    @Test
+    fun editingHostClearsStaleSharesFindSharesWorksAndEmbeddedCredentialsArePreservedOnShareSelect() {
+        var lastCreds: SmbCredentials? = null
+        val transport = object : SmbTransport {
+            override val isSupported: Boolean = true
+            override suspend fun testConnection(location: SmbLocation, credentials: SmbCredentials) =
+                SmbConnectionCheck(serverName = location.defaultDisplayName)
+            override suspend fun listDirectory(location: SmbLocation, credentials: SmbCredentials, relativePath: String): List<SmbFileEntry> {
+                lastCreds = credentials
+                return listOf(SmbFileEntry("Films", "Films", isDirectory = true, sizeBytes = 0L, lastModifiedEpochMs = 0L))
+            }
+            override suspend fun readTextFile(location: SmbLocation, credentials: SmbCredentials, relativePath: String, maxBytes: Int) = null
+            override suspend fun listShares(host: String, port: Int, credentials: SmbCredentials): List<SmbDiscoveredShare> {
+                lastCreds = credentials
+                return when (host) {
+                    "192.168.1.10" -> listOf(SmbDiscoveredShare("OldShare"))
+                    "192.168.1.99" -> listOf(SmbDiscoveredShare("100% Movies"))
+                    else -> emptyList()
+                }
+            }
+            override suspend fun openStreamUrl(
+                connectionId: String,
+                location: SmbLocation,
+                credentials: SmbCredentials,
+                relativePath: String,
+                fileName: String,
+                sizeBytes: Long?,
+            ) = SmbStreamHandle("tok", "http://127.0.0.1:49152/smb/tok/$fileName")
+            override fun releaseStream(token: String) = Unit
+            override fun releaseConnectionStreams(connectionId: String) = Unit
+        }
+        val provider = SmbProvider(
+            transport = transport,
+            discoveryProvider = {
+                object : SmbNetworkDiscovery {
+                    override val isSupported: Boolean = true
+                    override fun discoverServers(timeoutMs: Long): Flow<List<DiscoveredSmbServer>> = flowOf(
+                        listOf(DiscoveredSmbServer("192.168.1.10", 445, "OldNAS", setOf(SmbDiscoverySource.LAN_SCAN))),
+                    )
+                }
+            },
+            enricher = SmbMetadataEnricher(apiKeyProvider = { "" }),
+            indexStorageRead = { null },
+            indexStorageWrite = { _, _ -> },
+            indexStorageClear = {},
+        )
+
+        compose.setContent {
+            NuvioTheme {
+                SmbSignInSheet(
+                    provider = provider,
+                    initialAddress = "",
+                    initialUsername = "",
+                    onConnected = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        // Select detected OldNAS -> OldShare loads
+        compose.waitUntil(timeoutMillis = 5_000L) {
+            compose.onAllNodesWithText("OldNAS").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("OldNAS").performClick()
+        compose.waitUntil(timeoutMillis = 5_000L) {
+            compose.onAllNodesWithText("OldShare").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Now manually replace address with a DIFFERENT host containing embedded credentials
+        val fields = compose.onAllNodes(hasSetTextAction(), useUnmergedTree = true)
+        fields[0].performTextReplacement("smb://alice:secret@192.168.1.99")
+        compose.waitForIdle()
+
+        // Stale OldShare MUST be cleared immediately
+        assertTrue(compose.onAllNodesWithText("OldShare").fetchSemanticsNodes().isEmpty())
+
+        // Tap inline "Find shares" -> fetches shares for 192.168.1.99 using embedded credentials
+        compose.onNodeWithText("Find shares").assertIsDisplayed().performClick()
+        compose.waitUntil(timeoutMillis = 5_000L) {
+            compose.onAllNodesWithText("100% Movies").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals("alice", lastCreds?.username)
+        assertEquals("secret", lastCreds?.password)
+
+        // Tap discovered share "100% Movies" -> preserves embedded credentials in fields & percent-escapes '%'
+        compose.onNodeWithText("100% Movies").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasText("smb://192.168.1.99/100%25 Movies")).assertIsDisplayed()
+
+        // Continue -> connects to "100% Movies" WITH alice:secret preserved!
+        compose.onNodeWithText("Continue").performClick()
+        compose.waitUntil(timeoutMillis = 5_000L) {
+            compose.onAllNodesWithText("Films").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals("alice", lastCreds?.username)
+        assertEquals("secret", lastCreds?.password)
     }
 
     private fun fakeSmbProvider(

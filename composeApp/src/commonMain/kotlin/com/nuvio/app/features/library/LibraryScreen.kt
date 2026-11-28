@@ -94,6 +94,7 @@ import com.nuvio.app.features.debrid.DebridSettingsRepository
 import com.nuvio.app.features.home.HomeCatalogSection
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.components.HomeEmptyStateCard
+import com.nuvio.app.features.servers.ServerItemRef
 import com.nuvio.app.features.servers.ServerProviders
 import com.nuvio.app.features.servers.ServerRepository
 import com.nuvio.app.features.servers.smb.SmbIndexPhase
@@ -202,8 +203,13 @@ fun LibraryScreen(
             .filter { it.enabled && it.providerId == SmbProvider.ID }
             .map { it.id }
             .toSet()
-        val smbSummaries = enabledSmbIds.mapNotNull { id -> smbSummariesMap[id] ?: smbProvider.indexSummary(id) }
         val uniqueItems = uiState.items.distinctBy { libraryDisplayItemKey(it) }
+        val savedSmbConnectionIds = uniqueItems
+            .asSequence()
+            .mapNotNull { ServerItemRef.parse(it.id)?.connectionId }
+            .filter { it in enabledSmbIds }
+            .toSet()
+        val smbSummaries = savedSmbConnectionIds.mapNotNull { id -> smbSummariesMap[id] }
         val movies = uniqueItems.count { it.type.equals("movie", ignoreCase = true) }
         val series = uniqueItems.count { it.type.equals("series", ignoreCase = true) || it.type.equals("tv", ignoreCase = true) || it.type.equals("show", ignoreCase = true) }
         val episodes = smbSummaries.sumOf { it.episodeCount }

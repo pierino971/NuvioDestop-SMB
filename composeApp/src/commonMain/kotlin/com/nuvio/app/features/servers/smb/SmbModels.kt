@@ -143,6 +143,7 @@ internal data class SmbLocation(
             }
             if (trimmed.isEmpty()) return null
 
+            val isUncPath = trimmed.startsWith("\\\\")
             val isUrlScheme = trimmed.startsWith("smb://", ignoreCase = true) ||
                 trimmed.startsWith("cifs://", ignoreCase = true) ||
                 trimmed.startsWith("smb:\\\\", ignoreCase = true) ||
@@ -163,9 +164,29 @@ internal data class SmbLocation(
 
             if (withoutScheme.isEmpty()) return null
 
-            val firstForwardSlash = withoutScheme.indexOf('/')
-            val authorityCandidate = if (firstForwardSlash >= 0) withoutScheme.substring(0, firstForwardSlash) else withoutScheme
-            val atIndex = authorityCandidate.lastIndexOf('@')
+            val atIndex = if (isUncPath) {
+                // Windows UNC paths (\\host\share\...) never carry URL userinfo; '@' belongs to share/folder names.
+                -1
+            } else {
+                val firstForwardSlash = withoutScheme.indexOf('/')
+                val authorityCandidate = if (firstForwardSlash >= 0) withoutScheme.substring(0, firstForwardSlash) else withoutScheme
+                val candidateAt = authorityCandidate.lastIndexOf('@')
+                if (candidateAt < 0) {
+                    -1
+                } else {
+                    val beforeAt = authorityCandidate.substring(0, candidateAt)
+                    val backslashCount = beforeAt.count { it == '\\' }
+                    // Allow DOMAIN\user@host (at most one '\' before '@') only when the prefix before '\' is not a host IP.
+                    if (backslashCount > 1) {
+                        -1
+                    } else if (backslashCount == 1) {
+                        val beforeSlash = beforeAt.substringBefore('\\')
+                        if (IPV4_HOST_REGEX.matches(beforeSlash)) -1 else candidateAt
+                    } else {
+                        candidateAt
+                    }
+                }
+            }
 
             var embeddedDomain = ""
             var embeddedUsername = ""
@@ -205,6 +226,8 @@ internal data class SmbLocation(
             )
         }
 
+        private val IPV4_HOST_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?$""")
+
         private fun parseHostPort(hostPort: String): Pair<String, Int> {
             val trimmed = hostPort.trim()
             if (trimmed.isEmpty()) throw ServerException(ServerFailure.NOT_FOUND, "Missing SMB host")
@@ -218,6 +241,10 @@ internal data class SmbLocation(
                 val port = rest.substring(1).toIntOrNull()?.takeIf { it in 1..65535 }
                     ?: throw ServerException(ServerFailure.NOT_FOUND, "Invalid SMB port")
                 return host to port
+            }
+            if (trimmed.count { it == ':' } > 1) {
+                // Bare IPv6 address without brackets (e.g. fd00::10)
+                return trimmed to SMB_DEFAULT_PORT
             }
             val colon = trimmed.lastIndexOf(':')
             if (colon < 0) return trimmed to SMB_DEFAULT_PORT

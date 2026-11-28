@@ -814,6 +814,16 @@ internal class SmbProvider(
             if (current.libraries.isNotEmpty()) {
                 _summaries.update { it + (connection.id to current.summary()) }
                 syncIndexToSavedIfEnabled(session, current)
+            } else if (connection.selectedLibraries.isNotEmpty()) {
+                val credentials = runCatching { SmbCredentials.decode(session.token) }.getOrNull()
+                if (credentials?.autoAddToSaved == true) {
+                    runCatching {
+                        ensureAllSelectedLibrariesIndexed(session, forceRefresh = false)
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        log.w(err) { "Auto-indexing SMB connection ${connection.id} for Saved library failed" }
+                    }
+                }
             }
         }
     }
@@ -977,10 +987,18 @@ internal class SmbProvider(
                         },
                     )
                     updatedLibs[library.id] = scanned
+                    index = index.copy(
+                        indexedAtEpochMs = nowMs(),
+                        libraries = updatedLibs.toMap(),
+                    )
+                    if (generationOf(connectionId) == startedGeneration) {
+                        saveIndex(connectionId, index)
+                        syncIndexToSavedIfEnabled(session, index)
+                    }
                 }
                 index = index.copy(
                     indexedAtEpochMs = nowMs(),
-                    libraries = updatedLibs,
+                    libraries = updatedLibs.toMap(),
                 )
                 if (generationOf(connectionId) == startedGeneration) {
                     saveIndex(connectionId, index)

@@ -866,6 +866,63 @@ class SmbProviderIntegrationTest {
         )
     }
 
+    @Test
+    fun syncAllEnabledConnectionsAutoIndexesUnindexedAutoAddSmbShareAndPopulatesFileCounts() = runTest {
+        val transport = FakeSmbTransport(
+            files = linkedMapOf(
+                "Movies/Dune (2021)/Dune.2021.2160p.mkv" to FakeFile(size = 8_000_000_000L),
+                "TV Shows/Andor/Season 01/Andor.S01E01.1080p.mkv" to FakeFile(size = 1_500_000_000L),
+                "TV Shows/Andor/Season 01/Andor.S01E02.1080p.mkv" to FakeFile(size = 1_600_000_000L),
+            ),
+        )
+        val storage = mutableMapOf<String, String>()
+        val provider = SmbProvider(
+            transport = transport,
+            enricher = SmbMetadataEnricher(apiKeyProvider = { "" }),
+            indexStorageRead = storage::get,
+            indexStorageWrite = { k, v -> if (v == null) storage.remove(k) else storage[k] = v },
+            indexStorageClear = storage::clear,
+            nowMs = { 1_700_000_000_000L },
+        )
+        ServerProviders.registered.removeAll { it.id == SmbProvider.ID }
+        ServerProviders.registered += provider
+
+        val connection = ServerRepository.connect(provider) {
+            provider.signIn(
+                address = "smb://nas.local/Media",
+                username = "",
+                password = "",
+                domain = "",
+                guest = true,
+                displayName = "AutoIndex NAS",
+                customFolders = listOf(
+                    SmbFolderConfig("Movies", "Movies", ServerMediaKind.MOVIE, selected = true),
+                    SmbFolderConfig("TV Shows", "TV Shows", ServerMediaKind.SERIES, selected = true),
+                ),
+                autoAddToSaved = true,
+            )
+        }
+        installedConnectionIds += connection.id
+
+        // Before indexing, summaries has no entry and Saved has no items for this connection
+        assertNull(provider.summaries.value[connection.id])
+
+        // Opening Library calls syncAllEnabledConnectionsToSaved() -> auto-indexes and populates Saved + fileCount!
+        provider.syncAllEnabledConnectionsToSaved()
+
+        val summary = assertNotNull(provider.summaries.value[connection.id])
+        assertEquals(1, summary.movieCount)
+        assertEquals(1, summary.seriesCount)
+        assertEquals(2, summary.episodeCount)
+        assertEquals(3, summary.fileCount)
+
+        val savedNames = LibraryRepository.uiState.value.items
+            .filter { ServerItemRef.parse(it.id)?.connectionId == connection.id }
+            .map { it.name }
+            .toSet()
+        assertEquals(setOf("Dune", "Andor"), savedNames)
+    }
+
     private data class FakeFile(
         val size: Long = 1024L,
         val modifiedMs: Long = 1_700_000_000_000L,

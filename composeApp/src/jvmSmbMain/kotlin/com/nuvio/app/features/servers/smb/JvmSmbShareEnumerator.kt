@@ -1,9 +1,11 @@
 package com.nuvio.app.features.servers.smb
 
 import com.hierynomus.msdtyp.AccessMask
+import com.hierynomus.mserref.NtStatus
 import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2ImpersonationLevel
 import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.smbj.session.Session
 import com.hierynomus.smbj.share.NamedPipe
 import com.hierynomus.smbj.share.PipeShare
@@ -29,7 +31,7 @@ private const val STYPE_SPECIAL = 0x80000000.toInt()
 private const val STYPE_DISKTREE = 0
 private const val ERROR_ACCESS_DENIED = 5
 private const val MAX_RPC_FRAGMENTS = 64
-private const val PIPE_READ_BUFFER_SIZE = 16 * 1024
+private const val PIPE_READ_BUFFER_SIZE = 64 * 1024
 
 // srvsvc UUID 4b324fc8-1670-01d3-1278-5a47bf6ee188 v3.0 (little-endian mixed)
 private val SRVSVC_UUID_BYTES = byteArrayOf(
@@ -64,14 +66,62 @@ internal fun enumerateSharesOverSession(
         return emptyList()
     }
     return pipeShare.use { ipc ->
-        val pipe = openSrvsvcPipe(ipc)
-        pipe.use { srvsvc ->
-            val bindAckFragments = exchangeDceRpc(srvsvc, buildSrvsvcBindPdu(callId = 1))
-            val bindAck = bindAckFragments.firstOrNull() ?: return emptyList()
-            if (!isSrvsvcBindAck(bindAck)) return emptyList()
+        var activePipe: NamedPipe? = null
+        var useTransactOnly = false
+        var callId = 1
 
+        fun closeActivePipe() {
+            runCatching { activePipe?.close() }
+            activePipe = null
+        }
+
+        fun ensureBoundPipe(): NamedPipe? {
+            activePipe?.let { return it }
+            val opened = openSrvsvcPipe(ipc)
+            val bindPdu = buildSrvsvcBindPdu(callId = callId++)
+            val bindAck = if (!useTransactOnly) {
+                try {
+                    exchangeWriteRead(opened, bindPdu).firstOrNull()
+                } catch (error: Throwable) {
+                    if (isAuthOrAccessError(error)) {
+                        runCatching { opened.close() }
+                        throw error
+                    }
+                    // Write+read failed; close dirty pipe and retry bind using transact on a fresh pipe.
+                    runCatching { opened.close() }
+                    useTransactOnly = true
+                    val fresh = openSrvsvcPipe(ipc)
+                    try {
+                        val ack = exchangeTransact(fresh, bindPdu).firstOrNull()
+                        if (ack == null || !isSrvsvcBindAck(ack)) {
+                            runCatching { fresh.close() }
+                            return null
+                        }
+                        activePipe = fresh
+                        return fresh
+                    } catch (transactErr: Throwable) {
+                        runCatching { fresh.close() }
+                        throw transactErr
+                    }
+                }
+            } else {
+                try {
+                    exchangeTransact(opened, bindPdu).firstOrNull()
+                } catch (error: Throwable) {
+                    runCatching { opened.close() }
+                    throw error
+                }
+            }
+            if (bindAck == null || !isSrvsvcBindAck(bindAck)) {
+                runCatching { opened.close() }
+                return null
+            }
+            activePipe = opened
+            return opened
+        }
+
+        try {
             var sawAccessDenied = false
-            var callId = 2
 
             // Try Level 1 (names + comments + share types) first with \\host, then Level 0 (names only),
             // and finally NULL server name fallbacks for servers that reject IP-based UNC names or Level 1 for guests.
@@ -83,12 +133,69 @@ internal fun enumerateSharesOverSession(
             )
 
             for ((level, targetHost) in attempts) {
+                val pipe = try {
+                    ensureBoundPipe()
+                } catch (error: Throwable) {
+                    if (isAccessDeniedError(error)) {
+                        sawAccessDenied = true
+                        break
+                    }
+                    if (isAuthSessionError(error)) throw error
+                    closeActivePipe()
+                    continue
+                } ?: return emptyList()
+
                 val requestPdu = if (level == 1) {
                     buildNetrShareEnumLevel1Pdu(serverHost = targetHost, callId = callId++)
                 } else {
                     buildNetrShareEnumLevel0Pdu(serverHost = targetHost, callId = callId++)
                 }
-                val fragments = runCatching { exchangeDceRpc(srvsvc, requestPdu) }.getOrNull() ?: continue
+
+                val fragments = try {
+                    if (useTransactOnly) {
+                        exchangeTransact(pipe, requestPdu)
+                    } else {
+                        exchangeWriteRead(pipe, requestPdu)
+                    }
+                } catch (error: Throwable) {
+                    closeActivePipe()
+                    if (isAccessDeniedError(error)) {
+                        sawAccessDenied = true
+                        continue
+                    }
+                    if (isAuthSessionError(error)) throw error
+                    // If write+read failed mid-request, retry this attempt via transact on a fresh pipe.
+                    if (!useTransactOnly) {
+                        useTransactOnly = true
+                        val retryPipe = runCatching { ensureBoundPipe() }.getOrNull()
+                        if (retryPipe != null) {
+                            val retryFrags = try {
+                                exchangeTransact(retryPipe, requestPdu)
+                            } catch (retryErr: Throwable) {
+                                closeActivePipe()
+                                if (isAccessDeniedError(retryErr)) sawAccessDenied = true
+                                if (isAuthSessionError(retryErr)) throw retryErr
+                                emptyList()
+                            }
+                            if (retryFrags.isNotEmpty()) {
+                                val retryParsed = if (level == 1) {
+                                    parseNetrShareEnumLevel1ResponsesDetailed(retryFrags)
+                                } else {
+                                    parseNetrShareEnumLevel0ResponsesDetailed(retryFrags)
+                                }
+                                if (retryParsed.shares.isNotEmpty()) return retryParsed.shares
+                                if (retryParsed.statusCode == ERROR_ACCESS_DENIED) sawAccessDenied = true
+                            }
+                        }
+                    }
+                    continue
+                }
+
+                if (fragments.isEmpty() || fragments.any { it.size >= 3 && it[2] == DCERPC_PTYPE_FAULT }) {
+                    closeActivePipe()
+                    continue
+                }
+
                 val parsed = if (level == 1) {
                     parseNetrShareEnumLevel1ResponsesDetailed(fragments)
                 } else {
@@ -99,9 +206,6 @@ internal fun enumerateSharesOverSession(
                 }
                 if (parsed.statusCode == ERROR_ACCESS_DENIED) {
                     sawAccessDenied = true
-                } else if (parsed.statusCode == 0 && level == 1) {
-                    // Server succeeded with 0 visible disk shares — no need to keep retrying
-                    return emptyList()
                 }
             }
 
@@ -109,9 +213,31 @@ internal fun enumerateSharesOverSession(
                 throw ServerException(ServerFailure.FORBIDDEN, "Access denied enumerating SMB shares on $host")
             }
             emptyList()
+        } finally {
+            closeActivePipe()
         }
     }
 }
+
+private fun isAccessDeniedError(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }.any { cause ->
+        (cause is SMBApiException && cause.status == NtStatus.STATUS_ACCESS_DENIED) ||
+            (cause is ServerException && cause.failure == ServerFailure.FORBIDDEN)
+    }
+
+private fun isAuthSessionError(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }.any { cause ->
+        (cause is SMBApiException && (
+            cause.status == NtStatus.STATUS_LOGON_FAILURE ||
+                cause.status == NtStatus.STATUS_USER_SESSION_DELETED ||
+                cause.status == NtStatus.STATUS_NETWORK_SESSION_EXPIRED ||
+                cause.status == NtStatus.STATUS_ACCOUNT_DISABLED
+            )) ||
+            (cause is ServerException && cause.failure == ServerFailure.AUTH_REQUIRED)
+    }
+
+private fun isAuthOrAccessError(error: Throwable): Boolean =
+    isAccessDeniedError(error) || isAuthSessionError(error)
 
 private fun openSrvsvcPipe(ipc: PipeShare): NamedPipe {
     val accessModes = listOf(
@@ -138,26 +264,24 @@ private fun openSrvsvcPipe(ipc: PipeShare): NamedPipe {
     throw lastError ?: IllegalStateException("Unable to open srvsvc pipe")
 }
 
-private fun exchangeDceRpc(
+private fun exchangeWriteRead(
     srvsvc: NamedPipe,
     requestPdu: ByteArray,
 ): List<ByteArray> {
-    // Primary path: SMB2 WRITE + SMB2 READ with a buffer larger than max_recv_frag (4280)
-    // so the server returns STATUS_SUCCESS for every fragment instead of STATUS_BUFFER_OVERFLOW.
-    val writeReadResult = runCatching {
-        srvsvc.write(requestPdu)
-        readDceRpcFragments(srvsvc)
-    }.getOrNull()
-    if (!writeReadResult.isNullOrEmpty()) {
-        return writeReadResult
-    }
+    srvsvc.write(requestPdu)
+    return readDceRpcFragments(srvsvc)
+}
 
-    // Fallback path: FSCTL_PIPE_TRANSCEIVE via NamedPipe.transact()
+private fun exchangeTransact(
+    srvsvc: NamedPipe,
+    requestPdu: ByteArray,
+): List<ByteArray> {
     val first = srvsvc.transact(requestPdu)
     if (first.size < DCERPC_HEADER_SIZE) return emptyList()
     val fragments = mutableListOf(first)
-    var currentFlags = first[3].toInt() and 0xFF
-    if ((currentFlags and DCERPC_FLAG_LAST_FRAG) == 0) {
+    val currentFlags = first[3].toInt() and 0xFF
+    val ptype = first[2]
+    if (ptype != DCERPC_PTYPE_BIND_ACK && ptype != DCERPC_PTYPE_FAULT && (currentFlags and DCERPC_FLAG_LAST_FRAG) == 0) {
         fragments += readDceRpcFragments(srvsvc)
     }
     return fragments

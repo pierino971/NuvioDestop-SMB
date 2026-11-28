@@ -276,6 +276,34 @@ class JvmSmbDiscoveryAndShareEnumTest {
         val backslashScheme = SmbLocation.parse("smb:\\\\192.168.1.50\\Videos")
         assertEquals("192.168.1.50", backslashScheme.location.host)
         assertEquals("Videos", backslashScheme.location.share)
+
+        val uncWithAt = SmbLocation.parse("\\\\192.168.1.50\\Media\\user@home")
+        assertEquals("192.168.1.50", uncWithAt.location.host)
+        assertEquals("Media", uncWithAt.location.share)
+        assertEquals("user@home", uncWithAt.location.basePath)
+        assertEquals("", uncWithAt.embeddedUsername)
+        assertEquals("", uncWithAt.embeddedDomain)
+
+        val uncShareWithAt = SmbLocation.parse("\\\\nas\\share@1")
+        assertEquals("nas", uncShareWithAt.location.host)
+        assertEquals("share@1", uncShareWithAt.location.share)
+        assertEquals("", uncShareWithAt.embeddedUsername)
+
+        val mixedWithAtInPath = SmbLocation.parse("smb://192.168.1.50\\Media\\user@home")
+        assertEquals("192.168.1.50", mixedWithAtInPath.location.host)
+        assertEquals("Media", mixedWithAtInPath.location.share)
+        assertEquals("user@home", mixedWithAtInPath.location.basePath)
+        assertEquals("", mixedWithAtInPath.embeddedUsername)
+
+        val bareIpv6Host = SmbLocation.parseHostOnly("fd00::10")
+        assertEquals("fd00::10", bareIpv6Host?.host)
+        assertEquals(445, bareIpv6Host?.port)
+        assertEquals("smb://[fd00::10]", bareIpv6Host?.baseAddress)
+
+        val bareIpv6Share = SmbLocation.parse("smb://fd00::10/Media")
+        assertEquals("fd00::10", bareIpv6Share.location.host)
+        assertEquals(445, bareIpv6Share.location.port)
+        assertEquals("Media", bareIpv6Share.location.share)
     }
 
     private fun writeDnsName(out: ByteArrayOutputStream, labels: List<String>) {

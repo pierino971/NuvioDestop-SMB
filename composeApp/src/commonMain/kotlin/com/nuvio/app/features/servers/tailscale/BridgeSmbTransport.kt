@@ -1,5 +1,6 @@
 package com.nuvio.app.features.servers.tailscale
 
+import com.nuvio.app.core.network.createApiHttpClient
 import com.nuvio.app.features.servers.smb.SMB_DEFAULT_PORT
 import com.nuvio.app.features.servers.smb.SmbConnectionCheck
 import com.nuvio.app.features.servers.smb.SmbCredentials
@@ -9,6 +10,8 @@ import com.nuvio.app.features.servers.smb.SmbLocation
 import com.nuvio.app.features.servers.smb.SmbStreamHandle
 import com.nuvio.app.features.servers.smb.SmbTransport
 import io.ktor.client.HttpClient
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,16 +26,26 @@ internal class BridgeSmbTransport(
     private val httpClient: HttpClient? = null,
 ) : SmbTransport {
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val clientLock = SynchronizedObject()
+    private val sharedHttpLazy = lazy { httpClient ?: createApiHttpClient() }
+    private var cachedEndpoint: TailscaleBridgeEndpoint? = null
+    private var cachedClient: TailscaleBridgeClient? = null
 
     override val isSupported: Boolean
         get() = TailscalePlatformBridge.isSupported || httpClient != null
 
     private suspend fun client(): TailscaleBridgeClient {
         val endpoint = endpointProvider()
-        return if (httpClient != null) {
-            TailscaleBridgeClient(endpoint = endpoint, http = httpClient)
-        } else {
-            TailscaleBridgeClient(endpoint = endpoint)
+        return synchronized(clientLock) {
+            val existing = cachedClient
+            if (existing != null && cachedEndpoint == endpoint) {
+                existing
+            } else {
+                TailscaleBridgeClient(endpoint = endpoint, http = sharedHttpLazy.value).also {
+                    cachedEndpoint = endpoint
+                    cachedClient = it
+                }
+            }
         }
     }
 
