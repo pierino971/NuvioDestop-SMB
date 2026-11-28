@@ -4,6 +4,8 @@ import com.nuvio.app.features.servers.emby.EmbyProvider
 import com.nuvio.app.features.servers.jellyfin.JellyfinProvider
 import com.nuvio.app.features.servers.plex.PlexProvider
 import com.nuvio.app.features.servers.silo.SiloProvider
+import com.nuvio.app.features.servers.smb.SmbPlatformBackend
+import com.nuvio.app.features.servers.smb.SmbProvider
 import com.nuvio.app.features.tracking.TrackingExternalIds
 
 enum class ServerCapability {
@@ -49,6 +51,26 @@ interface ServerProvider {
      * Throws [ServerFailure.AUTH_REQUIRED] once the server has ended the sign-in.
      */
     suspend fun renewToken(session: ServerSession, failure: ServerException?): String? = null
+
+    /** False when this provider holds device-local LAN connections that must not be uploaded to cloud sync. */
+    val syncsWithAccount: Boolean
+        get() = true
+
+    /** False when signing in again already supplies the complete user-chosen library selection. */
+    val preservesLibrarySelectionOnReconnect: Boolean
+        get() = true
+
+    /** Applies a library selection toggle, letting providers enforce non-overlapping folder rules. */
+    fun updateLibrarySelection(
+        libraries: List<ServerLibrary>,
+        libraryId: String,
+        selected: Boolean,
+    ): List<ServerLibrary> = libraries.map {
+        if (it.id == libraryId) it.copy(selected = selected) else it
+    }
+
+    /** Monotonic catalog version (e.g. local index timestamp) used to invalidate cached Home rows on re-index. */
+    fun catalogVersion(connectionId: String): Long = 0L
 
     /** The copy of [token] uploaded to the Nuvio account. */
     fun tokenForAccount(token: String): String = token
@@ -122,7 +144,14 @@ fun ServerProvider.supports(capability: ServerCapability): Boolean = capability 
 private fun unsupported(): Nothing = throw ServerException(ServerFailure.UNSUPPORTED)
 
 internal object ServerProviders {
-    internal val registered: MutableList<ServerProvider> = mutableListOf(JellyfinProvider(), EmbyProvider(), PlexProvider(), SiloProvider())
+    internal val registered: MutableList<ServerProvider> = mutableListOf<ServerProvider>(
+        JellyfinProvider(),
+        EmbyProvider(),
+        PlexProvider(),
+        SiloProvider(),
+    ).apply {
+        if (SmbPlatformBackend.isSupported) add(SmbProvider.shared)
+    }
 
     fun forId(id: String?): ServerProvider? = registered.firstOrNull { it.id == id }
 }

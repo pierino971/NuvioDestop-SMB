@@ -1,0 +1,1047 @@
+package com.nuvio.app.features.servers.smb
+
+import co.touchlab.kermit.Logger
+import com.nuvio.app.features.servers.ServerCandidate
+import com.nuvio.app.features.servers.ServerCapability
+import com.nuvio.app.features.servers.ServerEpisode
+import com.nuvio.app.features.servers.ServerException
+import com.nuvio.app.features.servers.ServerFailure
+import com.nuvio.app.features.servers.ServerIndexEntry
+import com.nuvio.app.features.servers.ServerItemDetails
+import com.nuvio.app.features.servers.ServerLibrary
+import com.nuvio.app.features.servers.ServerMediaKind
+import com.nuvio.app.features.servers.ServerPage
+import com.nuvio.app.features.servers.ServerPlayMethod
+import com.nuvio.app.features.servers.ServerPlaybackEvent
+import com.nuvio.app.features.servers.ServerPlaybackEventType
+import com.nuvio.app.features.servers.ServerPlaybackRequest
+import com.nuvio.app.features.servers.ServerPlaybackSession
+import com.nuvio.app.features.servers.ServerProvider
+import com.nuvio.app.features.servers.ServerRepository
+import com.nuvio.app.features.servers.ServerSession
+import com.nuvio.app.features.servers.ServerSignIn
+import com.nuvio.app.features.servers.ServerTitle
+import com.nuvio.app.features.servers.ServerTitleQuery
+import com.nuvio.app.features.streams.StreamSubtitle
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlin.math.abs
+import kotlin.time.Clock
+
+internal class SmbProvider(
+    private val transportProvider: () -> SmbTransport = { SmbPlatformBackend.transport },
+    private val enricher: SmbMetadataEnricher = SmbMetadataEnricher(),
+    private val indexStorageRead: (String) -> String? = SmbIndexStorage::read,
+    private val indexStorageWrite: (String, String?) -> Unit = SmbIndexStorage::write,
+    private val indexStorageClear: () -> Unit = SmbIndexStorage::clearAll,
+    private val nowMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+) : ServerProvider {
+    constructor(
+        transport: SmbTransport,
+        enricher: SmbMetadataEnricher = SmbMetadataEnricher(),
+        indexStorageRead: (String) -> String? = SmbIndexStorage::read,
+        indexStorageWrite: (String, String?) -> Unit = SmbIndexStorage::write,
+        indexStorageClear: () -> Unit = SmbIndexStorage::clearAll,
+        nowMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    ) : this(
+        transportProvider = { transport },
+        enricher = enricher,
+        indexStorageRead = indexStorageRead,
+        indexStorageWrite = indexStorageWrite,
+        indexStorageClear = indexStorageClear,
+        nowMs = nowMs,
+    )
+
+    private val log = Logger.withTag("SmbProvider")
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+    }
+    private val transportLazy = lazy { transportProvider() }
+    private val transport: SmbTransport
+        get() = transportLazy.value
+    private val indexer by lazy { SmbIndexer(transport = transport, enricher = enricher, nowMs = nowMs) }
+
+    private val lock = SynchronizedObject()
+    private val connectionMutexes = mutableMapOf<String, Mutex>()
+    private val connectionGenerations = mutableMapOf<String, Long>()
+    private val connectionAuthFingerprints = mutableMapOf<String, String>()
+    private val memoryIndexes = mutableMapOf<String, SmbConnectionIndex>()
+    private val playbackTokens = mutableMapOf<String, Pair<String, List<String>>>()
+    private val localArtUrls = mutableMapOf<String, String>()
+
+    private val _progress = MutableStateFlow<Map<String, SmbIndexProgress>>(emptyMap())
+    val progress: StateFlow<Map<String, SmbIndexProgress>> = _progress.asStateFlow()
+
+    private val _summaries = MutableStateFlow<Map<String, SmbIndexSummary>>(emptyMap())
+    val summaries: StateFlow<Map<String, SmbIndexSummary>> = _summaries.asStateFlow()
+
+    override val id: String = ID
+    override val displayName: String = "SMB"
+    override val capabilities: Set<ServerCapability> = setOf(
+        ServerCapability.SEARCH,
+        ServerCapability.EXTERNAL_ID_LOOKUP,
+    )
+    override val minimumVersion: String = "SMB 2.0"
+    override val syncsWithAccount: Boolean = false
+    override val preservesLibrarySelectionOnReconnect: Boolean = false
+
+    override fun updateLibrarySelection(
+        libraries: List<ServerLibrary>,
+        libraryId: String,
+        selected: Boolean,
+    ): List<ServerLibrary> {
+        val targetPath = normalizeSmbRelativePath(libraryId)
+        return libraries.map { library ->
+            val currentPath = normalizeSmbRelativePath(library.id)
+            when {
+                currentPath.equals(targetPath, ignoreCase = true) -> library.copy(selected = selected)
+                selected && smbPathsOverlap(currentPath, targetPath) -> library.copy(selected = false)
+                else -> library
+            }
+        }
+    }
+
+    override fun catalogVersion(connectionId: String): Long =
+        indexSummary(connectionId)?.indexedAtEpochMs ?: 0L
+
+    override suspend fun signIn(address: String, username: String, password: String): ServerSignIn =
+        signIn(
+            address = address,
+            username = username,
+            password = password,
+            domain = "",
+            guest = username.isBlank() && password.isBlank(),
+            displayName = "",
+            customFolders = emptyList(),
+        )
+
+    suspend fun signIn(
+        address: String,
+        username: String,
+        password: String,
+        domain: String,
+        guest: Boolean,
+        displayName: String,
+        customFolders: List<SmbFolderConfig>,
+    ): ServerSignIn {
+        requireSupported()
+        val parsed = SmbLocation.parse(address)
+        val effectiveUser = username.trim().ifEmpty { parsed.embeddedUsername }
+        val effectivePass = if (password.isNotEmpty()) password else parsed.embeddedPassword
+        val effectiveDomain = domain.trim().ifEmpty { parsed.embeddedDomain }
+        val credentials = SmbCredentials.fromInputs(
+            username = effectiveUser,
+            password = effectivePass,
+            domain = effectiveDomain,
+            guest = guest && effectiveUser.isBlank() && effectivePass.isBlank(),
+            customFolders = customFolders.map { folder ->
+                folder.copy(path = normalizeSmbRelativePath(folder.path))
+            }.distinctBy { it.path.lowercase() },
+        )
+        val check = transport.testConnection(parsed.location, credentials)
+        val name = displayName.trim().ifEmpty { check.serverName.ifBlank { parsed.location.defaultDisplayName } }
+        return ServerSignIn(
+            address = parsed.location.canonicalUrl,
+            serverName = name,
+            serverId = parsed.location.serverId,
+            userId = credentials.remoteUserId,
+            userName = credentials.displayUserName,
+            token = credentials.encode(),
+        )
+    }
+
+    suspend fun discoverFolders(
+        address: String,
+        username: String,
+        password: String,
+        domain: String,
+        guest: Boolean,
+    ): Pair<SmbLocation, List<SmbFolderConfig>> {
+        requireSupported()
+        val parsed = SmbLocation.parse(address)
+        val effectiveUser = username.trim().ifEmpty { parsed.embeddedUsername }
+        val effectivePass = if (password.isNotEmpty()) password else parsed.embeddedPassword
+        val effectiveDomain = domain.trim().ifEmpty { parsed.embeddedDomain }
+        val credentials = SmbCredentials.fromInputs(
+            username = effectiveUser,
+            password = effectivePass,
+            domain = effectiveDomain,
+            guest = guest && effectiveUser.isBlank() && effectivePass.isBlank(),
+        )
+        transport.testConnection(parsed.location, credentials)
+        val folders = autoDiscoverFolders(parsed.location, credentials)
+        return parsed.location to folders
+    }
+
+    suspend fun listSubfolders(
+        address: String,
+        username: String,
+        password: String,
+        domain: String,
+        guest: Boolean,
+        relativePath: String,
+    ): List<SmbFileEntry> {
+        requireSupported()
+        val parsed = SmbLocation.parse(address)
+        val effectiveUser = username.trim().ifEmpty { parsed.embeddedUsername }
+        val effectivePass = if (password.isNotEmpty()) password else parsed.embeddedPassword
+        val effectiveDomain = domain.trim().ifEmpty { parsed.embeddedDomain }
+        val credentials = SmbCredentials.fromInputs(
+            username = effectiveUser,
+            password = effectivePass,
+            domain = effectiveDomain,
+            guest = guest && effectiveUser.isBlank() && effectivePass.isBlank(),
+        )
+        return transport.listDirectory(parsed.location, credentials, normalizeSmbRelativePath(relativePath))
+            .filter { it.isDirectory && !SmbFilenameParser.isIgnoredDirectory(it.name) }
+            .sortedBy { it.name.lowercase() }
+    }
+
+    override suspend fun libraries(session: ServerSession): List<ServerLibrary> {
+        requireSupported()
+        val location = SmbLocation.parse(session.connection.address).location
+        val credentials = SmbCredentials.decode(session.token)
+        if (credentials.customFolders.isNotEmpty()) {
+            val configured = credentials.customFolders.map { folder ->
+                ServerLibrary(
+                    id = normalizeSmbRelativePath(folder.path),
+                    name = folder.name.ifBlank {
+                        folder.path.substringAfterLast('/').ifBlank { location.defaultLibraryName }
+                    },
+                    kind = folder.kind,
+                    selected = folder.selected,
+                )
+            }
+            // If the user currently has the share root selected (either at sign-in or via Settings), don't duplicate child folders.
+            val currentSelectionById = session.connection.libraries.associate {
+                normalizeSmbRelativePath(it.id).lowercase() to it.selected
+            }
+            val effectiveRootSelected = currentSelectionById[""] ?: configured.firstOrNull { it.id.isEmpty() }?.selected ?: false
+            if (effectiveRootSelected) return configured
+
+            val configuredIds = configured.mapTo(mutableSetOf()) { it.id.lowercase() }
+            val nonRootKnownIds = (configuredIds + currentSelectionById.keys).filter { it.isNotEmpty() }
+            // Re-discover top-level folders so "Refresh libraries" picks up newly added NAS folders
+            // without duplicating ancestors or descendants of already-configured subfolders.
+            val newlyDiscovered = runCatching { autoDiscoverFolders(location, credentials) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+                .orEmpty()
+                .filter { folder ->
+                    val normalized = normalizeSmbRelativePath(folder.path)
+                    normalized.isNotEmpty() &&
+                        normalized.lowercase() !in configuredIds &&
+                        nonRootKnownIds.none { existingId -> smbPathsOverlap(existingId, normalized) }
+                }
+                .map { folder ->
+                    ServerLibrary(
+                        id = normalizeSmbRelativePath(folder.path),
+                        name = folder.name,
+                        kind = folder.kind,
+                        selected = true,
+                    )
+                }
+            return configured + newlyDiscovered
+        }
+        return autoDiscoverFolders(location, credentials).map { folder ->
+            ServerLibrary(
+                id = folder.path,
+                name = folder.name,
+                kind = folder.kind,
+                selected = folder.selected,
+            )
+        }
+    }
+
+    override suspend fun libraryPage(
+        session: ServerSession,
+        library: ServerLibrary,
+        start: Int,
+        limit: Int,
+    ): ServerPage<ServerTitle> {
+        requireSupported()
+        val indexed = ensureLibraryIndexed(session, library, forceRefresh = false)
+        val orderedItems = orderedPageItems(indexed, library.kind)
+        val safeStart = start.coerceAtLeast(0)
+        val safeLimit = limit.coerceAtLeast(1)
+        val pageSlice = if (safeStart >= orderedItems.size) {
+            emptyList()
+        } else {
+            orderedItems.subList(safeStart, (safeStart + safeLimit).coerceAtMost(orderedItems.size))
+        }
+        // Register local artwork proxy URLs ONLY for items actually included in this page slice.
+        val artPaths = buildList {
+            pageSlice.forEach { entry ->
+                when (entry) {
+                    is PageItem.Movie -> {
+                        val m = entry.movie
+                        if (m.metadata.posterUrl == null) m.localPosterPath?.let(::add)
+                        if (m.metadata.backdropUrl == null) m.localBackdropPath?.let(::add)
+                        if (m.metadata.logoUrl == null) m.localLogoPath?.let(::add)
+                    }
+                    is PageItem.Series -> {
+                        val s = entry.series
+                        if (s.metadata.posterUrl == null) s.localPosterPath?.let(::add)
+                        if (s.metadata.backdropUrl == null) s.localBackdropPath?.let(::add)
+                        if (s.metadata.logoUrl == null) s.localLogoPath?.let(::add)
+                    }
+                }
+            }
+        }
+        val mapper = mapperFor(session, artPaths)
+        val titles = pageSlice.map { entry ->
+            when (entry) {
+                is PageItem.Movie -> mapper.movieTitle(entry.movie)
+                is PageItem.Series -> mapper.seriesTitle(entry.series)
+            }
+        }
+        return ServerPage(items = titles, totalCount = orderedItems.size)
+    }
+
+    override suspend fun details(session: ServerSession, itemId: String): ServerItemDetails {
+        requireSupported()
+        val index = ensureAllSelectedLibrariesIndexed(session, forceRefresh = false)
+
+        // Check movies
+        index.libraries.values.forEach { lib ->
+            lib.movies.firstOrNull { it.id == itemId }?.let { movie ->
+                val artPaths = listOfNotNull(
+                    movie.localPosterPath.takeIf { movie.metadata.posterUrl == null },
+                    movie.localBackdropPath.takeIf { movie.metadata.backdropUrl == null },
+                    movie.localLogoPath.takeIf { movie.metadata.logoUrl == null },
+                )
+                return mapperFor(session, artPaths).movieDetails(movie)
+            }
+        }
+
+        // Check series (and lazily enrich episode metadata via TMDB if configured)
+        index.libraries.values.forEach { lib ->
+            lib.series.firstOrNull { it.id == itemId }?.let { series ->
+                return buildSeriesDetails(session, lib, series)
+            }
+        }
+
+        // Check individual episode IDs (e.g., if details requested on an episode ref)
+        index.libraries.values.forEach { lib ->
+            lib.series.firstOrNull { series -> series.episodes.any { it.id == itemId } }?.let { series ->
+                return buildSeriesDetails(session, lib, series)
+            }
+        }
+
+        throw ServerException(ServerFailure.NOT_FOUND, "SMB item $itemId not found")
+    }
+
+    private suspend fun buildSeriesDetails(
+        session: ServerSession,
+        library: SmbIndexedLibrary,
+        series: SmbIndexedSeries,
+    ): ServerItemDetails {
+        val enriched = enrichSeriesEpisodesIfNeeded(session, library, series)
+        val artPaths = listOfNotNull(
+            enriched.localPosterPath.takeIf { enriched.metadata.posterUrl == null },
+            enriched.localBackdropPath.takeIf { enriched.metadata.backdropUrl == null },
+            enriched.localLogoPath.takeIf { enriched.metadata.logoUrl == null },
+        )
+        return mapperFor(session, artPaths).seriesDetails(enriched)
+    }
+
+    override suspend fun candidates(session: ServerSession, itemId: String): List<ServerCandidate> {
+        requireSupported()
+        val index = ensureAllSelectedLibrariesIndexed(session, forceRefresh = false)
+        val mapper = mapperFor(session)
+
+        index.libraries.values.forEach { lib ->
+            lib.movies.firstOrNull { it.id == itemId }?.let { movie ->
+                return mapper.candidates(movie.id, movie.files)
+            }
+            lib.series.forEach { series ->
+                series.episodes.firstOrNull { it.id == itemId }?.let { episode ->
+                    return mapper.candidates(episode.id, episode.files)
+                }
+            }
+        }
+
+        throw ServerException(ServerFailure.NOT_FOUND, "No playable SMB files for $itemId")
+    }
+
+    override suspend fun preparePlayback(
+        session: ServerSession,
+        request: ServerPlaybackRequest,
+    ): ServerPlaybackSession {
+        requireSupported()
+        val index = ensureAllSelectedLibrariesIndexed(session, forceRefresh = false)
+        val itemId = request.target.item.itemId
+        val mediaFile = findMediaFile(index, itemId, request.target.mediaSourceId)
+            ?: throw ServerException(ServerFailure.NOT_FOUND, "SMB file not found for $itemId")
+
+        val location = SmbLocation.parse(session.connection.address).location
+        val credentials = SmbCredentials.decode(session.token)
+        val connectionId = session.connection.id
+
+        val videoHandle = transport.openStreamUrl(
+            connectionId = connectionId,
+            location = location,
+            credentials = credentials,
+            relativePath = mediaFile.relativePath,
+            fileName = mediaFile.fileName,
+            sizeBytes = mediaFile.sizeBytes.takeIf { it > 0L },
+        )
+
+        val registeredTokens = mutableListOf(videoHandle.token)
+        val subtitles = mediaFile.subtitles.mapNotNull { sub ->
+            runCatching {
+                val handle = transport.openStreamUrl(
+                    connectionId = connectionId,
+                    location = location,
+                    credentials = credentials,
+                    relativePath = sub.relativePath,
+                    fileName = sub.fileName,
+                    sizeBytes = null,
+                )
+                registeredTokens += handle.token
+                StreamSubtitle(
+                    url = handle.url,
+                    language = sub.language,
+                    name = sub.label,
+                )
+            }.getOrNull()
+        }
+
+        synchronized(lock) {
+            playbackTokens[videoHandle.token] = connectionId to registeredTokens
+        }
+
+        return ServerPlaybackSession(
+            target = request.target,
+            mediaSourceId = mediaFile.relativePath,
+            url = videoHandle.url,
+            headers = emptyMap(),
+            subtitles = subtitles,
+            playSessionId = videoHandle.token,
+            playMethod = ServerPlayMethod.DIRECT_PLAY,
+        )
+    }
+
+    override suspend fun report(
+        session: ServerSession,
+        playback: ServerPlaybackSession,
+        event: ServerPlaybackEvent,
+    ) {
+        if (event.type == ServerPlaybackEventType.STOP) {
+            val sessionId = playback.playSessionId ?: return
+            val tokens = synchronized(lock) { playbackTokens.remove(sessionId)?.second }.orEmpty()
+            if (tokens.isNotEmpty() && transportLazy.isInitialized()) {
+                tokens.forEach(transportLazy.value::releaseStream)
+            }
+        }
+    }
+
+    override suspend fun search(
+        session: ServerSession,
+        kind: ServerMediaKind,
+        libraries: List<ServerLibrary>,
+        query: String,
+        limit: Int,
+    ): List<ServerTitle> {
+        requireSupported()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val normQuery = SmbFilenameParser.normalizeTitleKey(trimmed)
+        if (normQuery.isEmpty()) return emptyList()
+        val queryTokens = normQuery.split(' ').filter { it.isNotEmpty() }
+
+        val scored = mutableListOf<Pair<Int, PageItem>>()
+        for (library in libraries) {
+            val indexed = ensureLibraryIndexed(session, library, forceRefresh = false)
+            if (kind == ServerMediaKind.MOVIE || kind == ServerMediaKind.MIXED) {
+                for (movie in indexed.movies) {
+                    val score = scoreSearchMatch(
+                        normQuery = normQuery,
+                        queryTokens = queryTokens,
+                        title = movie.displayTitle,
+                        originalTitle = movie.metadata.originalTitle,
+                        parsedTitle = movie.parsedTitle,
+                        year = movie.displayYear,
+                    )
+                    if (score > 0) scored += score to PageItem.Movie(movie)
+                }
+            }
+            if (kind == ServerMediaKind.SERIES || kind == ServerMediaKind.MIXED) {
+                for (series in indexed.series) {
+                    val score = scoreSearchMatch(
+                        normQuery = normQuery,
+                        queryTokens = queryTokens,
+                        title = series.displayTitle,
+                        originalTitle = series.metadata.originalTitle,
+                        parsedTitle = series.parsedTitle,
+                        year = series.displayYear,
+                    )
+                    if (score > 0) scored += score to PageItem.Series(series)
+                }
+            }
+        }
+
+        val topItems = scored
+            .sortedWith(compareByDescending<Pair<Int, PageItem>> { it.first }.thenBy { it.second.sortName })
+            .map { it.second }
+            .distinctBy { it.id }
+            .take(limit.coerceAtLeast(1))
+
+        val artPaths = buildList {
+            topItems.forEach { item ->
+                when (item) {
+                    is PageItem.Movie -> {
+                        if (item.movie.metadata.posterUrl == null) item.movie.localPosterPath?.let(::add)
+                        if (item.movie.metadata.backdropUrl == null) item.movie.localBackdropPath?.let(::add)
+                        if (item.movie.metadata.logoUrl == null) item.movie.localLogoPath?.let(::add)
+                    }
+                    is PageItem.Series -> {
+                        if (item.series.metadata.posterUrl == null) item.series.localPosterPath?.let(::add)
+                        if (item.series.metadata.backdropUrl == null) item.series.localBackdropPath?.let(::add)
+                        if (item.series.metadata.logoUrl == null) item.series.localLogoPath?.let(::add)
+                    }
+                }
+            }
+        }
+        val mapper = mapperFor(session, artPaths)
+        return topItems.map { item ->
+            when (item) {
+                is PageItem.Movie -> mapper.movieTitle(item.movie)
+                is PageItem.Series -> mapper.seriesTitle(item.series)
+            }
+        }
+    }
+
+    override suspend fun externalIdIndex(
+        session: ServerSession,
+        library: ServerLibrary,
+        start: Int,
+        limit: Int,
+    ): ServerPage<ServerIndexEntry> {
+        requireSupported()
+        val indexed = ensureLibraryIndexed(session, library, forceRefresh = false)
+        val entries = buildList {
+            indexed.movies.forEach { movie ->
+                val ids = movie.externalIds.toTrackingExternalIds()
+                if (ids.hasAny) {
+                    add(ServerIndexEntry(itemId = movie.id, ids = ids, year = movie.displayYear))
+                }
+            }
+            indexed.series.forEach { series ->
+                val ids = series.externalIds.toTrackingExternalIds()
+                if (ids.hasAny) {
+                    add(ServerIndexEntry(itemId = series.id, ids = ids, year = series.displayYear))
+                }
+            }
+        }
+        val safeStart = start.coerceAtLeast(0)
+        val safeLimit = limit.coerceAtLeast(1)
+        val slice = if (safeStart >= entries.size) {
+            emptyList()
+        } else {
+            entries.subList(safeStart, (safeStart + safeLimit).coerceAtMost(entries.size))
+        }
+        return ServerPage(items = slice, totalCount = entries.size)
+    }
+
+    override suspend fun lookupTitle(
+        session: ServerSession,
+        library: ServerLibrary,
+        query: ServerTitleQuery,
+    ): List<ServerIndexEntry>? {
+        requireSupported()
+        val indexed = ensureLibraryIndexed(session, library, forceRefresh = false)
+        val results = mutableListOf<ServerIndexEntry>()
+
+        fun consider(
+            itemId: String,
+            displayTitle: String,
+            originalTitle: String?,
+            parsedTitle: String,
+            year: Int?,
+            ids: SmbExternalIds,
+        ) {
+            val trackingIds = ids.toTrackingExternalIds()
+            val idMatch = (query.ids.imdb != null && trackingIds.imdb.equals(query.ids.imdb, ignoreCase = true)) ||
+                (query.ids.tmdb != null && trackingIds.tmdb == query.ids.tmdb) ||
+                (query.ids.tvdb != null && trackingIds.tvdb == query.ids.tvdb)
+
+            if (idMatch) {
+                results += ServerIndexEntry(itemId = itemId, ids = trackingIds, year = year)
+                return
+            }
+
+            // Fallback: title + year match for un-enriched local files (attach query IDs so verifiedTitleMatches accepts them)
+            if (!trackingIds.hasAny && !query.name.isNullOrBlank()) {
+                val targetNames = listOfNotNull(query.name, query.originalName)
+                    .map(SmbFilenameParser::normalizeTitleKey)
+                    .filter { it.isNotEmpty() }
+                val localNames = listOfNotNull(displayTitle, originalTitle, parsedTitle)
+                    .map(SmbFilenameParser::normalizeTitleKey)
+                    .filter { it.isNotEmpty() }
+                val nameMatches = targetNames.any { it in localNames }
+                val yearCompatible = query.year == null || year == null || abs(query.year - year) <= 1
+                if (nameMatches && yearCompatible) {
+                    results += ServerIndexEntry(itemId = itemId, ids = query.ids, year = year)
+                }
+            }
+        }
+
+        indexed.movies.forEach { m ->
+            consider(m.id, m.displayTitle, m.metadata.originalTitle, m.parsedTitle, m.displayYear, m.externalIds)
+        }
+        indexed.series.forEach { s ->
+            consider(s.id, s.displayTitle, s.metadata.originalTitle, s.parsedTitle, s.displayYear, s.externalIds)
+        }
+        return results
+    }
+
+    override suspend fun findEpisode(
+        session: ServerSession,
+        seriesItemId: String,
+        season: Int,
+        episode: Int,
+    ): ServerEpisode? {
+        requireSupported()
+        val index = ensureAllSelectedLibrariesIndexed(session, forceRefresh = false)
+        val series = index.libraries.values
+            .flatMap { it.series }
+            .firstOrNull { it.id == seriesItemId }
+            ?: return null
+        val ep = series.episodes.firstOrNull { it.matchesEpisode(season, episode) } ?: return null
+        return ServerEpisode(itemId = ep.id, premiereDate = ep.airDate)
+    }
+
+    override suspend fun signOut(session: ServerSession) {
+        clearConnectionLocalState(session.connection.id)
+    }
+
+    fun clearConnectionLocalState(connectionId: String) {
+        if (transportLazy.isInitialized()) {
+            transportLazy.value.releaseConnectionStreams(connectionId)
+        }
+        synchronized(lock) {
+            connectionGenerations[connectionId] = (connectionGenerations[connectionId] ?: 0L) + 1L
+            connectionAuthFingerprints.remove(connectionId)
+            memoryIndexes.remove(connectionId)
+            playbackTokens.entries.removeAll { it.value.first == connectionId }
+            localArtUrls.keys.removeAll { it.startsWith("$connectionId|") }
+        }
+        runCatching { indexStorageWrite(connectionId, null) }
+        _progress.update { it - connectionId }
+        _summaries.update { it - connectionId }
+    }
+
+    fun clearAllLocalState() {
+        val (connectionIds, tokensToRelease) = synchronized(lock) {
+            val ids = (connectionGenerations.keys + memoryIndexes.keys + connectionAuthFingerprints.keys).toSet()
+            ids.forEach { id ->
+                connectionGenerations[id] = (connectionGenerations[id] ?: 0L) + 1L
+            }
+            connectionAuthFingerprints.clear()
+            memoryIndexes.clear()
+            val tokens = playbackTokens.values.flatMap { it.second }
+            playbackTokens.clear()
+            localArtUrls.clear()
+            ids to tokens
+        }
+        if (transportLazy.isInitialized()) {
+            connectionIds.forEach(transportLazy.value::releaseConnectionStreams)
+            tokensToRelease.forEach(transportLazy.value::releaseStream)
+        }
+        runCatching { indexStorageClear() }
+        _progress.value = emptyMap()
+        _summaries.value = emptyMap()
+    }
+
+    fun indexSummary(connectionId: String): SmbIndexSummary? {
+        _summaries.value[connectionId]?.let { return it }
+        val loaded = loadIndexFromCache(connectionId) ?: return null
+        val summary = loaded.summary()
+        _summaries.update { it + (connectionId to summary) }
+        return summary
+    }
+
+    suspend fun reindex(connectionId: String): SmbIndexSummary {
+        requireSupported()
+        val session = ServerRepository.session(connectionId)
+            ?: throw ServerException(ServerFailure.AUTH_REQUIRED)
+        val startedGeneration = generationOf(connectionId)
+        val index = ensureAllSelectedLibrariesIndexed(session, forceRefresh = true)
+        if (generationOf(connectionId) == startedGeneration) {
+            ServerRepository.notifyIndexUpdated()
+        }
+        return index.summary()
+    }
+
+    internal suspend fun ensureLibraryIndexed(
+        session: ServerSession,
+        library: ServerLibrary,
+        forceRefresh: Boolean,
+    ): SmbIndexedLibrary {
+        val connectionId = session.connection.id
+        val startedGeneration = generationOf(connectionId)
+        val mutex = mutexFor(connectionId)
+        return mutex.withLock {
+            val current = loadOrCreateIndex(connectionId)
+            val existing = current.libraries[library.id]
+            if (!forceRefresh && existing != null && existing.kind == library.kind) {
+                return@withLock existing
+            }
+            val location = SmbLocation.parse(session.connection.address).location
+            val credentials = SmbCredentials.decode(session.token)
+            try {
+                val updatedLibrary = indexer.indexLibrary(
+                    connectionId = connectionId,
+                    location = location,
+                    credentials = credentials,
+                    library = library,
+                    previous = existing,
+                    onProgress = { progressUpdate ->
+                        if (generationOf(connectionId) == startedGeneration) {
+                            _progress.update { it + (connectionId to progressUpdate) }
+                        }
+                    },
+                )
+                if (generationOf(connectionId) == startedGeneration) {
+                    val updatedIndex = current.copy(
+                        indexedAtEpochMs = nowMs(),
+                        libraries = current.libraries + (library.id to updatedLibrary),
+                    )
+                    saveIndex(connectionId, updatedIndex)
+                }
+                updatedLibrary
+            } finally {
+                _progress.update { it - connectionId }
+            }
+        }
+    }
+
+    private suspend fun ensureAllSelectedLibrariesIndexed(
+        session: ServerSession,
+        forceRefresh: Boolean,
+    ): SmbConnectionIndex {
+        val connectionId = session.connection.id
+        val startedGeneration = generationOf(connectionId)
+        val selected = session.connection.selectedLibraries
+        val current = loadOrCreateIndex(connectionId)
+        val needsScan = forceRefresh || selected.any { lib ->
+            val cached = current.libraries[lib.id]
+            cached == null || cached.kind != lib.kind
+        }
+        if (!needsScan) return current
+
+        val mutex = mutexFor(connectionId)
+        return mutex.withLock {
+            var index = loadOrCreateIndex(connectionId)
+            val location = SmbLocation.parse(session.connection.address).location
+            val credentials = SmbCredentials.decode(session.token)
+            val activeIds = session.connection.libraries.map { it.id }.toSet()
+            try {
+                val updatedLibs = index.libraries
+                    .filterKeys { it in activeIds }
+                    .toMutableMap()
+                for (library in selected) {
+                    if (generationOf(connectionId) != startedGeneration) break
+                    val existing = updatedLibs[library.id]
+                    if (!forceRefresh && existing != null && existing.kind == library.kind) continue
+                    val scanned = indexer.indexLibrary(
+                        connectionId = connectionId,
+                        location = location,
+                        credentials = credentials,
+                        library = library,
+                        previous = existing,
+                        onProgress = { progressUpdate ->
+                            if (generationOf(connectionId) == startedGeneration) {
+                                _progress.update { it + (connectionId to progressUpdate) }
+                            }
+                        },
+                    )
+                    updatedLibs[library.id] = scanned
+                }
+                index = index.copy(
+                    indexedAtEpochMs = nowMs(),
+                    libraries = updatedLibs,
+                )
+                if (generationOf(connectionId) == startedGeneration) {
+                    saveIndex(connectionId, index)
+                }
+                index
+            } finally {
+                _progress.update { it - connectionId }
+            }
+        }
+    }
+
+    private suspend fun enrichSeriesEpisodesIfNeeded(
+        session: ServerSession,
+        library: SmbIndexedLibrary,
+        series: SmbIndexedSeries,
+    ): SmbIndexedSeries {
+        val tmdbId = series.externalIds.tmdb ?: return series
+        if (!enricher.isConfigured()) return series
+        val seasonsNeeded = series.episodes.map { it.season }.distinct().filterNot { it in series.enrichedSeasons }
+        if (seasonsNeeded.isEmpty()) return series
+
+        val connectionId = session.connection.id
+        val startedGeneration = generationOf(connectionId)
+        val seasonData = mutableMapOf<Int, Map<Int, SmbEpisodeMetadata>>()
+        for (seasonNum in seasonsNeeded) {
+            val fetched = runCatching { enricher.fetchSeasonEpisodes(tmdbId, seasonNum) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+                .orEmpty()
+            if (fetched.isNotEmpty()) {
+                seasonData[seasonNum] = fetched
+            }
+        }
+        if (seasonData.isEmpty()) return series
+
+        val updatedEpisodes = series.episodes.map { ep ->
+            val meta = seasonData[ep.season]?.get(ep.episode) ?: return@map ep
+            ep.copy(
+                title = meta.title ?: ep.title,
+                overview = meta.overview ?: ep.overview,
+                airDate = meta.airDate ?: ep.airDate,
+                thumbnailUrl = meta.thumbnailUrl ?: ep.thumbnailUrl,
+                runtimeMinutes = meta.runtimeMinutes ?: ep.runtimeMinutes,
+                rating = meta.rating ?: ep.rating,
+            )
+        }
+        val updatedSeries = series.copy(
+            episodes = updatedEpisodes,
+            enrichedSeasons = series.enrichedSeasons + seasonData.keys,
+        )
+
+        mutexFor(connectionId).withLock {
+            if (generationOf(connectionId) != startedGeneration) return@withLock
+            val current = loadOrCreateIndex(connectionId)
+            val lib = current.libraries[library.libraryId] ?: return@withLock
+            val nextLib = lib.copy(
+                series = lib.series.map { if (it.id == series.id) updatedSeries else it },
+            )
+            saveIndex(connectionId, current.copy(libraries = current.libraries + (library.libraryId to nextLib)))
+        }
+        return updatedSeries
+    }
+
+    private suspend fun autoDiscoverFolders(
+        location: SmbLocation,
+        credentials: SmbCredentials,
+    ): List<SmbFolderConfig> {
+        val entries = transport.listDirectory(location, credentials, relativePath = "")
+        val dirs = entries
+            .filter { it.isDirectory && !SmbFilenameParser.isIgnoredDirectory(it.name) }
+            .sortedBy { it.name.lowercase() }
+        val directVideos = entries.filter {
+            !it.isDirectory && SmbFilenameParser.isVideoFile(it.name) && !SmbFilenameParser.isJunkVideoFile(it.name, it.sizeBytes)
+        }
+
+        val hasSeasonDir = dirs.any { SmbFilenameParser.parseSeasonFolderNumber(it.name) != null }
+        val hasLibraryNamedDir = dirs.any {
+            SmbFilenameParser.inferLibraryKindFromFolderName(it.name) != ServerMediaKind.MIXED
+        }
+        val rootKind = SmbFilenameParser.inferLibraryKindFromFolderName(location.defaultLibraryName)
+        val movieYearFolderCount = dirs.count { dir ->
+            SmbFilenameParser.parseTitleAndYear(dir.name).second != null
+        }
+        val looksLikeTitleListing = !hasLibraryNamedDir && (
+            rootKind != ServerMediaKind.MIXED ||
+                (dirs.isNotEmpty() && movieYearFolderCount * 2 >= dirs.size) ||
+                dirs.size > 12
+            )
+
+        // If the share root directly holds video files, season folders, or individual movie/show folders (e.g. smb://nas/Movies),
+        // expose the root itself as a single library.
+        if (dirs.isEmpty() || directVideos.isNotEmpty() || hasSeasonDir || looksLikeTitleListing) {
+            return listOf(
+                SmbFolderConfig(
+                    path = "",
+                    name = location.defaultLibraryName,
+                    kind = rootKind,
+                    selected = true,
+                ),
+            )
+        }
+
+        return dirs.map { dir ->
+            SmbFolderConfig(
+                path = dir.relativePath,
+                name = dir.name,
+                kind = SmbFilenameParser.inferLibraryKindFromFolderName(dir.name),
+                selected = true,
+            )
+        }
+    }
+
+    private suspend fun mapperFor(
+        session: ServerSession,
+        localArtPaths: List<String> = emptyList(),
+    ): SmbMapper {
+        val connectionId = session.connection.id
+        val authFingerprint = "${session.connection.address}|${session.token}"
+        val credentialsChanged = synchronized(lock) {
+            val previous = connectionAuthFingerprints[connectionId]
+            if (previous != null && previous != authFingerprint) {
+                localArtUrls.keys.removeAll { it.startsWith("$connectionId|") }
+                connectionAuthFingerprints[connectionId] = authFingerprint
+                true
+            } else {
+                connectionAuthFingerprints[connectionId] = authFingerprint
+                false
+            }
+        }
+        if (credentialsChanged) {
+            transport.releaseConnectionStreams(connectionId)
+        }
+        if (localArtPaths.isNotEmpty()) {
+            val location = SmbLocation.parse(session.connection.address).location
+            val credentials = SmbCredentials.decode(session.token)
+            for (artPath in localArtPaths.distinct()) {
+                val cacheKey = "$connectionId|$artPath"
+                val existing = synchronized(lock) { localArtUrls[cacheKey] }
+                if (existing == null) {
+                    runCatching {
+                        transport.openStreamUrl(
+                            connectionId = connectionId,
+                            location = location,
+                            credentials = credentials,
+                            relativePath = artPath,
+                            fileName = artPath.substringAfterLast('/'),
+                            sizeBytes = null,
+                        )
+                    }.getOrNull()?.let { handle ->
+                        synchronized(lock) { localArtUrls[cacheKey] = handle.url }
+                    }
+                }
+            }
+        }
+        return SmbMapper(connectionId = connectionId) { localPath ->
+            if (localPath.isNullOrBlank()) return@SmbMapper null
+            val cacheKey = "$connectionId|$localPath"
+            synchronized(lock) { localArtUrls[cacheKey] }
+        }
+    }
+
+    private sealed interface PageItem {
+        val id: String
+        val sortName: String
+
+        data class Movie(val movie: SmbIndexedMovie) : PageItem {
+            override val id: String get() = movie.id
+            override val sortName: String get() = movie.displayTitle.lowercase()
+        }
+
+        data class Series(val series: SmbIndexedSeries) : PageItem {
+            override val id: String get() = series.id
+            override val sortName: String get() = series.displayTitle.lowercase()
+        }
+    }
+
+    private fun orderedPageItems(
+        indexed: SmbIndexedLibrary,
+        kind: ServerMediaKind,
+    ): List<PageItem> = when (kind) {
+        ServerMediaKind.MOVIE -> indexed.movies.map(PageItem::Movie)
+        ServerMediaKind.SERIES -> indexed.series.map(PageItem::Series)
+        else -> (indexed.movies.map(PageItem::Movie) + indexed.series.map(PageItem::Series))
+            .sortedBy { it.sortName }
+    }
+
+    private fun findMediaFile(
+        index: SmbConnectionIndex,
+        itemId: String,
+        mediaSourceId: String?,
+    ): SmbMediaFile? {
+        for (lib in index.libraries.values) {
+            lib.movies.firstOrNull { it.id == itemId }?.let { movie ->
+                return movie.files.firstOrNull { it.relativePath == mediaSourceId } ?: movie.files.firstOrNull()
+            }
+            for (series in lib.series) {
+                series.episodes.firstOrNull { it.id == itemId }?.let { ep ->
+                    return ep.files.firstOrNull { it.relativePath == mediaSourceId } ?: ep.files.firstOrNull()
+                }
+            }
+        }
+        return null
+    }
+
+    private fun scoreSearchMatch(
+        normQuery: String,
+        queryTokens: List<String>,
+        title: String,
+        originalTitle: String?,
+        parsedTitle: String,
+        year: Int?,
+    ): Int {
+        val candidates = listOfNotNull(title, originalTitle, parsedTitle)
+            .map(SmbFilenameParser::normalizeTitleKey)
+            .filter { it.isNotEmpty() }
+            .distinct()
+        var best = 0
+        for (candidate in candidates) {
+            val score = when {
+                candidate == normQuery -> 100
+                candidate.startsWith(normQuery) -> 80
+                candidate.contains(normQuery) -> 60
+                queryTokens.all { token -> candidate.contains(token) || (year != null && token == year.toString()) } -> 40
+                else -> 0
+            }
+            if (score > best) best = score
+        }
+        return best
+    }
+
+    private fun loadOrCreateIndex(connectionId: String): SmbConnectionIndex {
+        synchronized(lock) { memoryIndexes[connectionId] }?.let { return it }
+        return loadIndexFromCache(connectionId) ?: SmbConnectionIndex()
+    }
+
+    private fun loadIndexFromCache(connectionId: String): SmbConnectionIndex? {
+        val raw = runCatching { indexStorageRead(connectionId) }.getOrNull() ?: return null
+        val decoded = runCatching { json.decodeFromString(SmbConnectionIndex.serializer(), raw) }
+            .onFailure { log.w { "Discarding unreadable SMB index cache for $connectionId: ${it.message}" } }
+            .getOrNull()
+            ?.takeIf { it.version == SMB_INDEX_VERSION }
+            ?: return null
+        synchronized(lock) { memoryIndexes[connectionId] = decoded }
+        _summaries.update { it + (connectionId to decoded.summary()) }
+        return decoded
+    }
+
+    private fun saveIndex(connectionId: String, index: SmbConnectionIndex) {
+        synchronized(lock) { memoryIndexes[connectionId] = index }
+        _summaries.update { it + (connectionId to index.summary()) }
+        runCatching {
+            indexStorageWrite(connectionId, json.encodeToString(SmbConnectionIndex.serializer(), index))
+        }.onFailure { log.w { "Failed to persist SMB index for $connectionId: ${it.message}" } }
+    }
+
+    private fun generationOf(connectionId: String): Long = synchronized(lock) {
+        connectionGenerations[connectionId] ?: 0L
+    }
+
+    private fun mutexFor(connectionId: String): Mutex = synchronized(lock) {
+        connectionMutexes.getOrPut(connectionId) { Mutex() }
+    }
+
+    private fun requireSupported() {
+        if (!transport.isSupported) {
+            throw ServerException(ServerFailure.UNSUPPORTED, "SMB is not supported on this platform")
+        }
+    }
+
+    companion object {
+        const val ID = "smb"
+        val shared: SmbProvider by lazy { SmbProvider() }
+    }
+}

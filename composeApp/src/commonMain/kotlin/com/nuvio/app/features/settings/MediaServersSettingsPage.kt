@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,6 +28,7 @@ import com.nuvio.app.features.servers.ServerProviders
 import com.nuvio.app.features.servers.ServerRepository
 import com.nuvio.app.features.servers.plex.PlexProvider
 import com.nuvio.app.features.servers.silo.SiloProvider
+import com.nuvio.app.features.servers.smb.SmbProvider
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.emby_logo
 import nuvio.composeapp.generated.resources.jellyfin_logo
@@ -38,6 +40,7 @@ import nuvio.composeapp.generated.resources.servers_section_add
 import nuvio.composeapp.generated.resources.servers_section_connected
 import nuvio.composeapp.generated.resources.silo_add_description
 import nuvio.composeapp.generated.resources.silo_logo
+import nuvio.composeapp.generated.resources.smb_add_description
 import org.jetbrains.compose.resources.painterResource
 import org.jetbrains.compose.resources.stringResource
 
@@ -93,7 +96,7 @@ internal fun LazyListScope.mediaServersSettingsContent(
                     SettingsNavigationRow(
                         title = provider.displayName,
                         description = provider.addDescription(),
-                        icon = Icons.Rounded.Add,
+                        icon = if (provider.id == SmbProvider.ID) Icons.Rounded.FolderShared else Icons.Rounded.Add,
                         iconPainter = provider.logo(),
                         isTablet = isTablet,
                         onClick = { signIn = ServerSignInRequest(provider) },
@@ -132,6 +135,7 @@ private fun ServerProvider.logo(): Painter? = when (id) {
 private fun ServerProvider.addDescription(): String = when (id) {
     PlexProvider.ID -> stringResource(Res.string.plex_add_description)
     SiloProvider.ID -> stringResource(Res.string.silo_add_description)
+    SmbProvider.ID -> stringResource(Res.string.smb_add_description)
     else -> stringResource(Res.string.servers_add_description, displayName)
 }
 

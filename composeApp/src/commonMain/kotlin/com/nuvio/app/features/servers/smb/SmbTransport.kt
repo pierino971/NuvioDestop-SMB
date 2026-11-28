@@ -1,0 +1,45 @@
+package com.nuvio.app.features.servers.smb
+
+internal interface SmbTransport {
+    val isSupported: Boolean
+
+    suspend fun testConnection(location: SmbLocation, credentials: SmbCredentials): SmbConnectionCheck
+
+    suspend fun listDirectory(
+        location: SmbLocation,
+        credentials: SmbCredentials,
+        relativePath: String,
+    ): List<SmbFileEntry>
+
+    suspend fun readTextFile(
+        location: SmbLocation,
+        credentials: SmbCredentials,
+        relativePath: String,
+        maxBytes: Int = 256 * 1024,
+    ): String?
+
+    suspend fun openStreamUrl(
+        connectionId: String,
+        location: SmbLocation,
+        credentials: SmbCredentials,
+        relativePath: String,
+        fileName: String,
+        sizeBytes: Long?,
+    ): SmbStreamHandle
+
+    fun releaseStream(token: String)
+
+    fun releaseConnectionStreams(connectionId: String)
+}
+
+internal expect object SmbPlatformBackend {
+    val isSupported: Boolean
+    val transport: SmbTransport
+    fun shutdown()
+}
+
+internal expect object SmbIndexStorage {
+    fun read(connectionId: String): String?
+    fun write(connectionId: String, value: String?)
+    fun clearAll()
+}

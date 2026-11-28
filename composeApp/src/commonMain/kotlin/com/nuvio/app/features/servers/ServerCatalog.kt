@@ -89,7 +89,15 @@ internal object ServerCatalog {
             type = ref.library.kind.contentType,
             catalogId = ref.library.id,
             supportsPagination = true,
-            descriptorSignature = "${ref.connection.address}|${ref.connection.name}|${ref.library.name}|${ref.connection.metaSignature()}",
+            descriptorSignature = buildString {
+                append(ref.connection.address)
+                append('|').append(ref.connection.name)
+                append('|').append(ref.library.name)
+                append('|').append(ref.library.kind.contentType)
+                append('|').append(ref.connection.metaSignature())
+                val version = ServerRepository.provider(ref.connection)?.catalogVersion(ref.connection.id) ?: 0L
+                if (version != 0L) append("|v").append(version)
+            },
             serverConnectionId = ref.connection.id,
         )
     }

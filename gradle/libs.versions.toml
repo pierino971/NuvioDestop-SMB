@@ -39,6 +39,7 @@ desugarJdkLibs = "2.1.5"
 sentry = "8.47.0"
 sentryDesktop = "8.52.0"
 sentryGradle = "6.18.0"
+smbj = "0.13.0"
 
 [libraries]
 androidx-benchmark-macro-junit4 = { module = "androidx.benchmark:benchmark-macro-junit4", version.ref = "androidx-benchmark" }
@@ -107,6 +108,7 @@ reorderable = { module = "sh.calvin.reorderable:reorderable", version.ref = "reo
 desugar-jdk-libs = { module = "com.android.tools:desugar_jdk_libs", version.ref = "desugarJdkLibs" }
 sentry-android = { module = "io.sentry:sentry-android", version.ref = "sentry" }
 sentry-jvm = { module = "io.sentry:sentry", version.ref = "sentryDesktop" }
+smbj = { module = "com.hierynomus:smbj", version.ref = "smbj" }
 
 [plugins]
 androidTest = { id = "com.android.test", version.ref = "agp" }

@@ -46,6 +46,7 @@ import com.nuvio.app.features.servers.ServerProvider
 import com.nuvio.app.features.servers.ServerRepository
 import com.nuvio.app.features.servers.plex.PlexProvider
 import com.nuvio.app.features.servers.silo.SiloProvider
+import com.nuvio.app.features.servers.smb.SmbProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
@@ -70,6 +71,7 @@ internal data class ServerSignInRequest(
     val provider: ServerProvider,
     val address: String = "",
     val username: String = "",
+    val existingConnection: ServerConnection? = null,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -86,6 +88,17 @@ internal fun ServerSignInSheet(
         }
         is SiloProvider -> {
             SiloSignInSheet(provider = provider, address = request.address, onConnected = onConnected, onDismiss = onDismiss)
+            return
+        }
+        is SmbProvider -> {
+            SmbSignInSheet(
+                provider = provider,
+                initialAddress = request.address,
+                initialUsername = request.username,
+                existingConnection = request.existingConnection,
+                onConnected = onConnected,
+                onDismiss = onDismiss,
+            )
             return
         }
         else -> Unit

@@ -1,0 +1,588 @@
+package com.nuvio.app.features.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.nuvio.app.core.ui.NuvioModalBottomSheet
+import com.nuvio.app.core.ui.NuvioTokens
+import com.nuvio.app.core.ui.dismissNuvioBottomSheet
+import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.features.servers.ServerConnection
+import com.nuvio.app.features.servers.ServerException
+import com.nuvio.app.features.servers.ServerFailure
+import com.nuvio.app.features.servers.ServerMediaKind
+import com.nuvio.app.features.servers.ServerRepository
+import com.nuvio.app.features.servers.smb.SmbFilenameParser
+import com.nuvio.app.features.servers.smb.SmbFolderConfig
+import com.nuvio.app.features.servers.smb.SmbLocation
+import com.nuvio.app.features.servers.smb.SmbProvider
+import com.nuvio.app.features.servers.smb.normalizeSmbRelativePath
+import com.nuvio.app.features.servers.smb.smbPathsOverlap
+import com.nuvio.app.features.servers.smb.splitDomainAndUser
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.action_back
+import nuvio.composeapp.generated.resources.action_continue
+import nuvio.composeapp.generated.resources.servers_connecting
+import nuvio.composeapp.generated.resources.servers_error_auth
+import nuvio.composeapp.generated.resources.servers_error_failed
+import nuvio.composeapp.generated.resources.servers_error_forbidden
+import nuvio.composeapp.generated.resources.servers_error_unreachable
+import nuvio.composeapp.generated.resources.servers_error_unsupported
+import nuvio.composeapp.generated.resources.smb_address
+import nuvio.composeapp.generated.resources.smb_address_hint
+import nuvio.composeapp.generated.resources.smb_browse_empty
+import nuvio.composeapp.generated.resources.smb_browse_subfolders
+import nuvio.composeapp.generated.resources.smb_browse_up
+import nuvio.composeapp.generated.resources.smb_content_mixed
+import nuvio.composeapp.generated.resources.smb_content_movies
+import nuvio.composeapp.generated.resources.smb_content_series
+import nuvio.composeapp.generated.resources.smb_display_name
+import nuvio.composeapp.generated.resources.smb_display_name_hint
+import nuvio.composeapp.generated.resources.smb_domain_optional
+import nuvio.composeapp.generated.resources.smb_error_address
+import nuvio.composeapp.generated.resources.smb_folder_root
+import nuvio.composeapp.generated.resources.smb_folders_subtitle
+import nuvio.composeapp.generated.resources.smb_folders_title
+import nuvio.composeapp.generated.resources.smb_indexing
+import nuvio.composeapp.generated.resources.smb_password_optional
+import nuvio.composeapp.generated.resources.smb_save_and_index
+import nuvio.composeapp.generated.resources.smb_sign_in_subtitle
+import nuvio.composeapp.generated.resources.smb_sign_in_title
+import nuvio.composeapp.generated.resources.smb_username_optional
+import org.jetbrains.compose.resources.stringResource
+
+private val smbBackgroundIndexScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+private enum class SmbSignInStep {
+    CREDENTIALS,
+    FOLDERS,
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SmbSignInSheet(
+    provider: SmbProvider,
+    initialAddress: String,
+    initialUsername: String,
+    existingConnection: ServerConnection? = null,
+    onConnected: (ServerConnection) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val initialSplit = remember(initialUsername) {
+        if (initialUsername.equals("Guest", ignoreCase = true)) "" to "" else splitDomainAndUser(initialUsername)
+    }
+
+    var step by rememberSaveable { mutableStateOf(SmbSignInStep.CREDENTIALS) }
+    var address by rememberSaveable { mutableStateOf(initialAddress) }
+    var displayName by rememberSaveable { mutableStateOf(existingConnection?.name.orEmpty()) }
+    var username by rememberSaveable { mutableStateOf(initialSplit.second) }
+    var password by remember { mutableStateOf("") }
+    var domain by rememberSaveable { mutableStateOf(initialSplit.first) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<ServerFailure?>(null) }
+
+    var discoveredLocation by remember { mutableStateOf<SmbLocation?>(null) }
+    var folders by remember { mutableStateOf<List<SmbFolderConfig>>(emptyList()) }
+    var browseStack by remember { mutableStateOf<List<String>>(emptyList()) }
+    var browseEntries by remember { mutableStateOf<List<SmbFolderConfig>>(emptyList()) }
+
+    fun mergeWithExisting(loc: SmbLocation, found: List<SmbFolderConfig>): List<SmbFolderConfig> {
+        val existing = existingConnection ?: return found
+        if (!existing.remoteServerId.equals(loc.serverId, ignoreCase = true)) return found
+        val existingLibraries = existing.libraries
+        val prevByPath = existingLibraries.associateBy { normalizeSmbRelativePath(it.id).lowercase() }
+        if (prevByPath.isEmpty()) return found
+        val selectedExistingPaths = existingLibraries.filter { it.selected }.map { normalizeSmbRelativePath(it.id) }
+        val merged = found.map { folder ->
+            val normalizedPath = normalizeSmbRelativePath(folder.path)
+            val prev = prevByPath[normalizedPath.lowercase()]
+            if (prev != null) {
+                folder.copy(path = normalizedPath, name = prev.name, kind = prev.kind, selected = prev.selected)
+            } else if (selectedExistingPaths.any { smbPathsOverlap(it, normalizedPath) }) {
+                folder.copy(path = normalizedPath, selected = false)
+            } else {
+                folder.copy(path = normalizedPath)
+            }
+        }
+        val mergedPaths = merged.mapTo(mutableSetOf()) { it.path.lowercase() }
+        val extraConfigured = existingLibraries
+            .map { lib -> lib to normalizeSmbRelativePath(lib.id) }
+            .filter { (_, path) -> path.lowercase() !in mergedPaths }
+            .map { (lib, path) -> SmbFolderConfig(path = path, name = lib.name, kind = lib.kind, selected = lib.selected) }
+        return merged + extraConfigured
+    }
+
+    fun discover() {
+        if (busy || address.isBlank()) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val (loc, found) = provider.discoverFolders(
+                    address = address,
+                    username = username.trim(),
+                    password = password,
+                    domain = domain.trim(),
+                    guest = username.isBlank() && password.isBlank(),
+                )
+                discoveredLocation = loc
+                folders = mergeWithExisting(loc, found)
+                browseStack = emptyList()
+                browseEntries = emptyList()
+                step = SmbSignInStep.FOLDERS
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: ServerException) {
+                error = failure.failure
+            } catch (_: Exception) {
+                error = ServerFailure.FAILED
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun browseSubfolders(relativePath: String, targetStack: List<String>) {
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val entries = provider.listSubfolders(
+                    address = address,
+                    username = username.trim(),
+                    password = password,
+                    domain = domain.trim(),
+                    guest = username.isBlank() && password.isBlank(),
+                    relativePath = relativePath,
+                )
+                val existingByPath = folders.associateBy { it.path.lowercase() }
+                browseStack = targetStack
+                browseEntries = entries.map { entry ->
+                    existingByPath[entry.relativePath.lowercase()] ?: SmbFolderConfig(
+                        path = entry.relativePath,
+                        name = entry.name,
+                        kind = SmbFilenameParser.inferLibraryKindFromFolderName(entry.name),
+                        selected = false,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: ServerException) {
+                error = failure.failure
+            } catch (_: Exception) {
+                error = ServerFailure.FAILED
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun updateFolder(updated: SmbFolderConfig) {
+        val nextFolders = applySmbFolderUpdate(folders, updated)
+        folders = nextFolders
+        if (browseStack.isNotEmpty()) {
+            val updatedByPath = nextFolders.associateBy { it.path.lowercase() }
+            browseEntries = browseEntries.map { entry ->
+                updatedByPath[entry.path.lowercase()] ?: entry
+            }
+        }
+    }
+
+    fun saveAndConnect() {
+        if (busy) return
+        if (folders.none { it.selected }) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                val connection = ServerRepository.connect(provider) {
+                    provider.signIn(
+                        address = address,
+                        username = username.trim(),
+                        password = password,
+                        domain = domain.trim(),
+                        guest = username.isBlank() && password.isBlank(),
+                        displayName = displayName.trim(),
+                        customFolders = folders,
+                    )
+                }
+                password = ""
+                // Trigger initial indexing asynchronously so the user immediately sees live progress
+                smbBackgroundIndexScope.launch {
+                    runCatching { provider.reindex(connection.id) }
+                }
+                dismissNuvioBottomSheet(sheetState) { onConnected(connection) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: ServerException) {
+                error = failure.failure
+            } catch (_: Exception) {
+                error = ServerFailure.FAILED
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    NuvioModalBottomSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        sheetState = sheetState,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    start = tokens.spacing.sheetPadding,
+                    end = tokens.spacing.sheetPadding,
+                    bottom = tokens.spacing.sheetPadding,
+                ),
+        ) {
+            when (step) {
+                SmbSignInStep.CREDENTIALS -> {
+                    SheetHeader(
+                        title = stringResource(Res.string.smb_sign_in_title),
+                        subtitle = stringResource(Res.string.smb_sign_in_subtitle),
+                    )
+                    Spacer(modifier = Modifier.height(NuvioTokens.Space.s20))
+                    Column(verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s12)) {
+                        OutlinedTextField(
+                            value = address,
+                            onValueChange = {
+                                address = it
+                                error = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                            singleLine = true,
+                            label = { Text(stringResource(Res.string.smb_address)) },
+                            placeholder = { Text(stringResource(Res.string.smb_address_hint)) },
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.None,
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Uri,
+                                imeAction = ImeAction.Next,
+                            ),
+                            shape = tokens.shapes.button,
+                            colors = sheetFieldColors(),
+                        )
+                        OutlinedTextField(
+                            value = displayName,
+                            onValueChange = { displayName = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                            singleLine = true,
+                            label = { Text(stringResource(Res.string.smb_display_name)) },
+                            placeholder = { Text(stringResource(Res.string.smb_display_name_hint)) },
+                            keyboardOptions = KeyboardOptions(
+                                imeAction = ImeAction.Next,
+                            ),
+                            shape = tokens.shapes.button,
+                            colors = sheetFieldColors(),
+                        )
+                        OutlinedTextField(
+                            value = username,
+                            onValueChange = {
+                                username = it
+                                error = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                            singleLine = true,
+                            label = { Text(stringResource(Res.string.smb_username_optional)) },
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.None,
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Next,
+                            ),
+                            shape = tokens.shapes.button,
+                            colors = sheetFieldColors(),
+                        )
+                        SettingsSecretTextField(
+                            value = password,
+                            onValueChange = {
+                                password = it
+                                error = null
+                            },
+                            label = stringResource(Res.string.smb_password_optional),
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                            shape = tokens.shapes.button,
+                            colors = sheetFieldColors(),
+                            imeAction = ImeAction.Next,
+                        )
+                        OutlinedTextField(
+                            value = domain,
+                            onValueChange = {
+                                domain = it
+                                error = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                            singleLine = true,
+                            label = { Text(stringResource(Res.string.smb_domain_optional)) },
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.None,
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { discover() }),
+                            shape = tokens.shapes.button,
+                            colors = sheetFieldColors(),
+                        )
+                    }
+                    SignInErrorText(error?.smbSignInMessage(provider))
+                    Spacer(modifier = Modifier.height(NuvioTokens.Space.s20))
+                    SignInPrimaryButton(
+                        text = stringResource(if (busy) Res.string.servers_connecting else Res.string.action_continue),
+                        enabled = !busy && address.isNotBlank(),
+                        loading = busy,
+                        onClick = ::discover,
+                    )
+                }
+
+                SmbSignInStep.FOLDERS -> {
+                    val shareLabel = discoveredLocation?.canonicalUrl ?: address
+                    val currentBrowsePath = browseStack.lastOrNull()
+                    val visibleFolders = if (currentBrowsePath == null) folders else browseEntries
+                    SheetHeader(
+                        title = stringResource(Res.string.smb_folders_title),
+                        subtitle = if (currentBrowsePath == null) {
+                            stringResource(Res.string.smb_folders_subtitle, shareLabel)
+                        } else {
+                            smbBrowseSubtitle(shareLabel, currentBrowsePath)
+                        },
+                    )
+                    if (currentBrowsePath != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = NuvioTokens.Space.s8),
+                            horizontalArrangement = Arrangement.Start,
+                        ) {
+                            TextButton(
+                                enabled = !busy,
+                                onClick = {
+                                    val previousStack = browseStack.dropLast(1)
+                                    val parentPath = previousStack.lastOrNull()
+                                    if (parentPath == null) {
+                                        error = null
+                                        browseStack = emptyList()
+                                        browseEntries = emptyList()
+                                    } else {
+                                        browseSubfolders(parentPath, previousStack)
+                                    }
+                                },
+                            ) {
+                                Text(stringResource(Res.string.smb_browse_up))
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(NuvioTokens.Space.s16))
+                    if (visibleFolders.isEmpty()) {
+                        Text(
+                            text = stringResource(Res.string.smb_browse_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tokens.colors.textMuted,
+                        )
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s12)) {
+                            visibleFolders.forEachIndexed { index, folder ->
+                                if (index > 0) {
+                                    HorizontalDivider(color = tokens.colors.borderSubtle)
+                                }
+                                SmbFolderConfigRow(
+                                    folder = folder,
+                                    enabled = !busy,
+                                    onToggle = { checked -> updateFolder(folder.copy(selected = checked)) },
+                                    onKindChange = { kind -> updateFolder(folder.copy(kind = kind)) },
+                                    onBrowse = if (folder.path.isNotEmpty() || currentBrowsePath == null) {
+                                        { browseSubfolders(folder.path, browseStack + folder.path) }
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    SignInErrorText(error?.smbSignInMessage(provider))
+                    Spacer(modifier = Modifier.height(NuvioTokens.Space.s20))
+                    SignInPrimaryButton(
+                        text = stringResource(if (busy) Res.string.smb_indexing else Res.string.smb_save_and_index),
+                        enabled = !busy && folders.any { it.selected },
+                        loading = busy,
+                        onClick = ::saveAndConnect,
+                    )
+                    SignInTextButton(
+                        text = stringResource(Res.string.action_back),
+                        enabled = !busy,
+                        onClick = {
+                            error = null
+                            browseStack = emptyList()
+                            browseEntries = emptyList()
+                            step = SmbSignInStep.CREDENTIALS
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmbFolderConfigRow(
+    folder: SmbFolderConfig,
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onKindChange: (ServerMediaKind) -> Unit,
+    onBrowse: (() -> Unit)? = null,
+) {
+    val tokens = MaterialTheme.nuvio
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                    text = folder.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = tokens.colors.textPrimary,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = folder.path.ifEmpty { stringResource(Res.string.smb_folder_root) },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (onBrowse != null) {
+                TextButton(enabled = enabled, onClick = onBrowse) {
+                    Text(stringResource(Res.string.smb_browse_subfolders), style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            Switch(
+                checked = folder.selected,
+                enabled = enabled,
+                onCheckedChange = onToggle,
+            )
+        }
+        if (folder.selected) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
+            ) {
+                val options = listOf(
+                    ServerMediaKind.MIXED to stringResource(Res.string.smb_content_mixed),
+                    ServerMediaKind.MOVIE to stringResource(Res.string.smb_content_movies),
+                    ServerMediaKind.SERIES to stringResource(Res.string.smb_content_series),
+                )
+                options.forEach { (kind, label) ->
+                    FilterChip(
+                        selected = folder.kind == kind,
+                        enabled = enabled,
+                        onClick = { onKindChange(kind) },
+                        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = tokens.colors.accent,
+                            selectedLabelColor = tokens.colors.onAccent,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal fun smbBrowseSubtitle(shareLabel: String, browsePath: String): String {
+    val cleanShare = shareLabel.trimEnd('/')
+    val cleanPath = runCatching { normalizeSmbRelativePath(browsePath) }.getOrElse { browsePath.trim('/') }
+    return if (cleanPath.isEmpty()) cleanShare else "$cleanShare/$cleanPath"
+}
+
+internal fun applySmbFolderUpdate(
+    folders: List<SmbFolderConfig>,
+    updated: SmbFolderConfig,
+): List<SmbFolderConfig> {
+    val normalizedUpdated = updated.copy(path = normalizeSmbRelativePath(updated.path))
+    val key = normalizedUpdated.path.lowercase()
+    val normalizedFolders = folders.map { folder ->
+        val normPath = normalizeSmbRelativePath(folder.path)
+        if (normPath == folder.path) folder else folder.copy(path = normPath)
+    }
+    val existsInMain = normalizedFolders.any { it.path.lowercase() == key }
+    val withUpdated = if (existsInMain) {
+        normalizedFolders.map { if (it.path.lowercase() == key) normalizedUpdated else it }
+    } else {
+        normalizedFolders + normalizedUpdated
+    }
+    if (!normalizedUpdated.selected) return withUpdated
+    return withUpdated.map { folder ->
+        if (folder.path.lowercase() == key) {
+            folder
+        } else if (smbPathsOverlap(folder.path, normalizedUpdated.path)) {
+            folder.copy(selected = false)
+        } else {
+            folder
+        }
+    }
+}
+
+@Composable
+private fun ServerFailure.smbSignInMessage(provider: SmbProvider): String = when (this) {
+    ServerFailure.AUTH_REQUIRED -> stringResource(Res.string.servers_error_auth)
+    ServerFailure.NOT_FOUND -> stringResource(Res.string.smb_error_address)
+    ServerFailure.UNREACHABLE -> stringResource(Res.string.servers_error_unreachable)
+    ServerFailure.UNSUPPORTED -> stringResource(Res.string.servers_error_unsupported, provider.displayName, provider.minimumVersion)
+    ServerFailure.FORBIDDEN -> stringResource(Res.string.servers_error_forbidden)
+    else -> stringResource(Res.string.servers_error_failed)
+}

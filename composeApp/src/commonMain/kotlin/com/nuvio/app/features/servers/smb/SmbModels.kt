@@ -1,0 +1,536 @@
+package com.nuvio.app.features.servers.smb
+
+import com.nuvio.app.features.servers.ServerException
+import com.nuvio.app.features.servers.ServerFailure
+import com.nuvio.app.features.servers.ServerMediaKind
+import com.nuvio.app.features.tracking.TrackingExternalIds
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+internal const val SMB_DEFAULT_PORT = 445
+internal const val SMB_INDEX_VERSION = 1
+
+@Serializable
+internal data class SmbLocation(
+    val host: String,
+    val port: Int = SMB_DEFAULT_PORT,
+    val share: String,
+    val basePath: String = "",
+) {
+    val canonicalUrl: String
+        get() = buildString {
+            append("smb://")
+            if (':' in host) {
+                append('[').append(host).append(']')
+            } else {
+                append(host)
+            }
+            if (port != SMB_DEFAULT_PORT) {
+                append(':')
+                append(port)
+            }
+            append('/')
+            append(share)
+            if (basePath.isNotEmpty()) {
+                append('/')
+                append(basePath)
+            }
+        }
+
+    val serverId: String
+        get() = buildString {
+            if (':' in host) {
+                append('[').append(host.lowercase()).append(']')
+            } else {
+                append(host.lowercase())
+            }
+            append(':')
+            append(port)
+            append('/')
+            append(share.lowercase())
+            if (basePath.isNotEmpty()) {
+                append('/')
+                append(basePath.lowercase())
+            }
+        }
+
+    val defaultDisplayName: String
+        get() = if (basePath.isNotEmpty()) {
+            basePath.substringAfterLast('/')
+        } else {
+            "$host · $share"
+        }
+
+    val defaultLibraryName: String
+        get() = if (basePath.isNotEmpty()) {
+            basePath.substringAfterLast('/')
+        } else {
+            share
+        }
+
+    fun resolveSharePath(relativePath: String): String {
+        val normalized = normalizeSmbRelativePath(relativePath)
+        return when {
+            basePath.isEmpty() -> normalized
+            normalized.isEmpty() -> basePath
+            else -> "$basePath/$normalized"
+        }
+    }
+
+    companion object {
+        fun parse(rawAddress: String): SmbParsedAddress {
+            val trimmed = rawAddress.trim()
+            if (trimmed.isEmpty()) throw ServerException(ServerFailure.NOT_FOUND, "Empty SMB address")
+
+            val isUrlScheme = trimmed.startsWith("smb://", ignoreCase = true) ||
+                trimmed.startsWith("cifs://", ignoreCase = true)
+            val withoutScheme = when {
+                trimmed.startsWith("smb://", ignoreCase = true) -> trimmed.substring(6)
+                trimmed.startsWith("cifs://", ignoreCase = true) -> trimmed.substring(7)
+                trimmed.startsWith("\\\\") -> trimmed.substring(2).replace('\\', '/')
+                trimmed.startsWith("//") -> trimmed.substring(2)
+                else -> trimmed.replace('\\', '/')
+            }.trimStart('/')
+
+            if (withoutScheme.isEmpty()) {
+                throw ServerException(ServerFailure.NOT_FOUND, "Invalid SMB address")
+            }
+
+            val firstSlash = withoutScheme.indexOf('/')
+            if (firstSlash <= 0) {
+                throw ServerException(ServerFailure.NOT_FOUND, "SMB address must include host and share name")
+            }
+
+            val authority = withoutScheme.substring(0, firstSlash)
+            val pathPart = withoutScheme.substring(firstSlash + 1)
+
+            var embeddedDomain = ""
+            var embeddedUsername = ""
+            var embeddedPassword = ""
+
+            val atIndex = authority.lastIndexOf('@')
+            val hostPort = if (atIndex >= 0) {
+                val userInfo = authority.substring(0, atIndex)
+                val colonIndex = userInfo.indexOf(':')
+                val rawUser = if (colonIndex >= 0) {
+                    embeddedPassword = if (isUrlScheme) percentDecode(userInfo.substring(colonIndex + 1)) else userInfo.substring(colonIndex + 1)
+                    if (isUrlScheme) percentDecode(userInfo.substring(0, colonIndex)) else userInfo.substring(0, colonIndex)
+                } else {
+                    if (isUrlScheme) percentDecode(userInfo) else userInfo
+                }
+                val (dom, usr) = splitDomainAndUser(rawUser)
+                embeddedDomain = dom
+                embeddedUsername = usr
+                authority.substring(atIndex + 1)
+            } else {
+                authority
+            }
+
+            val (host, port) = parseHostPort(hostPort)
+            if (host.isEmpty() || host.any { it.isWhitespace() || it == '/' || it == '\\' }) {
+                throw ServerException(ServerFailure.NOT_FOUND, "Invalid SMB host")
+            }
+
+            val segments = pathPart.split('/')
+                .map { segment -> (if (isUrlScheme) percentDecode(segment) else segment).trim() }
+                .filter { it.isNotEmpty() }
+            if (segments.isEmpty()) {
+                throw ServerException(ServerFailure.NOT_FOUND, "SMB address must include a share name")
+            }
+            if (segments.any { it == "." || it == ".." }) {
+                throw ServerException(ServerFailure.NOT_FOUND, "Invalid path segment in SMB address")
+            }
+
+            val share = segments.first()
+            val basePath = segments.drop(1).joinToString("/")
+
+            return SmbParsedAddress(
+                location = SmbLocation(
+                    host = host,
+                    port = port,
+                    share = share,
+                    basePath = basePath,
+                ),
+                embeddedUsername = embeddedUsername,
+                embeddedPassword = embeddedPassword,
+                embeddedDomain = embeddedDomain,
+            )
+        }
+
+        private fun parseHostPort(hostPort: String): Pair<String, Int> {
+            val trimmed = hostPort.trim()
+            if (trimmed.isEmpty()) throw ServerException(ServerFailure.NOT_FOUND, "Missing SMB host")
+            if (trimmed.startsWith("[")) {
+                val close = trimmed.indexOf(']')
+                if (close <= 1) throw ServerException(ServerFailure.NOT_FOUND, "Invalid IPv6 host")
+                val host = trimmed.substring(1, close)
+                val rest = trimmed.substring(close + 1)
+                if (rest.isEmpty()) return host to SMB_DEFAULT_PORT
+                if (!rest.startsWith(':')) throw ServerException(ServerFailure.NOT_FOUND, "Invalid IPv6 host port")
+                val port = rest.substring(1).toIntOrNull()?.takeIf { it in 1..65535 }
+                    ?: throw ServerException(ServerFailure.NOT_FOUND, "Invalid SMB port")
+                return host to port
+            }
+            val colon = trimmed.lastIndexOf(':')
+            if (colon < 0) return trimmed to SMB_DEFAULT_PORT
+            val host = trimmed.substring(0, colon)
+            val port = trimmed.substring(colon + 1).toIntOrNull()?.takeIf { it in 1..65535 }
+                ?: throw ServerException(ServerFailure.NOT_FOUND, "Invalid SMB port")
+            return host to port
+        }
+
+        private fun percentDecode(input: String): String {
+            if ('%' !in input) return input
+            // Each UTF-16 code unit encodes to at most 3 UTF-8 bytes (4 bytes for a 2-unit surrogate pair).
+            val bytes = ByteArray(input.length * 3)
+            var byteCount = 0
+            var i = 0
+            while (i < input.length) {
+                if (input[i] == '%' && i + 2 < input.length) {
+                    val hi = input[i + 1].digitToIntOrNull(16)
+                    val lo = input[i + 2].digitToIntOrNull(16)
+                    if (hi != null && lo != null) {
+                        bytes[byteCount++] = ((hi shl 4) or lo).toByte()
+                        i += 3
+                        continue
+                    }
+                }
+                val runStart = i
+                i++
+                while (i < input.length && input[i] != '%') {
+                    i++
+                }
+                val encoded = input.substring(runStart, i).encodeToByteArray()
+                encoded.copyInto(bytes, byteCount)
+                byteCount += encoded.size
+            }
+            return bytes.copyOf(byteCount).decodeToString()
+        }
+    }
+}
+
+internal data class SmbParsedAddress(
+    val location: SmbLocation,
+    val embeddedUsername: String = "",
+    val embeddedPassword: String = "",
+    val embeddedDomain: String = "",
+)
+
+@Serializable
+internal data class SmbFolderConfig(
+    val path: String,
+    val name: String,
+    val kind: ServerMediaKind = ServerMediaKind.MIXED,
+    val selected: Boolean = true,
+)
+
+@Serializable
+internal data class SmbCredentials(
+    val username: String = "",
+    val password: String = "",
+    val domain: String = "",
+    val guest: Boolean = false,
+    val customFolders: List<SmbFolderConfig> = emptyList(),
+) {
+    val isGuest: Boolean
+        get() = guest || (username.isBlank() && password.isBlank())
+
+    val displayUserName: String
+        get() = when {
+            isGuest -> "Guest"
+            domain.isNotBlank() -> "$domain\\$username"
+            else -> username
+        }
+
+    val remoteUserId: String
+        get() = when {
+            isGuest -> "guest"
+            domain.isNotBlank() -> "${domain.lowercase()}\\${username.lowercase()}"
+            else -> username.lowercase()
+        }
+
+    override fun toString(): String = "SmbCredentials(user=${displayUserName}, guest=$isGuest, folders=${customFolders.size})"
+
+    fun encode(): String = json.encodeToString(serializer(), this)
+
+    companion object {
+        private val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = false
+        }
+
+        fun decode(token: String): SmbCredentials = runCatching {
+            json.decodeFromString(serializer(), token)
+        }.getOrElse {
+            throw ServerException(ServerFailure.AUTH_REQUIRED, "Invalid SMB credentials")
+        }
+
+        fun fromInputs(
+            username: String,
+            password: String,
+            domain: String = "",
+            guest: Boolean = false,
+            customFolders: List<SmbFolderConfig> = emptyList(),
+        ): SmbCredentials {
+            val trimmedUser = username.trim()
+            val trimmedDomain = domain.trim()
+            val (parsedDomain, parsedUser) = if (trimmedDomain.isEmpty()) {
+                splitDomainAndUser(trimmedUser)
+            } else {
+                trimmedDomain to trimmedUser
+            }
+            val effectiveGuest = guest || (parsedUser.isBlank() && password.isBlank())
+            return SmbCredentials(
+                username = if (effectiveGuest) "" else parsedUser,
+                password = if (effectiveGuest) "" else password,
+                domain = if (effectiveGuest) "" else parsedDomain,
+                guest = effectiveGuest,
+                customFolders = customFolders,
+            )
+        }
+    }
+}
+
+internal fun splitDomainAndUser(rawUser: String): Pair<String, String> {
+    val trimmed = rawUser.trim()
+    val sep = trimmed.indexOfFirst { it == '\\' || it == ';' }
+    return if (sep > 0) {
+        trimmed.substring(0, sep).trim() to trimmed.substring(sep + 1).trim()
+    } else {
+        "" to trimmed
+    }
+}
+
+internal fun normalizeSmbRelativePath(raw: String): String {
+    val parts = raw.replace('\\', '/')
+        .split('/')
+        .map(String::trim)
+        .filter { it.isNotEmpty() && it != "." }
+    if (parts.any { it == ".." }) {
+        throw ServerException(ServerFailure.FORBIDDEN, "Invalid SMB path traversal")
+    }
+    return parts.joinToString("/")
+}
+
+internal fun smbPathsOverlap(pathA: String, pathB: String): Boolean {
+    val a = normalizeSmbRelativePath(pathA).lowercase()
+    val b = normalizeSmbRelativePath(pathB).lowercase()
+    return a == b || a.isEmpty() || b.isEmpty() || a.startsWith("$b/") || b.startsWith("$a/")
+}
+
+@Serializable
+internal data class SmbExternalIds(
+    val imdb: String? = null,
+    val tmdb: Long? = null,
+    val tvdb: Long? = null,
+) {
+    fun toTrackingExternalIds(): TrackingExternalIds = TrackingExternalIds(
+        imdb = imdb?.takeIf { it.startsWith("tt") },
+        tmdb = tmdb?.takeIf { it > 0L },
+        tvdb = tvdb?.takeIf { it > 0L }?.toString(),
+    )
+
+    fun mergeMissing(other: SmbExternalIds): SmbExternalIds = SmbExternalIds(
+        imdb = imdb ?: other.imdb,
+        tmdb = tmdb ?: other.tmdb,
+        tvdb = tvdb ?: other.tvdb,
+    )
+
+    val hasAny: Boolean
+        get() = imdb != null || tmdb != null || tvdb != null
+}
+
+@Serializable
+internal data class SmbPersonInfo(
+    val name: String,
+    val role: String? = null,
+    val photo: String? = null,
+)
+
+@Serializable
+internal data class SmbRichMetadata(
+    val title: String? = null,
+    val originalTitle: String? = null,
+    val year: Int? = null,
+    val releaseDate: String? = null,
+    val endYear: Int? = null,
+    val status: String? = null,
+    val overview: String? = null,
+    val rating: Double? = null,
+    val ageRating: String? = null,
+    val runtimeMinutes: Int? = null,
+    val genres: List<String> = emptyList(),
+    val directors: List<String> = emptyList(),
+    val writers: List<String> = emptyList(),
+    val cast: List<SmbPersonInfo> = emptyList(),
+    val posterUrl: String? = null,
+    val backdropUrl: String? = null,
+    val logoUrl: String? = null,
+    val tmdbEnriched: Boolean = false,
+)
+
+@Serializable
+internal data class SmbSubtitleFile(
+    val relativePath: String,
+    val fileName: String,
+    val language: String,
+    val label: String,
+)
+
+@Serializable
+internal data class SmbMediaFile(
+    val relativePath: String,
+    val fileName: String,
+    val sizeBytes: Long,
+    val lastModifiedEpochMs: Long,
+    val container: String,
+    val resolution: String? = null,
+    val hdr: String? = null,
+    val source: String? = null,
+    val videoCodec: String? = null,
+    val audioCodec: String? = null,
+    val edition: String? = null,
+    val subtitles: List<SmbSubtitleFile> = emptyList(),
+)
+
+@Serializable
+internal data class SmbFileFingerprint(
+    val sizeBytes: Long,
+    val lastModifiedEpochMs: Long,
+)
+
+@Serializable
+internal data class SmbIndexedMovie(
+    val id: String,
+    val libraryId: String,
+    val parsedTitle: String,
+    val parsedYear: Int? = null,
+    val externalIds: SmbExternalIds = SmbExternalIds(),
+    val metadata: SmbRichMetadata = SmbRichMetadata(),
+    val files: List<SmbMediaFile> = emptyList(),
+    val localPosterPath: String? = null,
+    val localBackdropPath: String? = null,
+    val localLogoPath: String? = null,
+) {
+    val displayTitle: String
+        get() = metadata.title?.takeIf { it.isNotBlank() } ?: parsedTitle
+
+    val displayYear: Int?
+        get() = metadata.year ?: parsedYear
+}
+
+@Serializable
+internal data class SmbIndexedEpisode(
+    val id: String,
+    val seriesId: String,
+    val season: Int,
+    val episode: Int,
+    val endEpisode: Int? = null,
+    val title: String? = null,
+    val overview: String? = null,
+    val airDate: String? = null,
+    val thumbnailUrl: String? = null,
+    val runtimeMinutes: Int? = null,
+    val rating: Double? = null,
+    val files: List<SmbMediaFile> = emptyList(),
+) {
+    fun matchesEpisode(targetSeason: Int, targetEpisode: Int): Boolean {
+        if (season != targetSeason) return false
+        val end = endEpisode ?: episode
+        return targetEpisode in episode..end
+    }
+}
+
+@Serializable
+internal data class SmbIndexedSeries(
+    val id: String,
+    val libraryId: String,
+    val parsedTitle: String,
+    val parsedYear: Int? = null,
+    val externalIds: SmbExternalIds = SmbExternalIds(),
+    val metadata: SmbRichMetadata = SmbRichMetadata(),
+    val episodes: List<SmbIndexedEpisode> = emptyList(),
+    val enrichedSeasons: Set<Int> = emptySet(),
+    val localPosterPath: String? = null,
+    val localBackdropPath: String? = null,
+    val localLogoPath: String? = null,
+) {
+    val displayTitle: String
+        get() = metadata.title?.takeIf { it.isNotBlank() } ?: parsedTitle
+
+    val displayYear: Int?
+        get() = metadata.year ?: parsedYear
+}
+
+@Serializable
+internal data class SmbIndexedLibrary(
+    val libraryId: String,
+    val name: String,
+    val kind: ServerMediaKind,
+    val movies: List<SmbIndexedMovie> = emptyList(),
+    val series: List<SmbIndexedSeries> = emptyList(),
+    val fileFingerprints: Map<String, SmbFileFingerprint> = emptyMap(),
+    val indexedAtEpochMs: Long = 0L,
+)
+
+@Serializable
+internal data class SmbConnectionIndex(
+    val version: Int = SMB_INDEX_VERSION,
+    val indexedAtEpochMs: Long = 0L,
+    val libraries: Map<String, SmbIndexedLibrary> = emptyMap(),
+) {
+    fun summary(): SmbIndexSummary {
+        var movies = 0
+        var series = 0
+        var episodes = 0
+        libraries.values.forEach { lib ->
+            movies += lib.movies.size
+            series += lib.series.size
+            episodes += lib.series.sumOf { it.episodes.size }
+        }
+        return SmbIndexSummary(
+            movieCount = movies,
+            seriesCount = series,
+            episodeCount = episodes,
+            indexedAtEpochMs = indexedAtEpochMs.takeIf { it > 0L },
+        )
+    }
+}
+
+data class SmbIndexSummary(
+    val movieCount: Int = 0,
+    val seriesCount: Int = 0,
+    val episodeCount: Int = 0,
+    val indexedAtEpochMs: Long? = null,
+)
+
+enum class SmbIndexPhase {
+    SCANNING,
+    ENRICHING,
+}
+
+data class SmbIndexProgress(
+    val connectionId: String,
+    val phase: SmbIndexPhase,
+    val scannedDirs: Int = 0,
+    val foundVideos: Int = 0,
+    val enrichedItems: Int = 0,
+    val totalToEnrich: Int = 0,
+)
+
+internal data class SmbFileEntry(
+    val relativePath: String,
+    val name: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val lastModifiedEpochMs: Long,
+)
+
+internal data class SmbConnectionCheck(
+    val serverName: String,
+)
+
+internal data class SmbStreamHandle(
+    val token: String,
+    val url: String,
+)

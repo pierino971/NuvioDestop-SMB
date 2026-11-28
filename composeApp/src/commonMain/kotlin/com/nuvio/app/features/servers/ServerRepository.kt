@@ -2,6 +2,7 @@ package com.nuvio.app.features.servers
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.profiles.ProfileRepository
+import com.nuvio.app.features.servers.smb.SmbProvider
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -77,12 +78,28 @@ object ServerRepository {
         loadedProfileId = null
         syncState = ServerSyncState()
         runCatching { ServerStorage.clear() }.onFailure { log.w(it) { "Unable to clear server storage" } }
+        val registeredSmb = ServerProviders.forId(SmbProvider.ID) as? SmbProvider
+        registeredSmb?.clearAllLocalState()
+        if (registeredSmb !== SmbProvider.shared) {
+            SmbProvider.shared.clearAllLocalState()
+        }
         _uiState.value = ServersUiState(revision = _uiState.value.revision + 1)
         ServerMatcher.shared.clear()
     }
 
+    internal fun notifyIndexUpdated() {
+        ServerMatcher.shared.clear()
+        _uiState.update { it.copy(revision = it.revision + 1) }
+    }
+
     fun removeProfile(profileId: Int) {
-        readConnections(profileId).forEach { deleteCredential(it.credentialRef) }
+        readConnections(profileId).forEach { connection ->
+            deleteCredential(connection.credentialRef)
+            if (connection.providerId == SmbProvider.ID) {
+                val smbProvider = (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
+                smbProvider.clearConnectionLocalState(connection.id)
+            }
+        }
         runCatching { ServerStorage.write(connectionsKey(profileId), null) }
         runCatching { ServerStorage.write(syncKey(profileId), null) }
         if (loadedProfileId == profileId) load(profileId)
@@ -235,7 +252,12 @@ object ServerRepository {
         if (startedGeneration != generation || profileId != loadedProfileId) {
             throw CancellationException("Server scope changed")
         }
-        val connection = draft.copy(libraries = mergeLibraries(existing?.libraries.orEmpty(), libraries))
+        val resolvedLibraries = if (provider.preservesLibrarySelectionOnReconnect) {
+            mergeLibraries(existing?.libraries.orEmpty(), libraries)
+        } else {
+            libraries
+        }
+        val connection = draft.copy(libraries = resolvedLibraries)
         store(connection, signIn.token)
         existing?.let { deleteCredential(it.credentialRef) }
         return connection
@@ -258,11 +280,11 @@ object ServerRepository {
 
     fun setLibrarySelected(connectionId: String, libraryId: String, selected: Boolean) {
         updateConnection(connectionId) { connection ->
-            connection.copy(
-                libraries = connection.libraries.map {
+            val updated = provider(connection)?.updateLibrarySelection(connection.libraries, libraryId, selected)
+                ?: connection.libraries.map {
                     if (it.id == libraryId) it.copy(selected = selected) else it
-                },
-            )
+                }
+            connection.copy(libraries = updated)
         }
     }
 
@@ -284,7 +306,10 @@ object ServerRepository {
         saveConnections(_uiState.value.connections.filterNot { it.id == connectionId }, invalidate = true)
         deleteCredential(connection.credentialRef)
         setFailure(connectionId, null)
-        if (session != null) {
+        if (connection.providerId == SmbProvider.ID) {
+            val smbProvider = (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
+            smbProvider.clearConnectionLocalState(connection.id)
+        } else if (session != null) {
             scope.launch {
                 withContext(NonCancellable) {
                     withTimeoutOrNull(5_000L) {
@@ -302,8 +327,10 @@ object ServerRepository {
             profileId = profileId,
             version = localVersion,
             servers = _uiState.value.connections.mapNotNull { connection ->
+                val provider = provider(connection)
+                if (provider?.syncsWithAccount == false) return@mapNotNull null
                 token(connection.credentialRef)
-                    ?.let { token -> provider(connection)?.tokenForAccount(token) ?: token }
+                    ?.let { token -> provider?.tokenForAccount(token) ?: token }
                     ?.takeIf { it.length <= MAX_ACCOUNT_TOKEN_LENGTH }
                     ?.let(connection::toSynced)
             },
@@ -440,7 +467,7 @@ object ServerRepository {
 
     private fun mergeLibraries(previous: List<ServerLibrary>, current: List<ServerLibrary>): List<ServerLibrary> {
         val selection = previous.associate { it.id to it.selected }
-        return current.map { library -> library.copy(selected = selection[library.id] ?: true) }
+        return current.map { library -> library.copy(selected = selection[library.id] ?: library.selected) }
     }
 
     private const val MAX_ACCOUNT_TOKEN_LENGTH = 1024

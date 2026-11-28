@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -38,6 +39,8 @@ import com.nuvio.app.features.servers.ServerFailure
 import com.nuvio.app.features.servers.ServerRepository
 import com.nuvio.app.features.servers.message
 import com.nuvio.app.features.servers.serverFailure
+import com.nuvio.app.features.servers.smb.SmbIndexPhase
+import com.nuvio.app.features.servers.smb.SmbProvider
 import com.nuvio.app.features.servers.supports
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -61,6 +64,13 @@ import nuvio.composeapp.generated.resources.servers_signed_in_as
 import nuvio.composeapp.generated.resources.servers_status_auth
 import nuvio.composeapp.generated.resources.servers_status_disabled
 import nuvio.composeapp.generated.resources.servers_status_unreachable
+import nuvio.composeapp.generated.resources.smb_index_empty
+import nuvio.composeapp.generated.resources.smb_index_enriching
+import nuvio.composeapp.generated.resources.smb_index_scanning
+import nuvio.composeapp.generated.resources.smb_index_summary
+import nuvio.composeapp.generated.resources.smb_reindex_description
+import nuvio.composeapp.generated.resources.smb_reindex_done
+import nuvio.composeapp.generated.resources.smb_reindex_library
 import org.jetbrains.compose.resources.getString
 import org.jetbrains.compose.resources.stringResource
 
@@ -99,10 +109,22 @@ private fun MediaServerSettingsBody(
     val tokens = MaterialTheme.nuvio
     val scope = rememberCoroutineScope()
     var refreshing by remember(connection.id) { mutableStateOf(false) }
+    var reindexing by remember(connection.id) { mutableStateOf(false) }
     var signIn by remember { mutableStateOf<ServerSignInRequest?>(null) }
     var confirmRemove by remember { mutableStateOf(false) }
     val rowPadding = if (isTablet) 20.dp else 16.dp
     val provider = ServerRepository.provider(connection)
+    val smbProvider = provider as? SmbProvider
+    val smbProgressMap by remember(smbProvider) {
+        (smbProvider ?: SmbProvider.shared).progress
+    }.collectAsStateWithLifecycle()
+    val smbSummariesMap by remember(smbProvider) {
+        (smbProvider ?: SmbProvider.shared).summaries
+    }.collectAsStateWithLifecycle()
+    val smbProgress = if (smbProvider != null) smbProgressMap[connection.id] else null
+    val smbSummary = remember(smbProvider, connection.id, smbSummariesMap) {
+        smbProvider?.indexSummary(connection.id)
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(tokens.spacing.listGap)) {
         SettingsGroup(isTablet = isTablet) {
@@ -138,6 +160,27 @@ private fun MediaServerSettingsBody(
                         style = MaterialTheme.typography.labelLarge,
                         color = color,
                         fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                if (smbProvider != null) {
+                    val indexText = when {
+                        smbProgress != null && smbProgress.phase == SmbIndexPhase.SCANNING ->
+                            stringResource(Res.string.smb_index_scanning, smbProgress.scannedDirs, smbProgress.foundVideos)
+                        smbProgress != null && smbProgress.phase == SmbIndexPhase.ENRICHING ->
+                            stringResource(Res.string.smb_index_enriching, smbProgress.enrichedItems, smbProgress.totalToEnrich)
+                        smbSummary != null ->
+                            stringResource(
+                                Res.string.smb_index_summary,
+                                smbSummary.movieCount,
+                                smbSummary.seriesCount,
+                                smbSummary.episodeCount,
+                            )
+                        else -> stringResource(Res.string.smb_index_empty)
+                    }
+                    Text(
+                        text = indexText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (smbProgress != null) tokens.colors.accent else tokens.colors.textSecondary,
                     )
                 }
             }
@@ -208,6 +251,36 @@ private fun MediaServerSettingsBody(
         }
 
         SettingsGroup(isTablet = isTablet) {
+            if (smbProvider != null) {
+                val isIndexingNow = reindexing || smbProgress != null
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.smb_reindex_library),
+                    description = stringResource(Res.string.smb_reindex_description),
+                    icon = Icons.Rounded.Refresh,
+                    enabled = connection.enabled && !isIndexingNow,
+                    isTablet = isTablet,
+                    trailingContent = if (isIndexingNow) {
+                        { NuvioLoadingIndicator(modifier = Modifier.size(tokens.icons.sm)) }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        reindexing = true
+                        scope.launch {
+                            runCatching { smbProvider.reindex(connection.id) }
+                                .onSuccess { summary ->
+                                    NuvioToastController.show(
+                                        getString(Res.string.smb_reindex_done, summary.movieCount, summary.seriesCount),
+                                    )
+                                }
+                                .onFailure { if (it is CancellationException) throw it }
+                                .onFailure { NuvioToastController.show(getString(it.serverFailure().message())) }
+                            reindexing = false
+                        }
+                    },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+            }
             SettingsNavigationRow(
                 title = stringResource(Res.string.servers_refresh_libraries),
                 description = null,
@@ -236,7 +309,14 @@ private fun MediaServerSettingsBody(
                 icon = Icons.Rounded.Lock,
                 isTablet = isTablet,
                 onClick = {
-                    signIn = provider?.let { ServerSignInRequest(it, address = connection.address, username = connection.userName) }
+                    signIn = provider?.let {
+                        ServerSignInRequest(
+                            provider = it,
+                            address = connection.address,
+                            username = connection.userName,
+                            existingConnection = connection,
+                        )
+                    }
                 },
             )
         }

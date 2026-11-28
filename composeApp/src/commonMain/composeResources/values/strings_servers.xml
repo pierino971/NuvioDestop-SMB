@@ -1,7 +1,7 @@
 <resources>
     <string name="compose_settings_page_media_servers">Media servers</string>
     <string name="compose_settings_page_media_server">Server</string>
-    <string name="settings_content_discovery_media_servers_description">Connect Jellyfin, Emby, Plex or Silo to browse and play your own library.</string>
+    <string name="settings_content_discovery_media_servers_description">Connect Jellyfin, Emby, Plex, Silo or SMB network shares to browse and play your own library.</string>
     <string name="servers_section_connected">SERVERS</string>
     <string name="servers_section_add">ADD SERVER</string>
     <string name="servers_empty">No servers connected yet.</string>
@@ -114,4 +114,33 @@
     <string name="silo_error_temporary_password">Change your temporary password in Silo's web app first, then sign in again.</string>
     <string name="silo_error_password_off">This server has password sign-in turned off. Use a code instead.</string>
     <string name="silo_error_too_many_tries">Too many attempts. Wait a moment and try again.</string>
+    <string name="smb_add_description">Index movies and TV shows from an SMB network share.</string>
+    <string name="smb_sign_in_title">Connect to SMB share</string>
+    <string name="smb_sign_in_subtitle">Enter your SMB share address (for example smb://192.168.1.10/Media). Leave username and password empty for guest access.</string>
+    <string name="smb_address">Share address</string>
+    <string name="smb_address_hint">smb://192.168.1.10/Media</string>
+    <string name="smb_display_name">Display name (optional)</string>
+    <string name="smb_display_name_hint">Home NAS</string>
+    <string name="smb_username_optional">Username (optional)</string>
+    <string name="smb_password_optional">Password (optional)</string>
+    <string name="smb_domain_optional">Domain / Workgroup (optional)</string>
+    <string name="smb_folders_title">Choose library folders</string>
+    <string name="smb_folders_subtitle">Select which folders on %1$s to index and set their content type.</string>
+    <string name="smb_folder_root">Share root</string>
+    <string name="smb_browse_subfolders">Browse</string>
+    <string name="smb_browse_up">Up</string>
+    <string name="smb_browse_empty">No subfolders found here.</string>
+    <string name="smb_content_mixed">Auto</string>
+    <string name="smb_content_movies">Movies</string>
+    <string name="smb_content_series">TV Shows</string>
+    <string name="smb_save_and_index">Connect &amp; index</string>
+    <string name="smb_indexing">Indexing…</string>
+    <string name="smb_reindex_library">Re-index library</string>
+    <string name="smb_reindex_description">Scan SMB folders for new or removed media files and refresh metadata.</string>
+    <string name="smb_index_scanning">Scanning SMB folders (%1$d folders, %2$d videos found)…</string>
+    <string name="smb_index_enriching">Fetching metadata (%1$d / %2$d)…</string>
+    <string name="smb_index_summary">%1$d movies · %2$d series · %3$d episodes indexed</string>
+    <string name="smb_index_empty">Not indexed yet. Open a library or tap Re-index library.</string>
+    <string name="smb_reindex_done">Indexed %1$d movies and %2$d series.</string>
+    <string name="smb_error_address">Enter a valid SMB address including host and share name (e.g. smb://192.168.1.10/Media).</string>
 </resources>
