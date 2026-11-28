@@ -1318,8 +1318,12 @@ compose.desktop {
             modules(
                 "java.instrument",
                 "java.management",
+                "java.naming",
                 "java.net.http",
+                "java.security.jgss",
+                "java.sql",
                 "jdk.accessibility",
+                "jdk.crypto.ec",
                 "jdk.httpserver",
                 "jdk.unsupported",
             )

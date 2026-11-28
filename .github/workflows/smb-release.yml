@@ -1,0 +1,280 @@
+name: Build Windows SMB Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: Publish Windows MSI to GitHub Releases
+        required: true
+        type: boolean
+        default: true
+      release_tag:
+        description: Optional release tag (defaults to v<version>-smb-<run>)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: smb-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Windows x64 MSI
+    runs-on: windows-2022
+    env:
+      WEBVIEW2_VERSION: 1.0.4078.44
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          lfs: false
+
+      - name: Read desktop version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(grep -E '^VERSION_NAME=' composeApp/Configuration/DesktopVersion.properties | head -n 1 | cut -d= -f2- | tr -d '\r' | xargs)"
+          if [[ -z "${version}" ]]; then
+            echo "Could not read VERSION_NAME from composeApp/Configuration/DesktopVersion.properties" >&2
+            exit 1
+          fi
+          echo "RELEASE_VERSION=${version}" >> "${GITHUB_ENV}"
+          echo "Building Nuvio Desktop Windows MSI version ${version}"
+
+      - name: Fetch Windows libmpv runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime_path="composeApp/src/desktopMain/native/windows/runtime/libmpv-2.dll"
+          expected_oid=""
+          if [[ -f "${runtime_path}" ]] && head -n 1 "${runtime_path}" | grep -q '^version https://git-lfs\.github\.com/spec/v1'; then
+            expected_oid="$(grep -E '^oid sha256:' "${runtime_path}" | sed 's/^oid sha256://' | tr -d '\r' | xargs)"
+          fi
+
+          if git remote get-url upstream-lfs >/dev/null 2>&1; then
+            git remote set-url upstream-lfs https://github.com/NuvioMedia/NuvioDesktop.git
+          else
+            git remote add upstream-lfs https://github.com/NuvioMedia/NuvioDesktop.git
+          fi
+          git lfs pull upstream-lfs --include="composeApp/src/desktopMain/native/windows/runtime/**" --exclude="" || true
+
+          runtime_size=0
+          if [[ -f "${runtime_path}" ]]; then
+            runtime_size="$(wc -c < "${runtime_path}")"
+          fi
+          if (( runtime_size < 1000000 )); then
+            echo "Falling back to direct LFS media download for libmpv-2.dll..."
+            curl -fL "https://media.githubusercontent.com/media/NuvioMedia/NuvioDesktop/Dev/composeApp/src/desktopMain/native/windows/runtime/libmpv-2.dll" -o "${runtime_path}"
+            runtime_size="$(wc -c < "${runtime_path}")"
+          fi
+
+          if (( runtime_size < 1000000 )); then
+            echo "The bundled Windows libmpv runtime was not materialized (size=${runtime_size})." >&2
+            exit 1
+          fi
+
+          if [[ -n "${expected_oid}" ]]; then
+            actual_oid="$(sha256sum "${runtime_path}" | awk '{print $1}')"
+            if [[ "${actual_oid}" != "${expected_oid}" ]]; then
+              echo "Checksum mismatch for libmpv-2.dll: expected ${expected_oid}, got ${actual_oid}" >&2
+              exit 1
+            fi
+          fi
+          ls -lh "${runtime_path}"
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure optional runtime properties
+        shell: bash
+        env:
+          LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64 }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${LOCAL_PROPERTIES_BASE64}" ]]; then
+            printf '%s' "${LOCAL_PROPERTIES_BASE64}" | base64 --decode > local.properties
+            sed -i -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_(STORE_FILE|STORE_PASSWORD|KEY_ALIAS|KEY_PASSWORD)|NUVIO_MACOS_(SIGNING_IDENTITY|NOTARY_APPLE_ID|NOTARY_TEAM_ID|NOTARY_PASSWORD|NOTARY_KEYCHAIN_PROFILE|NOTARY_KEYCHAIN_PATH))[[:space:]]*=/d' local.properties
+            echo "Configured local.properties from NUVIO_DESKTOP_LOCAL_PROPERTIES_BASE64."
+          elif [[ -n "${TMDB_API_KEY}" ]]; then
+            printf 'TMDB_API_KEY=%s\n' "${TMDB_API_KEY}" > local.properties
+            echo "Configured local.properties with TMDB_API_KEY."
+          else
+            echo "No optional local.properties or TMDB_API_KEY secret set; building with defaults."
+          fi
+
+      - name: Install WebView2 SDK
+        shell: pwsh
+        run: |
+          nuget install Microsoft.Web.WebView2 `
+            -Version $env:WEBVIEW2_VERSION `
+            -OutputDirectory "$env:RUNNER_TEMP\nuget" `
+            -DirectDownload `
+            -NonInteractive `
+            -NoCache
+
+          $webView2Root = Join-Path $env:RUNNER_TEMP "nuget\Microsoft.Web.WebView2.$env:WEBVIEW2_VERSION"
+          $loaderLibrary = Join-Path $webView2Root "build\native\x64\WebView2Loader.dll.lib"
+          if (-not (Test-Path $loaderLibrary)) {
+            throw "WebView2Loader.dll.lib was not found at $loaderLibrary"
+          }
+          "WEBVIEW2_ROOT=$webView2Root" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build Windows MSI
+        shell: pwsh
+        run: |
+          & .\gradlew.bat `
+            :composeApp:packageReleaseMsi `
+            "-Pnuvio.webview2.dir=$env:WEBVIEW2_ROOT" `
+            "-Pcompose.desktop.packaging.checkJdkVendor=false" `
+            --no-configuration-cache `
+            --no-daemon `
+            --stacktrace
+
+      - name: Verify MSI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msiRelativePath = "composeApp\build\compose\release-msis\Nuvio-Windows-x64-$env:RELEASE_VERSION.msi"
+          if (-not (Test-Path $msiRelativePath)) {
+            throw "Expected MSI was not produced: $msiRelativePath"
+          }
+          $msiPath = (Resolve-Path $msiRelativePath).Path
+          $extractDir = Join-Path $env:RUNNER_TEMP "nuvio-msi-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $extractLog = Join-Path $env:RUNNER_TEMP "nuvio-msi-extract.log"
+          New-Item -ItemType Directory -Path $extractDir | Out-Null
+
+          $extractArguments = @(
+            "/a",
+            "`"$msiPath`"",
+            "/qn",
+            "TARGETDIR=`"$extractDir`"",
+            "/l*v",
+            "`"$extractLog`""
+          )
+          $extractProcess = Start-Process `
+            -FilePath msiexec.exe `
+            -ArgumentList $extractArguments `
+            -Wait `
+            -PassThru
+          if ($extractProcess.ExitCode -ne 0) {
+            Get-Content $extractLog -Tail 200
+            throw "MSI administrative extraction failed with exit code $($extractProcess.ExitCode)."
+          }
+
+          $appJar = Get-ChildItem $extractDir `
+            -Recurse `
+            -Filter "composeApp-desktop-*.jar" `
+            | Select-Object -First 1
+          if ($null -eq $appJar) {
+            throw "The extracted MSI does not contain the desktop application JAR."
+          }
+
+          $jarEntries = & jar tf $appJar.FullName
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not inspect the extracted desktop application JAR."
+          }
+          $requiredEntries = @(
+            "native/windows/player_bridge.dll",
+            "native/windows/libmpv-2.dll",
+            "native/windows/WebView2Loader.dll",
+            "native/windows/vcruntime140.dll",
+            "native/windows/msvcp140.dll",
+            "native/windows/runtime-files.txt",
+            "native/windows/nuvio_engine.dll"
+          )
+          foreach ($entry in $requiredEntries) {
+            if ($jarEntries -notcontains $entry) {
+              throw "The extracted MSI application is missing $entry"
+            }
+          }
+
+          $javaRuntimeJvm = Get-ChildItem $extractDir `
+            -Recurse `
+            -Filter "jvm.dll" `
+            | Where-Object { $_.FullName -match "[\\/]runtime[\\/]bin[\\/]server[\\/]jvm\.dll$" } `
+            | Select-Object -First 1
+          if ($null -eq $javaRuntimeJvm) {
+            throw "The extracted MSI does not contain the bundled Java runtime."
+          }
+
+          $smbjJar = Get-ChildItem $extractDir `
+            -Recurse `
+            -Filter "smbj-*.jar" `
+            | Select-Object -First 1
+          if ($null -eq $smbjJar) {
+            throw "The extracted MSI does not contain the SMBJ library JAR."
+          }
+
+          $msiItem = Get-Item $msiPath
+          $sha256 = (Get-FileHash $msiPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sumsPath = "composeApp\build\compose\release-msis\SHA256SUMS.txt"
+          Set-Content -Path $sumsPath -Value "$sha256  $($msiItem.Name)" -Encoding ascii
+          $msiItem | Format-List Name, Length, LastWriteTime
+          Get-Content $sumsPath
+
+      - name: Upload Windows MSI artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuvio-desktop-windows-x64-${{ env.RELEASE_VERSION }}
+          path: |
+            composeApp/build/compose/release-msis/Nuvio-Windows-x64-${{ env.RELEASE_VERSION }}.msi
+            composeApp/build/compose/release-msis/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag' || inputs.publish_release == true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          elif [[ -n "${INPUT_RELEASE_TAG}" ]]; then
+            RELEASE_TAG="${INPUT_RELEASE_TAG}"
+          else
+            RELEASE_TAG="v${RELEASE_VERSION}-smb-${GITHUB_RUN_NUMBER}"
+          fi
+
+          msi_path="composeApp/build/compose/release-msis/Nuvio-Windows-x64-${RELEASE_VERSION}.msi"
+          sums_path="composeApp/build/compose/release-msis/SHA256SUMS.txt"
+
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --clobber \
+              "${msi_path}" \
+              "${sums_path}"
+          else
+            printf '%s\n' \
+              "Windows x64 installer for Nuvio Desktop (${RELEASE_VERSION}) with native SMB2/SMB3 library indexing and playback." \
+              "" \
+              "### Install" \
+              "1. Download \`Nuvio-Windows-x64-${RELEASE_VERSION}.msi\` and run it." \
+              "2. Open **Settings → Media servers → Add Server → SMB** and enter your share URL (e.g., \`smb://192.168.1.10/Media\`)." \
+              > release-notes.md
+            gh release create "${RELEASE_TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${GITHUB_SHA}" \
+              --title "Nuvio Desktop ${RELEASE_TAG} (Windows SMB)" \
+              --prerelease \
+              --notes-file release-notes.md \
+              "${msi_path}" \
+              "${sums_path}"
+          fi
