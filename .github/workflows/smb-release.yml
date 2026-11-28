@@ -113,6 +113,7 @@ jobs:
             printf 'TMDB_API_KEY=%s\n' "${TMDB_API_KEY}" > local.properties
             echo "Configured local.properties with TMDB_API_KEY."
           else
+            : > local.properties
             echo "No optional local.properties or TMDB_API_KEY secret set; building with defaults."
           fi
 
