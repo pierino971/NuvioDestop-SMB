@@ -1,4 +1,4 @@
-name: Build Windows SMB Release
+name: Build SMB Release (Windows & Android)
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish Windows MSI to GitHub Releases
+        description: Publish Windows MSI and Android APKs to GitHub Releases
         required: true
         type: boolean
         default: true
@@ -27,6 +27,8 @@ jobs:
   windows:
     name: Windows x64 MSI
     runs-on: windows-2022
+    outputs:
+      version: ${{ steps.read_version.outputs.version }}
     env:
       WEBVIEW2_VERSION: 1.0.4078.44
 
@@ -35,8 +37,10 @@ jobs:
         uses: actions/checkout@v6
         with:
           lfs: false
+          persist-credentials: false
 
       - name: Read desktop version
+        id: read_version
         shell: bash
         run: |
           set -euo pipefail
@@ -46,6 +50,7 @@ jobs:
             exit 1
           fi
           echo "RELEASE_VERSION=${version}" >> "${GITHUB_ENV}"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
           echo "Building Nuvio Desktop Windows MSI version ${version}"
 
       - name: Fetch Windows libmpv runtime
@@ -221,28 +226,139 @@ jobs:
           }
 
           $msiItem = Get-Item $msiPath
-          $sha256 = (Get-FileHash $msiPath -Algorithm SHA256).Hash.ToLowerInvariant()
-          $sumsPath = "composeApp\build\compose\release-msis\SHA256SUMS.txt"
-          Set-Content -Path $sumsPath -Value "$sha256  $($msiItem.Name)" -Encoding ascii
           $msiItem | Format-List Name, Length, LastWriteTime
-          Get-Content $sumsPath
 
       - name: Upload Windows MSI artifact
         uses: actions/upload-artifact@v7
         with:
-          name: nuvio-desktop-windows-x64-${{ env.RELEASE_VERSION }}
-          path: |
-            composeApp/build/compose/release-msis/Nuvio-Windows-x64-${{ env.RELEASE_VERSION }}.msi
-            composeApp/build/compose/release-msis/SHA256SUMS.txt
+          name: nuvio-smb-windows-${{ env.RELEASE_VERSION }}
+          path: composeApp/build/compose/release-msis/Nuvio-Windows-x64-${{ env.RELEASE_VERSION }}.msi
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish GitHub Release
-        if: github.ref_type == 'tag' || inputs.publish_release == true
+  android:
+    name: Android Full APKs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          lfs: false
+          persist-credentials: false
+
+      - name: Read Android version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(grep -E '^MARKETING_VERSION=' iosApp/Configuration/Version.xcconfig | head -n 1 | cut -d= -f2- | tr -d '\r' | xargs)"
+          if [[ -z "${version}" ]]; then
+            echo "Could not read MARKETING_VERSION from iosApp/Configuration/Version.xcconfig" >&2
+            exit 1
+          fi
+          echo "ANDROID_VERSION=${version}" >> "${GITHUB_ENV}"
+          echo "Building Nuvio Android full APKs version ${version}"
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Configure Android properties and signing
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
-          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_LOCAL_PROPERTIES_BASE64 }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.NUVIO_RELEASE_KEYSTORE_BASE64 }}
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${LOCAL_PROPERTIES_BASE64}" ]]; then
+            printf '%s' "${LOCAL_PROPERTIES_BASE64}" | base64 --decode > local.properties
+            sed -i -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_STORE_FILE)[[:space:]]*=/d' local.properties
+          elif [[ -n "${TMDB_API_KEY}" ]]; then
+            printf 'TMDB_API_KEY=%s\n' "${TMDB_API_KEY}" > local.properties
+          else
+            : > local.properties
+          fi
+
+          if [[ -n "${RELEASE_KEYSTORE_BASE64}" ]] && grep -Eq '^NUVIO_RELEASE_STORE_PASSWORD=.+' local.properties; then
+            keystore_path="${RUNNER_TEMP}/nuvio-release.jks"
+            printf '%s' "${RELEASE_KEYSTORE_BASE64}" | base64 --decode > "${keystore_path}"
+            printf '\nNUVIO_RELEASE_STORE_FILE=%s\n' "${keystore_path}" >> local.properties
+            echo "Configured Android release signing from repository secrets."
+          else
+            sed -i -E '/^[[:space:]]*NUVIO_RELEASE_(STORE_FILE|STORE_PASSWORD|KEY_ALIAS|KEY_PASSWORD)[[:space:]]*=/d' local.properties
+            keystore_path="${RUNNER_TEMP}/nuvio-smb-release.jks"
+            rm -f "${keystore_path}"
+            store_pass="nuvio-smb-signing"
+            keytool -genkeypair -v \
+              -keystore "${keystore_path}" \
+              -alias nuvio-smb \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 3650 \
+              -storepass "${store_pass}" \
+              -keypass "${store_pass}" \
+              -dname "CN=Nuvio SMB, O=Nuvio, C=US"
+            {
+              printf '\nNUVIO_RELEASE_STORE_FILE=%s\n' "${keystore_path}"
+              printf 'NUVIO_RELEASE_STORE_PASSWORD=%s\n' "${store_pass}"
+              printf 'NUVIO_RELEASE_KEY_ALIAS=nuvio-smb\n'
+              printf 'NUVIO_RELEASE_KEY_PASSWORD=%s\n' "${store_pass}"
+            } >> local.properties
+            echo "Generated ephemeral signing keystore for directly installable Android APKs."
+          fi
+
+      - name: Build Android full release APKs
+        run: ./gradlew :androidApp:assembleFullRelease --no-daemon --stacktrace
+
+      - name: Collect Android APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-android
+          mapfile -t apks < <(find androidApp/build/outputs/apk/full/release -maxdepth 1 -type f -name '*.apk' | sort)
+          if (( ${#apks[@]} == 0 )); then
+            echo "No release APKs were produced." >&2
+            exit 1
+          fi
+          cp "${apks[@]}" release-android/
+          ls -lh release-android/
+
+      - name: Upload Android APK artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuvio-smb-android-${{ env.ANDROID_VERSION }}
+          path: release-android/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    needs:
+      - windows
+      - android
+    if: github.ref_type == 'tag' || inputs.publish_release == true
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_VERSION: ${{ needs.windows.outputs.version }}
+      INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: nuvio-smb-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create checksums and publish release
+        shell: bash
         run: |
           set -euo pipefail
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
@@ -253,29 +369,37 @@ jobs:
             RELEASE_TAG="v${RELEASE_VERSION}-smb-${GITHUB_RUN_NUMBER}"
           fi
 
-          msi_path="composeApp/build/compose/release-msis/Nuvio-Windows-x64-${RELEASE_VERSION}.msi"
-          sums_path="composeApp/build/compose/release-msis/SHA256SUMS.txt"
+          mapfile -t assets < <(find release-assets -maxdepth 1 -type f \( -name '*.msi' -o -name '*.apk' \) | sort)
+          if (( ${#assets[@]} == 0 )); then
+            echo "No release assets found in release-assets/." >&2
+            exit 1
+          fi
+
+          (cd release-assets && sha256sum *.msi *.apk > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+          assets+=("release-assets/SHA256SUMS.txt")
 
           if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
               --clobber \
-              "${msi_path}" \
-              "${sums_path}"
+              "${assets[@]}"
           else
             printf '%s\n' \
-              "Windows x64 installer for Nuvio Desktop (${RELEASE_VERSION}) with native SMB2/SMB3 library indexing and playback." \
+              "Windows x64 (.msi) and Android (.apk) installers for Nuvio with native SMB2/SMB3 library indexing and playback." \
               "" \
               "### Install" \
-              "1. Download \`Nuvio-Windows-x64-${RELEASE_VERSION}.msi\` and run it." \
-              "2. Open **Settings → Media servers → Add Server → SMB** and enter your share URL (e.g., \`smb://192.168.1.10/Media\`)." \
+              "- **Windows:** Download \`Nuvio-Windows-x64-${RELEASE_VERSION}.msi\` and run it." \
+              "- **Android / Android TV:** Download the matching \`*.apk\` (most modern phones/tablets/TVs use \`arm64-v8a\`) and install it." \
+              "" \
+              "### Setup SMB" \
+              "Open **Settings → Media servers → Add Server → SMB** and enter your share URL (e.g., \`smb://192.168.1.10/Media\`)." \
               > release-notes.md
             gh release create "${RELEASE_TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
-              --title "Nuvio Desktop ${RELEASE_TAG} (Windows SMB)" \
+              --title "Nuvio ${RELEASE_TAG} (Windows & Android SMB)" \
               --latest \
               --notes-file release-notes.md \
-              "${msi_path}" \
-              "${sums_path}"
+              "${assets[@]}"
           fi

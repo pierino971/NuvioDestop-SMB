@@ -62,3 +62,16 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+
+# SMBJ (SMB2/SMB3 client) and transitive dependencies (asn-one, mbassador, BouncyCastle)
+-keep class com.hierynomus.** { *; }
+-keep interface com.hierynomus.** { *; }
+-keep class net.engio.mbassy.** { *; }
+-keep class org.bouncycastle.** { *; }
+-dontwarn com.hierynomus.smbj.auth.SpnegoAuthenticator**
+-dontwarn com.hierynomus.security.jce.**
+-dontwarn org.ietf.jgss.**
+-dontwarn javax.security.auth.kerberos.**
+-dontwarn javax.naming.**
+-dontwarn java.sql.**
+-dontwarn net.engio.mbassy.**

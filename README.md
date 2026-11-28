@@ -26,9 +26,9 @@ Download the latest build from [GitHub Releases](https://github.com/NuvioMedia/N
 - macOS: DMG installer
 - Linux: DEB, RPM, Flatpak, or AppImage
 
-## SMB Network Share Indexing (Desktop)
+## SMB Network Share Indexing (Desktop & Android)
 
-This fork adds native SMB 2.0.2–3.1.1 library indexing and direct playback on Windows, macOS, and Linux, so you can index NAS/Samba folders directly in Nuvio without Kodi or an external server bridge.
+This fork adds native SMB 2.0.2–3.1.1 library indexing and direct playback on Windows, macOS, Linux, and Android, so you can index NAS/Samba folders directly in Nuvio without Kodi or an external server bridge.
 
 ### Features
 

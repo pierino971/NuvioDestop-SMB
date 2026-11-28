@@ -1,0 +1,549 @@
+package com.nuvio.app.features.servers.smb
+
+import co.touchlab.kermit.Logger
+import com.hierynomus.msdtyp.AccessMask
+import com.hierynomus.msfscc.FileAttributes
+import com.hierynomus.mssmb2.SMB2CreateDisposition
+import com.hierynomus.mssmb2.SMB2Dialect
+import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.mssmb2.SMBApiException
+import com.hierynomus.mserref.NtStatus
+import com.hierynomus.smbj.SMBClient
+import com.hierynomus.smbj.SmbConfig
+import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.smbj.connection.Connection
+import com.hierynomus.smbj.session.Session
+import com.hierynomus.smbj.share.DiskShare
+import com.hierynomus.smbj.share.File as SmbFile
+import com.nuvio.app.features.servers.ServerException
+import com.nuvio.app.features.servers.ServerFailure
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.nio.channels.UnresolvedAddressException
+import java.util.EnumSet
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal class JvmSmbTransport(
+    private val httpServer: SmbHttpStreamServer = SmbHttpStreamServer(),
+    private val clientFactory: () -> SMBClient = ::createDefaultSmbClient,
+) : SmbTransport {
+    private val log = Logger.withTag("JvmSmbTransport")
+
+    private val clientLazy = lazy { clientFactory() }
+    private val client: SMBClient
+        get() = clientLazy.value
+
+    internal val isClientInitialized: Boolean
+        get() = clientLazy.isInitialized()
+
+    private val poolLock = Any()
+    private val sharePool = mutableMapOf<PoolKey, PooledShare>()
+    private val connectLocks = ConcurrentHashMap<PoolKey, Any>()
+
+    override val isSupported: Boolean = true
+
+    override suspend fun testConnection(location: SmbLocation, credentials: SmbCredentials): SmbConnectionCheck =
+        withContext(Dispatchers.IO) {
+            withShare(location, credentials) { share ->
+                val basePath = toSmbPath(location.basePath)
+                if (basePath.isNotEmpty() && !share.folderExists(basePath)) {
+                    throw ServerException(ServerFailure.NOT_FOUND, "Folder '${location.basePath}' does not exist on share '${location.share}'")
+                }
+                // Verify we can actually list the target directory
+                share.list(basePath)
+                SmbConnectionCheck(serverName = location.defaultDisplayName)
+            }
+        }
+
+    override suspend fun listDirectory(
+        location: SmbLocation,
+        credentials: SmbCredentials,
+        relativePath: String,
+    ): List<SmbFileEntry> = withContext(Dispatchers.IO) {
+        val normalizedRel = normalizeSmbRelativePath(relativePath)
+        val fullShareRel = location.resolveSharePath(normalizedRel)
+        val smbDirPath = toSmbPath(fullShareRel)
+
+        withShare(location, credentials) { share ->
+            share.list(smbDirPath).mapNotNull { info ->
+                val name = info.fileName ?: return@mapNotNull null
+                if (name == "." || name == "..") return@mapNotNull null
+                val isDir = (info.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
+                val entryRel = if (normalizedRel.isEmpty()) name else "$normalizedRel/$name"
+                SmbFileEntry(
+                    relativePath = entryRel,
+                    name = name,
+                    isDirectory = isDir,
+                    sizeBytes = if (isDir) 0L else info.endOfFile.coerceAtLeast(0L),
+                    lastModifiedEpochMs = info.lastWriteTime?.toEpochMillis() ?: 0L,
+                )
+            }
+        }
+    }
+
+    override suspend fun readTextFile(
+        location: SmbLocation,
+        credentials: SmbCredentials,
+        relativePath: String,
+        maxBytes: Int,
+    ): String? = withContext(Dispatchers.IO) {
+        val fullShareRel = location.resolveSharePath(relativePath)
+        val smbPath = toSmbPath(fullShareRel)
+        try {
+            withShare(location, credentials) { share ->
+                if (!share.fileExists(smbPath)) return@withShare null
+                share.openFile(
+                    smbPath,
+                    EnumSet.of(AccessMask.GENERIC_READ),
+                    null,
+                    SMB2ShareAccess.ALL,
+                    SMB2CreateDisposition.FILE_OPEN,
+                    null,
+                ).use { file ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var offset = 0L
+                    while (out.size() < maxBytes) {
+                        val remaining = (maxBytes - out.size()).coerceAtMost(buf.size)
+                        val read = file.read(buf, offset, 0, remaining)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                        offset += read
+                    }
+                    out.toByteArray().decodeToString()
+                }
+            }
+        } catch (error: ServerException) {
+            if (error.failure == ServerFailure.NOT_FOUND) null else throw error
+        }
+    }
+
+    override suspend fun openStreamUrl(
+        connectionId: String,
+        location: SmbLocation,
+        credentials: SmbCredentials,
+        relativePath: String,
+        fileName: String,
+        sizeBytes: Long?,
+    ): SmbStreamHandle {
+        val fullShareRel = location.resolveSharePath(relativePath)
+        val smbPath = toSmbPath(fullShareRel)
+        val source = SmbjRandomAccessSource(
+            location = location,
+            credentials = credentials,
+            smbPath = smbPath,
+            knownSizeBytes = sizeBytes,
+        )
+        return httpServer.register(
+            connectionId = connectionId,
+            fileName = fileName,
+            source = source,
+        )
+    }
+
+    override fun releaseStream(token: String) {
+        httpServer.unregister(token)
+    }
+
+    override fun releaseConnectionStreams(connectionId: String) {
+        httpServer.unregisterConnection(connectionId)
+    }
+
+    fun shutdown() {
+        httpServer.shutdown()
+        val toClose = synchronized(poolLock) {
+            val entries = sharePool.values.toList()
+            entries.forEach { it.evicted = true }
+            sharePool.clear()
+            entries
+        }
+        toClose.forEach { it.handle.closeQuietly() }
+        connectLocks.clear()
+        if (clientLazy.isInitialized()) {
+            runCatching { clientLazy.value.close() }
+        }
+    }
+
+    private fun <T> withShare(
+        location: SmbLocation,
+        credentials: SmbCredentials,
+        block: (DiskShare) -> T,
+    ): T {
+        val key = poolKey(location, credentials)
+        var attempt = 0
+        while (true) {
+            val pooled = leasePooledShare(key, location, credentials)
+            try {
+                return block(pooled.handle.share)
+            } catch (error: Throwable) {
+                val mapped = mapSmbException(error)
+                if (attempt == 0 && (mapped.failure == ServerFailure.UNREACHABLE || isStaleSessionError(error))) {
+                    evictPooledShare(key, pooled)
+                    attempt++
+                    continue
+                }
+                if (mapped.failure == ServerFailure.UNREACHABLE || mapped.failure == ServerFailure.AUTH_REQUIRED) {
+                    evictPooledShare(key, pooled)
+                }
+                throw mapped
+            } finally {
+                releasePooledShare(pooled)
+            }
+        }
+    }
+
+    private fun poolKey(location: SmbLocation, credentials: SmbCredentials): PoolKey = PoolKey(
+        host = location.host.lowercase(),
+        port = location.port,
+        share = location.share.lowercase(),
+        domain = credentials.domain,
+        username = credentials.username,
+        password = credentials.password,
+        guest = credentials.isGuest,
+    )
+
+    private fun leasePooledShare(
+        key: PoolKey,
+        location: SmbLocation,
+        credentials: SmbCredentials,
+    ): PooledShare {
+        val staleToClose = mutableListOf<ShareHandle>()
+        val existingLease: PooledShare? = synchronized(poolLock) {
+            val now = System.currentTimeMillis()
+            // Evict idle entries that are NOT currently in use
+            val staleKeys = sharePool.entries
+                .filter { it.value.activeUsers == 0 && now - it.value.lastUsedMs > POOL_IDLE_TTL_MS }
+                .map { it.key }
+            staleKeys.forEach { k ->
+                sharePool.remove(k)?.let { removed ->
+                    removed.evicted = true
+                    staleToClose += removed.handle
+                }
+            }
+            val existing = sharePool[key]
+            if (existing != null && !existing.evicted && existing.handle.isAlive()) {
+                existing.activeUsers++
+                existing.lastUsedMs = now
+                existing
+            } else {
+                if (existing != null) {
+                    sharePool.remove(key)
+                    existing.evicted = true
+                    if (existing.activeUsers == 0) staleToClose += existing.handle
+                }
+                null
+            }
+        }
+        staleToClose.forEach { it.closeQuietly() }
+        if (existingLease != null) return existingLease
+
+        // Serialize connection creation per target key WITHOUT holding global poolLock during network I/O.
+        val keyLock = connectLocks.computeIfAbsent(key) { Any() }
+        synchronized(keyLock) {
+            val rechecked: PooledShare? = synchronized(poolLock) {
+                val existing = sharePool[key]
+                if (existing != null && !existing.evicted && existing.handle.isAlive()) {
+                    existing.activeUsers++
+                    existing.lastUsedMs = System.currentTimeMillis()
+                    existing
+                } else {
+                    null
+                }
+            }
+            if (rechecked != null) return rechecked
+
+            val created = openShareHandle(location, credentials)
+            val pooled = PooledShare(
+                handle = created,
+                lastUsedMs = System.currentTimeMillis(),
+                activeUsers = 1,
+            )
+            val replaced = synchronized(poolLock) {
+                val prev = sharePool.put(key, pooled)
+                if (prev != null) {
+                    prev.evicted = true
+                    if (prev.activeUsers == 0) prev.handle else null
+                } else {
+                    null
+                }
+            }
+            replaced?.closeQuietly()
+            return pooled
+        }
+    }
+
+    private fun releasePooledShare(pooled: PooledShare) {
+        val shouldClose = synchronized(poolLock) {
+            pooled.activeUsers = (pooled.activeUsers - 1).coerceAtLeast(0)
+            pooled.lastUsedMs = System.currentTimeMillis()
+            pooled.evicted && pooled.activeUsers == 0
+        }
+        if (shouldClose) {
+            pooled.handle.closeQuietly()
+        }
+    }
+
+    private fun evictPooledShare(key: PoolKey, pooled: PooledShare) {
+        val shouldClose = synchronized(poolLock) {
+            if (sharePool[key] === pooled) {
+                sharePool.remove(key)
+            }
+            pooled.evicted = true
+            pooled.activeUsers == 0
+        }
+        if (shouldClose) {
+            pooled.handle.closeQuietly()
+        }
+    }
+
+    private fun isStaleSessionError(error: Throwable): Boolean =
+        generateSequence(error) { it.cause }.any { cause ->
+            when (cause) {
+                is SMBApiException -> cause.status == NtStatus.STATUS_USER_SESSION_DELETED ||
+                    cause.status == NtStatus.STATUS_NETWORK_SESSION_EXPIRED ||
+                    cause.status == NtStatus.STATUS_NETWORK_NAME_DELETED
+                is IOException, is TimeoutException -> true
+                else -> false
+            }
+        }
+
+    private fun openShareHandle(location: SmbLocation, credentials: SmbCredentials): ShareHandle {
+        val connection: Connection = try {
+            client.connect(location.host, location.port)
+        } catch (error: Throwable) {
+            throw mapSmbException(error)
+        }
+
+        val session: Session = try {
+            authenticate(connection, credentials)
+        } catch (error: Throwable) {
+            runCatching { connection.close() }
+            throw mapSmbException(error)
+        }
+
+        val share: DiskShare = try {
+            val rawShare = session.connectShare(location.share)
+            rawShare as? DiskShare ?: run {
+                runCatching { rawShare.close() }
+                throw ServerException(ServerFailure.UNSUPPORTED, "Share '${location.share}' is not a disk share")
+            }
+        } catch (error: Throwable) {
+            runCatching { session.close() }
+            runCatching { connection.close() }
+            throw mapSmbException(error)
+        }
+
+        return ShareHandle(connection, session, share)
+    }
+
+    private fun authenticate(connection: Connection, credentials: SmbCredentials): Session =
+        authenticateWithFallback(
+            credentials = credentials,
+            onGuestFallback = { failure -> log.d { "Guest SMB auth rejected ($failure), trying anonymous auth" } },
+            authenticateBlock = connection::authenticate,
+        )
+
+    private inner class SmbjRandomAccessSource(
+        private val location: SmbLocation,
+        private val credentials: SmbCredentials,
+        private val smbPath: String,
+        private val knownSizeBytes: Long?,
+    ) : SmbRandomAccessSource {
+        @Volatile
+        private var cachedSize: Long? = knownSizeBytes?.takeIf { it > 0L }
+
+        override fun sizeBytes(): Long {
+            cachedSize?.let { return it }
+            return withShare(location, credentials) { share ->
+                val info = share.getFileInformation(smbPath)
+                val size = info.standardInformation.endOfFile.coerceAtLeast(0L)
+                cachedSize = size
+                size
+            }
+        }
+
+        override fun openReader(): SmbByteReader {
+            val key = poolKey(location, credentials)
+            var attempt = 0
+            while (true) {
+                val pooled = leasePooledShare(key, location, credentials)
+                val file: SmbFile = try {
+                    pooled.handle.share.openFile(
+                        smbPath,
+                        EnumSet.of(AccessMask.GENERIC_READ),
+                        null,
+                        SMB2ShareAccess.ALL,
+                        SMB2CreateDisposition.FILE_OPEN,
+                        null,
+                    )
+                } catch (error: Throwable) {
+                    val mapped = mapSmbException(error)
+                    if (attempt == 0 && (mapped.failure == ServerFailure.UNREACHABLE || isStaleSessionError(error))) {
+                        evictPooledShare(key, pooled)
+                        releasePooledShare(pooled)
+                        attempt++
+                        continue
+                    }
+                    if (mapped.failure == ServerFailure.UNREACHABLE || mapped.failure == ServerFailure.AUTH_REQUIRED) {
+                        evictPooledShare(key, pooled)
+                    }
+                    releasePooledShare(pooled)
+                    throw mapped
+                }
+                val readerClosed = AtomicBoolean(false)
+                return object : SmbByteReader {
+                    override fun readAt(offset: Long, buffer: ByteArray, length: Int): Int {
+                        return try {
+                            file.read(buffer, offset, 0, length)
+                        } catch (error: Throwable) {
+                            if (isStaleSessionError(error)) {
+                                evictPooledShare(key, pooled)
+                            }
+                            throw error
+                        }
+                    }
+
+                    override fun close() {
+                        if (readerClosed.compareAndSet(false, true)) {
+                            runCatching { file.close() }
+                            releasePooledShare(pooled)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private data class PoolKey(
+        val host: String,
+        val port: Int,
+        val share: String,
+        val domain: String,
+        val username: String,
+        val password: String,
+        val guest: Boolean,
+    ) {
+        override fun toString(): String = "PoolKey(host=$host, port=$port, share=$share, user=$username, guest=$guest)"
+    }
+
+    private class PooledShare(
+        val handle: ShareHandle,
+        var lastUsedMs: Long,
+        var activeUsers: Int = 0,
+        var evicted: Boolean = false,
+    )
+
+    private class ShareHandle(
+        val connection: Connection,
+        val session: Session,
+        val share: DiskShare,
+    ) {
+        private val closed = AtomicBoolean(false)
+
+        fun isAlive(): Boolean =
+            !closed.get() && runCatching { connection.isConnected && share.isConnected }.getOrDefault(false)
+
+        fun closeQuietly() {
+            if (!closed.compareAndSet(false, true)) return
+            runCatching { share.close() }
+            runCatching { session.close() }
+            runCatching { connection.close() }
+        }
+    }
+
+    companion object {
+        private const val POOL_IDLE_TTL_MS = 60_000L
+        private val AUTH_NT_STATUS_CODES = setOf(
+            0xC0000064L, // STATUS_NO_SUCH_USER
+            0xC000006AL, // STATUS_WRONG_PASSWORD
+            0xC000006DL, // STATUS_LOGON_FAILURE
+            0xC0000071L, // STATUS_PASSWORD_EXPIRED
+            0xC0000072L, // STATUS_ACCOUNT_DISABLED
+            0xC0000234L, // STATUS_ACCOUNT_LOCKED_OUT
+        )
+        internal fun toSmbPath(relativePath: String): String =
+            normalizeSmbRelativePath(relativePath).replace('/', '\\')
+
+        private fun createDefaultSmbClient(): SMBClient {
+            val config = SmbConfig.builder()
+                .withDialects(
+                    SMB2Dialect.SMB_3_1_1,
+                    SMB2Dialect.SMB_3_0_2,
+                    SMB2Dialect.SMB_3_0,
+                    SMB2Dialect.SMB_2_1,
+                    SMB2Dialect.SMB_2_0_2,
+                )
+                .withMultiProtocolNegotiate(true)
+                .withTimeout(15, TimeUnit.SECONDS)
+                .withSoTimeout(30, TimeUnit.SECONDS)
+                .withReadBufferSize(1024 * 1024)
+                .withDfsEnabled(true)
+                .build()
+            return SMBClient(config)
+        }
+
+        internal fun <T> authenticateWithFallback(
+            credentials: SmbCredentials,
+            onGuestFallback: (ServerFailure) -> Unit = {},
+            authenticateBlock: (AuthenticationContext) -> T,
+        ): T {
+            if (credentials.isGuest) {
+                return try {
+                    authenticateBlock(AuthenticationContext.guest())
+                } catch (guestError: Throwable) {
+                    if (guestError is Error || guestError is CancellationException || guestError is InterruptedException) {
+                        throw guestError
+                    }
+                    val mapped = mapSmbException(guestError)
+                    if (mapped.failure == ServerFailure.UNREACHABLE) throw guestError
+                    onGuestFallback(mapped.failure)
+                    authenticateBlock(AuthenticationContext.anonymous())
+                }
+            }
+            val auth = AuthenticationContext(
+                credentials.username,
+                credentials.password.toCharArray(),
+                credentials.domain.ifBlank { null },
+            )
+            return authenticateBlock(auth)
+        }
+
+        internal fun mapSmbException(error: Throwable): ServerException {
+            if (error is ServerException) return error
+            val chain = generateSequence(error) { it.cause }.toList()
+            chain.firstOrNull { it is ServerException }?.let { return it as ServerException }
+            chain.firstOrNull { it is SMBApiException }?.let { apiErr ->
+                val smbErr = apiErr as SMBApiException
+                val failure = when {
+                    smbErr.status == NtStatus.STATUS_LOGON_FAILURE ||
+                        smbErr.status == NtStatus.STATUS_ACCOUNT_DISABLED ||
+                        smbErr.status == NtStatus.STATUS_PASSWORD_EXPIRED ||
+                        smbErr.status == NtStatus.STATUS_USER_SESSION_DELETED ||
+                        smbErr.status == NtStatus.STATUS_NETWORK_SESSION_EXPIRED ||
+                        smbErr.statusCode in AUTH_NT_STATUS_CODES -> ServerFailure.AUTH_REQUIRED
+
+                    smbErr.status == NtStatus.STATUS_ACCESS_DENIED ||
+                        smbErr.status == NtStatus.STATUS_SHARING_VIOLATION -> ServerFailure.FORBIDDEN
+
+                    smbErr.status == NtStatus.STATUS_BAD_NETWORK_NAME ||
+                        smbErr.status == NtStatus.STATUS_OBJECT_NAME_NOT_FOUND ||
+                        smbErr.status == NtStatus.STATUS_OBJECT_PATH_NOT_FOUND ||
+                        smbErr.status == NtStatus.STATUS_NO_SUCH_FILE -> ServerFailure.NOT_FOUND
+
+                    else -> ServerFailure.FAILED
+                }
+                return ServerException(failure, smbErr.message)
+            }
+            if (chain.any { it is IOException || it is TimeoutException || it is UnresolvedAddressException }) {
+                return ServerException(ServerFailure.UNREACHABLE, error.message)
+            }
+            return ServerException(ServerFailure.FAILED, error.message)
+        }
+    }
+}

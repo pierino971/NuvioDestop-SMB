@@ -81,7 +81,7 @@ internal class SmbHttpStreamServer {
             source = source,
         )
         streams[token] = entry
-        val encodedName = URLEncoder.encode(fileName, Charsets.UTF_8).replace("+", "%20")
+        val encodedName = URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
         return SmbStreamHandle(
             token = token,
             url = "http://127.0.0.1:$port/smb/$token/$encodedName",
