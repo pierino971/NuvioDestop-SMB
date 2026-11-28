@@ -75,3 +75,6 @@
 -dontwarn javax.naming.**
 -dontwarn java.sql.**
 -dontwarn net.engio.mbassy.**
+
+# Built-in Tailscale JNI bridge
+-keep class com.nuvio.app.features.servers.tailscale.AndroidTailscaleNativeBridge { *; }

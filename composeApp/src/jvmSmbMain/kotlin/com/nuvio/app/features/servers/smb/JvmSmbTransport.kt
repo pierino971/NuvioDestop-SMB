@@ -156,27 +156,93 @@ internal class JvmSmbTransport(
         port: Int,
         credentials: SmbCredentials,
     ): List<SmbDiscoveredShare> = withContext(Dispatchers.IO) {
+        if (credentials.isGuest) {
+            return@withContext listSharesWithGuestFallback(host, port)
+        }
+        val auth = AuthenticationContext(
+            credentials.username,
+            credentials.password.toCharArray(),
+            credentials.domain.ifBlank { null },
+        )
+        listSharesWithAuth(host, port, auth)
+    }
+
+    private fun listSharesWithGuestFallback(
+        host: String,
+        port: Int,
+    ): List<SmbDiscoveredShare> {
+        var guestError: ServerException? = null
+        val guestShares = try {
+            listSharesWithAuth(host, port, AuthenticationContext.guest())
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            val mapped = mapSmbException(error)
+            if (mapped.failure == ServerFailure.UNREACHABLE) throw mapped
+            guestError = mapped
+            log.d { "Guest SMB share enumeration failed (${mapped.failure}), trying anonymous on fresh connection" }
+            null
+        }
+        if (!guestShares.isNullOrEmpty()) {
+            return guestShares
+        }
+
+        // Open a fresh TCP connection for anonymous auth because some Windows/Samba/macOS servers
+        // reject subsequent session setups or restrict IPC$ after a guest logon attempt.
+        return try {
+            val anonShares = listSharesWithAuth(host, port, AuthenticationContext.anonymous())
+            if (anonShares.isNotEmpty() || guestShares != null) {
+                anonShares
+            } else {
+                emptyList()
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            val mapped = mapSmbException(error)
+            if (guestShares != null) return guestShares
+            if (mapped.failure == ServerFailure.UNREACHABLE) throw mapped
+            val primary = guestError ?: mapped
+            if (primary.failure == ServerFailure.AUTH_REQUIRED || primary.failure == ServerFailure.FORBIDDEN) {
+                throw primary
+            }
+            if (mapped.failure == ServerFailure.AUTH_REQUIRED || mapped.failure == ServerFailure.FORBIDDEN) {
+                throw mapped
+            }
+            log.d(error) { "Unable to enumerate SMB shares on $host:$port" }
+            emptyList()
+        }
+    }
+
+    private fun listSharesWithAuth(
+        host: String,
+        port: Int,
+        auth: AuthenticationContext,
+    ): List<SmbDiscoveredShare> {
         val connection: Connection = try {
             client.connect(host, port)
         } catch (error: Throwable) {
             throw mapSmbException(error)
         }
         val session: Session = try {
-            authenticate(connection, credentials)
+            connection.authenticate(auth)
         } catch (error: Throwable) {
             runCatching { connection.close() }
             throw mapSmbException(error)
         }
         try {
-            enumerateSharesOverSession(session, host)
+            return enumerateSharesOverSession(session, host)
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
             val mapped = mapSmbException(error)
-            if (mapped.failure == ServerFailure.AUTH_REQUIRED || mapped.failure == ServerFailure.UNREACHABLE) {
+            if (mapped.failure == ServerFailure.AUTH_REQUIRED ||
+                mapped.failure == ServerFailure.FORBIDDEN ||
+                mapped.failure == ServerFailure.UNREACHABLE
+            ) {
                 throw mapped
             }
             log.d(error) { "Unable to enumerate SMB shares on $host:$port" }
-            emptyList()
+            return emptyList()
         } finally {
             runCatching { session.close() }
             runCatching { connection.close() }
@@ -346,6 +412,28 @@ internal class JvmSmbTransport(
         }
 
     private fun openShareHandle(location: SmbLocation, credentials: SmbCredentials): ShareHandle {
+        if (credentials.isGuest) {
+            return try {
+                openShareHandleWithAuth(location, AuthenticationContext.guest())
+            } catch (guestError: Throwable) {
+                if (guestError is Error || guestError is CancellationException || guestError is InterruptedException) {
+                    throw guestError
+                }
+                val mapped = mapSmbException(guestError)
+                if (mapped.failure == ServerFailure.UNREACHABLE) throw mapped
+                log.d { "Guest SMB connect failed (${mapped.failure}), trying anonymous auth on fresh connection" }
+                openShareHandleWithAuth(location, AuthenticationContext.anonymous())
+            }
+        }
+        val auth = AuthenticationContext(
+            credentials.username,
+            credentials.password.toCharArray(),
+            credentials.domain.ifBlank { null },
+        )
+        return openShareHandleWithAuth(location, auth)
+    }
+
+    private fun openShareHandleWithAuth(location: SmbLocation, auth: AuthenticationContext): ShareHandle {
         val connection: Connection = try {
             client.connect(location.host, location.port)
         } catch (error: Throwable) {
@@ -353,7 +441,7 @@ internal class JvmSmbTransport(
         }
 
         val session: Session = try {
-            authenticate(connection, credentials)
+            connection.authenticate(auth)
         } catch (error: Throwable) {
             runCatching { connection.close() }
             throw mapSmbException(error)
@@ -373,13 +461,6 @@ internal class JvmSmbTransport(
 
         return ShareHandle(connection, session, share)
     }
-
-    private fun authenticate(connection: Connection, credentials: SmbCredentials): Session =
-        authenticateWithFallback(
-            credentials = credentials,
-            onGuestFallback = { failure -> log.d { "Guest SMB auth rejected ($failure), trying anonymous auth" } },
-            authenticateBlock = connection::authenticate,
-        )
 
     private inner class SmbjRandomAccessSource(
         private val location: SmbLocation,
@@ -402,49 +483,69 @@ internal class JvmSmbTransport(
 
         override fun openReader(): SmbByteReader {
             val key = poolKey(location, credentials)
-            var attempt = 0
-            while (true) {
-                val pooled = leasePooledShare(key, location, credentials)
-                val file: SmbFile = try {
-                    pooled.handle.share.openFile(
-                        smbPath,
-                        EnumSet.of(AccessMask.GENERIC_READ),
-                        null,
-                        SMB2ShareAccess.ALL,
-                        SMB2CreateDisposition.FILE_OPEN,
-                        null,
-                    )
-                } catch (error: Throwable) {
-                    val mapped = mapSmbException(error)
-                    if (attempt == 0 && (mapped.failure == ServerFailure.UNREACHABLE || isStaleSessionError(error))) {
-                        evictPooledShare(key, pooled)
+            fun openFileOnPooledShare(): Pair<PooledShare, SmbFile> {
+                var attempt = 0
+                while (true) {
+                    val pooled = leasePooledShare(key, location, credentials)
+                    val file: SmbFile = try {
+                        pooled.handle.share.openFile(
+                            smbPath,
+                            EnumSet.of(AccessMask.GENERIC_READ),
+                            null,
+                            SMB2ShareAccess.ALL,
+                            SMB2CreateDisposition.FILE_OPEN,
+                            null,
+                        )
+                    } catch (error: Throwable) {
+                        val mapped = mapSmbException(error)
+                        if (attempt == 0 && (mapped.failure == ServerFailure.UNREACHABLE || isStaleSessionError(error))) {
+                            evictPooledShare(key, pooled)
+                            releasePooledShare(pooled)
+                            attempt++
+                            continue
+                        }
+                        if (mapped.failure == ServerFailure.UNREACHABLE || mapped.failure == ServerFailure.AUTH_REQUIRED) {
+                            evictPooledShare(key, pooled)
+                        }
                         releasePooledShare(pooled)
-                        attempt++
-                        continue
+                        throw mapped
                     }
-                    if (mapped.failure == ServerFailure.UNREACHABLE || mapped.failure == ServerFailure.AUTH_REQUIRED) {
-                        evictPooledShare(key, pooled)
-                    }
-                    releasePooledShare(pooled)
-                    throw mapped
+                    return pooled to file
                 }
-                val readerClosed = AtomicBoolean(false)
-                return object : SmbByteReader {
-                    override fun readAt(offset: Long, buffer: ByteArray, length: Int): Int {
+            }
+
+            val initial = openFileOnPooledShare()
+            val readerClosed = AtomicBoolean(false)
+            val readerLock = Any()
+            var currentPooled = initial.first
+            var currentFile = initial.second
+            return object : SmbByteReader {
+                override fun readAt(offset: Long, buffer: ByteArray, length: Int): Int {
+                    synchronized(readerLock) {
+                        if (readerClosed.get()) return -1
                         return try {
-                            file.read(buffer, offset, 0, length)
+                            currentFile.read(buffer, offset, 0, length)
                         } catch (error: Throwable) {
-                            if (isStaleSessionError(error)) {
-                                evictPooledShare(key, pooled)
+                            if (isStaleSessionError(error) && !readerClosed.get()) {
+                                evictPooledShare(key, currentPooled)
+                                runCatching { currentFile.close() }
+                                releasePooledShare(currentPooled)
+                                val reopened = openFileOnPooledShare()
+                                currentPooled = reopened.first
+                                currentFile = reopened.second
+                                currentFile.read(buffer, offset, 0, length)
+                            } else {
+                                throw error
                             }
-                            throw error
                         }
                     }
+                }
 
-                    override fun close() {
-                        if (readerClosed.compareAndSet(false, true)) {
-                            runCatching { file.close() }
-                            releasePooledShare(pooled)
+                override fun close() {
+                    if (readerClosed.compareAndSet(false, true)) {
+                        synchronized(readerLock) {
+                            runCatching { currentFile.close() }
+                            releasePooledShare(currentPooled)
                         }
                     }
                 }
@@ -514,9 +615,9 @@ internal class JvmSmbTransport(
                 )
                 .withMultiProtocolNegotiate(true)
                 .withTimeout(15, TimeUnit.SECONDS)
-                .withSoTimeout(30, TimeUnit.SECONDS)
+                .withSoTimeout(0, TimeUnit.SECONDS)
                 .withReadBufferSize(1024 * 1024)
-                .withDfsEnabled(true)
+                .withDfsEnabled(false)
                 .build()
             return SMBClient(config)
         }

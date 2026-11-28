@@ -42,7 +42,7 @@ internal data class SmbDiscoveredShare(
 internal interface SmbNetworkDiscovery {
     val isSupported: Boolean
 
-    fun discoverServers(timeoutMs: Long = 3_000L): Flow<List<DiscoveredSmbServer>>
+    fun discoverServers(timeoutMs: Long = 2_000L): Flow<List<DiscoveredSmbServer>>
 }
 
 internal object EmptySmbNetworkDiscovery : SmbNetworkDiscovery {

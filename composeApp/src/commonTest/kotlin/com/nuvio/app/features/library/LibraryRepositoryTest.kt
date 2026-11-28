@@ -259,6 +259,29 @@ class LibraryRepositoryTest {
     }
 
     @Test
+    fun `remote tracking library merges device local server items into unified items and sections`() {
+        val traktMovie = libraryItem(id = "tt0133093", type = "movie", savedAtEpochMs = 10L)
+        val smbMovie = libraryItem(id = "srv1:c1:m1", type = "movie", savedAtEpochMs = 20L)
+        val smbSeries = libraryItem(id = "srv1:c1:s1", type = "series", savedAtEpochMs = 30L)
+
+        val mergedItems = mergeProviderAndLocalServerItems(
+            providerItems = listOf(traktMovie),
+            localServerItems = listOf(smbMovie, smbSeries),
+        )
+        assertEquals(listOf("tt0133093", "srv1:c1:m1", "srv1:c1:s1"), mergedItems.map { it.id })
+
+        val mergedSections = mergeProviderAndLocalServerSections(
+            providerSections = listOf(
+                LibrarySection(type = "movie", displayTitle = "Movies", items = listOf(traktMovie)),
+            ),
+            localServerItems = listOf(smbMovie, smbSeries),
+        )
+        assertEquals(listOf("movie", "series"), mergedSections.map { it.type })
+        assertEquals(listOf("tt0133093", "srv1:c1:m1"), mergedSections.first { it.type == "movie" }.items.map { it.id })
+        assertEquals(listOf("srv1:c1:s1"), mergedSections.first { it.type == "series" }.items.map { it.id })
+    }
+
+    @Test
     fun `server pull applies after local push completes`() {
         val state = LibraryLocalState()
         val token = state.beginProfileLoad(profileId = 1).snapshot.token
@@ -282,10 +305,10 @@ class LibraryRepositoryTest {
         assertEquals(listOf("remote-new"), result.snapshot.items.map { it.id })
     }
 
-    private fun libraryItem(id: String, savedAtEpochMs: Long): LibraryItem =
+    private fun libraryItem(id: String, savedAtEpochMs: Long, type: String = "movie"): LibraryItem =
         LibraryItem(
             id = id,
-            type = "movie",
+            type = type,
             name = id,
             savedAtEpochMs = savedAtEpochMs,
         )

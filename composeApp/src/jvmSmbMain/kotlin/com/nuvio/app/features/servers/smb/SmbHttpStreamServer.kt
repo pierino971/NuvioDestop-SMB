@@ -286,6 +286,7 @@ internal class SmbHttpStreamServer {
                     val read = byteReader.readAt(offset, buffer, toRead)
                     if (read <= 0) break
                     output.write(buffer, 0, read)
+                    output.flush()
                     offset += read
                     remaining -= read
                 }

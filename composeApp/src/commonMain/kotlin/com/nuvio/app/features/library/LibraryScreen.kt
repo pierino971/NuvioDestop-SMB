@@ -94,7 +94,11 @@ import com.nuvio.app.features.debrid.DebridSettingsRepository
 import com.nuvio.app.features.home.HomeCatalogSection
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.components.HomeEmptyStateCard
+import com.nuvio.app.features.servers.ServerProviders
 import com.nuvio.app.features.servers.ServerRepository
+import com.nuvio.app.features.servers.smb.SmbIndexPhase
+import com.nuvio.app.features.servers.smb.SmbIndexProgress
+import com.nuvio.app.features.servers.smb.SmbProvider
 import com.nuvio.app.features.home.components.HomePosterCard
 import com.nuvio.app.features.home.components.HomeSkeletonRow
 import com.nuvio.app.features.profiles.ProfileRepository
@@ -186,6 +190,32 @@ fun LibraryScreen(
     var isUpdatingAll by remember { mutableStateOf(false) }
     var isCleaningLibrary by remember { mutableStateOf(false) }
     var showCleanConfirm by remember { mutableStateOf(false) }
+    val smbProvider = remember {
+        (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
+    }
+    val smbProgressMap by smbProvider.progress.collectAsStateWithLifecycle()
+    val smbSummariesMap by smbProvider.summaries.collectAsStateWithLifecycle()
+    val activeSmbProgress = remember(smbProgressMap) { smbProgressMap.values.firstOrNull() }
+    val unifiedSummaryStats = remember(uiState.items, serversUiState.connections, smbSummariesMap) {
+        val enabledSmbIds = serversUiState.connections
+            .asSequence()
+            .filter { it.enabled && it.providerId == SmbProvider.ID }
+            .map { it.id }
+            .toSet()
+        val smbSummaries = enabledSmbIds.mapNotNull { id -> smbSummariesMap[id] ?: smbProvider.indexSummary(id) }
+        val uniqueItems = uiState.items.distinctBy { libraryDisplayItemKey(it) }
+        val movies = uniqueItems.count { it.type.equals("movie", ignoreCase = true) }
+        val series = uniqueItems.count { it.type.equals("series", ignoreCase = true) || it.type.equals("tv", ignoreCase = true) || it.type.equals("show", ignoreCase = true) }
+        val episodes = smbSummaries.sumOf { it.episodeCount }
+        val files = smbSummaries.sumOf { it.fileCount }
+        UnifiedLibraryStats(
+            totalTitles = uniqueItems.size,
+            movieCount = movies,
+            seriesCount = series,
+            episodeCount = episodes,
+            fileCount = files,
+        )
+    }
     val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
@@ -305,6 +335,12 @@ fun LibraryScreen(
         if (!screenActive) return@ScreenActivityEffect
         scrollToTopRequests.collect {
             listState.animateScrollToItem(0)
+        }
+    }
+
+    LaunchedEffect(serversUiState.revision) {
+        withContext(Dispatchers.Default) {
+            runCatching { smbProvider.syncAllEnabledConnectionsToSaved() }
         }
     }
 
@@ -471,6 +507,21 @@ fun LibraryScreen(
                             onSortSelected = LibraryDisplaySettingsRepository::setSortOption,
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
+                        if (isUpdatingAll || activeSmbProgress != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LibraryUpdateProgressBar(
+                                isUpdatingAll = isUpdatingAll,
+                                smbProgress = activeSmbProgress,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
+                        if (sourceMode == LibraryViewMode.Saved && unifiedSummaryStats.totalTitles > 0) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            LibraryUnifiedStatsStrip(
+                                stats = unifiedSummaryStats,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
                         Spacer(modifier = Modifier.height(6.dp))
                     }
                 }
@@ -1456,6 +1507,80 @@ private enum class LibraryViewMode {
     Servers,
 }
 
+private data class UnifiedLibraryStats(
+    val totalTitles: Int = 0,
+    val movieCount: Int = 0,
+    val seriesCount: Int = 0,
+    val episodeCount: Int = 0,
+    val fileCount: Int = 0,
+)
+
+@Composable
+private fun LibraryUpdateProgressBar(
+    isUpdatingAll: Boolean,
+    smbProgress: SmbIndexProgress?,
+    modifier: Modifier = Modifier,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val label = when {
+        smbProgress != null && smbProgress.phase == SmbIndexPhase.SCANNING ->
+            stringResource(Res.string.smb_index_scanning, smbProgress.scannedDirs, smbProgress.foundVideos)
+        smbProgress != null && smbProgress.phase == SmbIndexPhase.ENRICHING ->
+            stringResource(Res.string.smb_index_enriching, smbProgress.enrichedItems, smbProgress.totalToEnrich)
+        isUpdatingAll -> stringResource(Res.string.library_updating_progress)
+        else -> return
+    }
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (smbProgress != null && smbProgress.phase == SmbIndexPhase.ENRICHING && smbProgress.totalToEnrich > 0) {
+            val fraction = (smbProgress.enrichedItems.toFloat() / smbProgress.totalToEnrich.toFloat()).coerceIn(0f, 1f)
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth(),
+                color = colorScheme.primary,
+                trackColor = colorScheme.surfaceVariant,
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                color = colorScheme.primary,
+                trackColor = colorScheme.surfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LibraryUnifiedStatsStrip(
+    stats: UnifiedLibraryStats,
+    modifier: Modifier = Modifier,
+) {
+    val parts = buildList {
+        add(stringResource(Res.string.library_summary_titles, stats.totalTitles))
+        if (stats.movieCount > 0) add(stringResource(Res.string.library_summary_movies, stats.movieCount))
+        if (stats.seriesCount > 0) add(stringResource(Res.string.library_summary_series, stats.seriesCount))
+        if (stats.episodeCount > 0) add(stringResource(Res.string.library_summary_episodes, stats.episodeCount))
+        if (stats.fileCount > 0) add(stringResource(Res.string.library_summary_files, stats.fileCount))
+    }
+    Text(
+        text = parts.joinToString(" · "),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier.fillMaxWidth(),
+    )
+}
+
 private fun LazyListScope.librarySections(
     displaySections: List<LibraryDisplaySection>,
     watchedKeys: Set<String>,
@@ -1471,8 +1596,11 @@ private fun LazyListScope.librarySections(
         items = displaySections,
         key = { section -> "library-horizontal:${section.type}" },
     ) { section ->
+        val totalInSection = section.source?.items?.size ?: section.previewEntries.size
+        val baseTitle = localizedLibrarySectionTitle(section.type, section.displayTitle)
+        val titleWithCount = if (totalInSection > 0) "$baseTitle ($totalInSection)" else baseTitle
         NuvioShelfSection(
-            title = localizedLibrarySectionTitle(section.type, section.displayTitle),
+            title = titleWithCount,
             entries = section.previewEntries,
             modifier = libraryContentTransitionModifier(),
             headerHorizontalPadding = 16.dp,

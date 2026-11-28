@@ -5,7 +5,10 @@ import com.hierynomus.mssmb2.SMB2CreateDisposition
 import com.hierynomus.mssmb2.SMB2ImpersonationLevel
 import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.smbj.session.Session
+import com.hierynomus.smbj.share.NamedPipe
 import com.hierynomus.smbj.share.PipeShare
+import com.nuvio.app.features.servers.ServerException
+import com.nuvio.app.features.servers.ServerFailure
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -13,14 +16,20 @@ import java.util.EnumSet
 
 private const val DCERPC_PTYPE_REQUEST: Byte = 0
 private const val DCERPC_PTYPE_RESPONSE: Byte = 2
+private const val DCERPC_PTYPE_FAULT: Byte = 3
 private const val DCERPC_PTYPE_BIND: Byte = 11
 private const val DCERPC_PTYPE_BIND_ACK: Byte = 12
 private const val DCERPC_FLAG_FIRST_FRAG = 0x01
 private const val DCERPC_FLAG_LAST_FRAG = 0x02
+private const val DCERPC_HEADER_SIZE = 16
 private const val DCERPC_RESPONSE_HEADER_SIZE = 24
 private const val NETR_SHARE_ENUM_OPNUM = 15
-private const val STYPE_MASK = 0x0FFFFFFF
+private const val STYPE_TYPE_MASK = 0xFF
+private const val STYPE_SPECIAL = 0x80000000.toInt()
 private const val STYPE_DISKTREE = 0
+private const val ERROR_ACCESS_DENIED = 5
+private const val MAX_RPC_FRAGMENTS = 64
+private const val PIPE_READ_BUFFER_SIZE = 16 * 1024
 
 // srvsvc UUID 4b324fc8-1670-01d3-1278-5a47bf6ee188 v3.0 (little-endian mixed)
 private val SRVSVC_UUID_BYTES = byteArrayOf(
@@ -40,6 +49,11 @@ private val NDR_UUID_BYTES = byteArrayOf(
     0x08, 0x00, 0x2B, 0x10, 0x48, 0x60,
 )
 
+internal data class ShareEnumParseResult(
+    val shares: List<SmbDiscoveredShare>,
+    val statusCode: Int? = null,
+)
+
 internal fun enumerateSharesOverSession(
     session: Session,
     host: String,
@@ -50,38 +64,148 @@ internal fun enumerateSharesOverSession(
         return emptyList()
     }
     return pipeShare.use { ipc ->
-        val pipe = ipc.open(
-            "srvsvc",
-            SMB2ImpersonationLevel.Impersonation,
-            EnumSet.of(AccessMask.MAXIMUM_ALLOWED),
-            null,
-            SMB2ShareAccess.ALL,
-            SMB2CreateDisposition.FILE_OPEN,
-            null,
-        )
+        val pipe = openSrvsvcPipe(ipc)
         pipe.use { srvsvc ->
-            val bindAck = srvsvc.transact(buildSrvsvcBindPdu(callId = 1))
+            val bindAckFragments = exchangeDceRpc(srvsvc, buildSrvsvcBindPdu(callId = 1))
+            val bindAck = bindAckFragments.firstOrNull() ?: return emptyList()
             if (!isSrvsvcBindAck(bindAck)) return emptyList()
 
-            val firstResponse = srvsvc.transact(buildNetrShareEnumLevel1Pdu(serverHost = host, callId = 2))
-            if (firstResponse.size < DCERPC_RESPONSE_HEADER_SIZE) return emptyList()
-            val fragments = mutableListOf(firstResponse)
-            var currentFlags = firstResponse[3].toInt() and 0xFF
-            val readBuf = ByteArray(16 * 1024)
-            while ((currentFlags and DCERPC_FLAG_LAST_FRAG) == 0) {
-                val read = srvsvc.read(readBuf)
-                if (read <= 0) break
-                val frag = readBuf.copyOf(read)
-                fragments += frag
-                if (frag.size >= 4) {
-                    currentFlags = frag[3].toInt() and 0xFF
+            var sawAccessDenied = false
+            var callId = 2
+
+            // Try Level 1 (names + comments + share types) first with \\host, then Level 0 (names only),
+            // and finally NULL server name fallbacks for servers that reject IP-based UNC names or Level 1 for guests.
+            val attempts = listOf(
+                Pair(1, host),
+                Pair(0, host),
+                Pair(1, null),
+                Pair(0, null),
+            )
+
+            for ((level, targetHost) in attempts) {
+                val requestPdu = if (level == 1) {
+                    buildNetrShareEnumLevel1Pdu(serverHost = targetHost, callId = callId++)
                 } else {
-                    break
+                    buildNetrShareEnumLevel0Pdu(serverHost = targetHost, callId = callId++)
+                }
+                val fragments = runCatching { exchangeDceRpc(srvsvc, requestPdu) }.getOrNull() ?: continue
+                val parsed = if (level == 1) {
+                    parseNetrShareEnumLevel1ResponsesDetailed(fragments)
+                } else {
+                    parseNetrShareEnumLevel0ResponsesDetailed(fragments)
+                }
+                if (parsed.shares.isNotEmpty()) {
+                    return parsed.shares
+                }
+                if (parsed.statusCode == ERROR_ACCESS_DENIED) {
+                    sawAccessDenied = true
+                } else if (parsed.statusCode == 0 && level == 1) {
+                    // Server succeeded with 0 visible disk shares — no need to keep retrying
+                    return emptyList()
                 }
             }
-            parseNetrShareEnumLevel1Responses(fragments)
+
+            if (sawAccessDenied) {
+                throw ServerException(ServerFailure.FORBIDDEN, "Access denied enumerating SMB shares on $host")
+            }
+            emptyList()
         }
     }
+}
+
+private fun openSrvsvcPipe(ipc: PipeShare): NamedPipe {
+    val accessModes = listOf(
+        EnumSet.of(AccessMask.GENERIC_READ, AccessMask.GENERIC_WRITE),
+        EnumSet.of(AccessMask.FILE_READ_DATA, AccessMask.FILE_WRITE_DATA),
+        EnumSet.of(AccessMask.MAXIMUM_ALLOWED),
+    )
+    var lastError: Throwable? = null
+    for (mask in accessModes) {
+        try {
+            return ipc.open(
+                "srvsvc",
+                SMB2ImpersonationLevel.Impersonation,
+                mask,
+                null,
+                SMB2ShareAccess.ALL,
+                SMB2CreateDisposition.FILE_OPEN,
+                null,
+            )
+        } catch (error: Throwable) {
+            lastError = error
+        }
+    }
+    throw lastError ?: IllegalStateException("Unable to open srvsvc pipe")
+}
+
+private fun exchangeDceRpc(
+    srvsvc: NamedPipe,
+    requestPdu: ByteArray,
+): List<ByteArray> {
+    // Primary path: SMB2 WRITE + SMB2 READ with a buffer larger than max_recv_frag (4280)
+    // so the server returns STATUS_SUCCESS for every fragment instead of STATUS_BUFFER_OVERFLOW.
+    val writeReadResult = runCatching {
+        srvsvc.write(requestPdu)
+        readDceRpcFragments(srvsvc)
+    }.getOrNull()
+    if (!writeReadResult.isNullOrEmpty()) {
+        return writeReadResult
+    }
+
+    // Fallback path: FSCTL_PIPE_TRANSCEIVE via NamedPipe.transact()
+    val first = srvsvc.transact(requestPdu)
+    if (first.size < DCERPC_HEADER_SIZE) return emptyList()
+    val fragments = mutableListOf(first)
+    var currentFlags = first[3].toInt() and 0xFF
+    if ((currentFlags and DCERPC_FLAG_LAST_FRAG) == 0) {
+        fragments += readDceRpcFragments(srvsvc)
+    }
+    return fragments
+}
+
+private fun readDceRpcFragments(srvsvc: NamedPipe): List<ByteArray> {
+    val fragments = mutableListOf<ByteArray>()
+    val pending = ByteArrayOutputStream()
+    val readBuf = ByteArray(PIPE_READ_BUFFER_SIZE)
+    var buffered = ByteArray(0)
+    var offset = 0
+
+    fun available(): Int = buffered.size - offset
+
+    fun ensureBytes(needed: Int): Boolean {
+        while (available() < needed) {
+            val read = srvsvc.read(readBuf)
+            if (read <= 0) return false
+            if (available() == 0) {
+                buffered = readBuf.copyOf(read)
+                offset = 0
+            } else {
+                pending.reset()
+                pending.write(buffered, offset, available())
+                pending.write(readBuf, 0, read)
+                buffered = pending.toByteArray()
+                offset = 0
+            }
+        }
+        return true
+    }
+
+    repeat(MAX_RPC_FRAGMENTS) {
+        if (!ensureBytes(DCERPC_HEADER_SIZE)) return fragments
+        val fragLen = ((buffered[offset + 8].toInt() and 0xFF) or
+            ((buffered[offset + 9].toInt() and 0xFF) shl 8))
+        if (fragLen < DCERPC_HEADER_SIZE || fragLen > 1024 * 1024) return fragments
+        if (!ensureBytes(fragLen)) return fragments
+        val frag = buffered.copyOfRange(offset, offset + fragLen)
+        offset += fragLen
+        fragments += frag
+        val ptype = frag[2]
+        val flags = frag[3].toInt() and 0xFF
+        if (ptype == DCERPC_PTYPE_BIND_ACK || ptype == DCERPC_PTYPE_FAULT || (flags and DCERPC_FLAG_LAST_FRAG) != 0) {
+            return fragments
+        }
+    }
+    return fragments
 }
 
 internal fun buildSrvsvcBindPdu(callId: Int = 1): ByteArray {
@@ -129,21 +253,37 @@ internal fun isSrvsvcBindAck(pdu: ByteArray): Boolean {
 }
 
 internal fun buildNetrShareEnumLevel1Pdu(
-    serverHost: String,
+    serverHost: String?,
     callId: Int = 2,
+): ByteArray = buildNetrShareEnumPdu(level = 1, serverHost = serverHost, callId = callId)
+
+internal fun buildNetrShareEnumLevel0Pdu(
+    serverHost: String?,
+    callId: Int = 2,
+): ByteArray = buildNetrShareEnumPdu(level = 0, serverHost = serverHost, callId = callId)
+
+private fun buildNetrShareEnumPdu(
+    level: Int,
+    serverHost: String?,
+    callId: Int,
 ): ByteArray {
     val stub = ByteArrayOutputStream()
-    // [in, unique, string] server_unc: "\\\\host\u0000"
-    writeUniqueUtf16NdrString(stub, "\\\\$serverHost", pointerId = 0x00020000)
-    // [in, out] LPSHARE_ENUM_STRUCT info_struct (Level=1, switch=1, Container ptr!=0, EntriesRead=0, Buffer=NULL)
-    writeU32Le(stub, 1)
-    writeU32Le(stub, 1)
+    // [in, unique, string] server_unc: "\\\\host\u0000" or NULL
+    if (serverHost.isNullOrBlank()) {
+        writeU32Le(stub, 0)
+    } else {
+        writeUniqueUtf16NdrString(stub, "\\\\$serverHost", pointerId = 0x00020000)
+    }
+    // [in, out] LPSHARE_ENUM_STRUCT info_struct (Level, switch, Container ptr!=0, EntriesRead=0, Buffer=NULL)
+    writeU32Le(stub, level)
+    writeU32Le(stub, level)
     writeU32Le(stub, 0x00020004)
     writeU32Le(stub, 0)
     writeU32Le(stub, 0)
     // [in] PreferedMaximumLength = MAX_PREFERRED_LENGTH (-1)
     writeU32Le(stub, -1)
-    // [in, out, unique] ResumeHandle = NULL pointer
+    // [in, out, unique] ResumeHandle = non-null pointer to 0
+    writeU32Le(stub, 0x00020008)
     writeU32Le(stub, 0)
 
     val stubBytes = stub.toByteArray()
@@ -167,43 +307,62 @@ internal fun buildNetrShareEnumLevel1Pdu(
 internal fun parseNetrShareEnumLevel1Response(pdu: ByteArray): List<SmbDiscoveredShare> =
     parseNetrShareEnumLevel1Responses(listOf(pdu))
 
-internal fun parseNetrShareEnumLevel1Responses(pdus: List<ByteArray>): List<SmbDiscoveredShare> {
-    if (pdus.isEmpty()) return emptyList()
+internal fun parseNetrShareEnumLevel1Responses(pdus: List<ByteArray>): List<SmbDiscoveredShare> =
+    parseNetrShareEnumLevel1ResponsesDetailed(pdus).shares
+
+internal fun parseNetrShareEnumLevel0Response(pdu: ByteArray): List<SmbDiscoveredShare> =
+    parseNetrShareEnumLevel0ResponsesDetailed(listOf(pdu)).shares
+
+internal fun parseNetrShareEnumLevel1ResponsesDetailed(pdus: List<ByteArray>): ShareEnumParseResult {
+    val stub = extractDceRpcStub(pdus) ?: return ShareEnumParseResult(emptyList())
+    return parseNetrShareEnumLevel1Stub(stub)
+}
+
+internal fun parseNetrShareEnumLevel0ResponsesDetailed(pdus: List<ByteArray>): ShareEnumParseResult {
+    val stub = extractDceRpcStub(pdus) ?: return ShareEnumParseResult(emptyList())
+    return parseNetrShareEnumLevel0Stub(stub)
+}
+
+private fun extractDceRpcStub(pdus: List<ByteArray>): ByteArray? {
+    if (pdus.isEmpty()) return null
     val stubOut = ByteArrayOutputStream()
     for (pdu in pdus) {
-        if (pdu.size < DCERPC_RESPONSE_HEADER_SIZE) return emptyList()
-        if (pdu[0].toInt() != 5 || pdu[2] != DCERPC_PTYPE_RESPONSE) return emptyList()
+        if (pdu.size < DCERPC_RESPONSE_HEADER_SIZE) return null
+        if (pdu[0].toInt() != 5 || pdu[2] != DCERPC_PTYPE_RESPONSE) return null
         val buf = ByteBuffer.wrap(pdu).order(ByteOrder.LITTLE_ENDIAN)
         val fragLen = (buf.getShort(8).toInt() and 0xFFFF).coerceAtMost(pdu.size)
         val authLen = buf.getShort(10).toInt() and 0xFFFF
         val stubEnd = (fragLen - authLen).coerceAtLeast(DCERPC_RESPONSE_HEADER_SIZE)
         stubOut.write(pdu, DCERPC_RESPONSE_HEADER_SIZE, stubEnd - DCERPC_RESPONSE_HEADER_SIZE)
     }
-    return parseNetrShareEnumLevel1Stub(stubOut.toByteArray())
+    return stubOut.toByteArray()
 }
 
-private fun parseNetrShareEnumLevel1Stub(stub: ByteArray): List<SmbDiscoveredShare> {
+private fun parseNetrShareEnumLevel1Stub(stub: ByteArray): ShareEnumParseResult {
     val reader = NdrReader(stub)
-    val level = reader.readU32() ?: return emptyList()
-    if (level != 1) return emptyList()
-    val switchLevel = reader.readU32() ?: return emptyList()
-    if (switchLevel != 1) return emptyList()
-    val containerPtr = reader.readU32() ?: return emptyList()
-    if (containerPtr == 0) return emptyList()
-    val entriesRead = reader.readU32() ?: return emptyList()
-    if (entriesRead <= 0 || entriesRead > 4096) return emptyList()
-    val bufferPtr = reader.readU32() ?: return emptyList()
-    if (bufferPtr == 0) return emptyList()
-    val maxCount = reader.readU32() ?: return emptyList()
+    val level = reader.readU32() ?: return ShareEnumParseResult(emptyList())
+    if (level != 1) return ShareEnumParseResult(emptyList())
+    val switchLevel = reader.readU32() ?: return ShareEnumParseResult(emptyList())
+    if (switchLevel != 1) return ShareEnumParseResult(emptyList())
+    val containerPtr = reader.readU32() ?: return ShareEnumParseResult(emptyList())
+    if (containerPtr == 0) {
+        return ShareEnumParseResult(emptyList(), statusCode = reader.readTrailingStatus())
+    }
+    val entriesRead = reader.readU32() ?: return ShareEnumParseResult(emptyList())
+    val bufferPtr = reader.readU32() ?: return ShareEnumParseResult(emptyList())
+    if (entriesRead <= 0 || entriesRead > 4096 || bufferPtr == 0) {
+        return ShareEnumParseResult(emptyList(), statusCode = reader.readTrailingStatus())
+    }
+    val maxCount = reader.readU32() ?: return ShareEnumParseResult(emptyList())
     val entryCount = entriesRead.coerceAtMost(maxCount)
 
     data class RawShareEntry(val netNamePtr: Int, val type: Int, val remarkPtr: Int)
 
     val entries = ArrayList<RawShareEntry>(entryCount)
     repeat(entryCount) {
-        val netNamePtr = reader.readU32() ?: return emptyList()
-        val type = reader.readU32() ?: return emptyList()
-        val remarkPtr = reader.readU32() ?: return emptyList()
+        val netNamePtr = reader.readU32() ?: return ShareEnumParseResult(emptyList())
+        val type = reader.readU32() ?: return ShareEnumParseResult(emptyList())
+        val remarkPtr = reader.readU32() ?: return ShareEnumParseResult(emptyList())
         entries += RawShareEntry(netNamePtr, type, remarkPtr)
     }
 
@@ -213,13 +372,52 @@ private fun parseNetrShareEnumLevel1Stub(stub: ByteArray): List<SmbDiscoveredSha
         val name = if (entry.netNamePtr != 0) reader.readConformantVaryingUtf16String().orEmpty() else ""
         val comment = if (entry.remarkPtr != 0) reader.readConformantVaryingUtf16String().orEmpty() else ""
         if (name.isBlank()) continue
-        if ((entry.type and STYPE_MASK) != STYPE_DISKTREE) continue
+        if ((entry.type and STYPE_SPECIAL) != 0) continue
+        if ((entry.type and STYPE_TYPE_MASK) != STYPE_DISKTREE) continue
         if (name.endsWith('$')) continue
         if (seen.add(name.lowercase())) {
             result += SmbDiscoveredShare(name = name, comment = comment)
         }
     }
-    return result.sortedBy { it.name.lowercase() }
+    val statusCode = reader.readTrailingStatus()
+    return ShareEnumParseResult(result.sortedBy { it.name.lowercase() }, statusCode = statusCode)
+}
+
+private fun parseNetrShareEnumLevel0Stub(stub: ByteArray): ShareEnumParseResult {
+    val reader = NdrReader(stub)
+    val level = reader.readU32() ?: return ShareEnumParseResult(emptyList())
+    if (level != 0) return ShareEnumParseResult(emptyList())
+    val switchLevel = reader.readU32() ?: return ShareEnumParseResult(emptyList())
+    if (switchLevel != 0) return ShareEnumParseResult(emptyList())
+    val containerPtr = reader.readU32() ?: return ShareEnumParseResult(emptyList())
+    if (containerPtr == 0) {
+        return ShareEnumParseResult(emptyList(), statusCode = reader.readTrailingStatus())
+    }
+    val entriesRead = reader.readU32() ?: return ShareEnumParseResult(emptyList())
+    val bufferPtr = reader.readU32() ?: return ShareEnumParseResult(emptyList())
+    if (entriesRead <= 0 || entriesRead > 4096 || bufferPtr == 0) {
+        return ShareEnumParseResult(emptyList(), statusCode = reader.readTrailingStatus())
+    }
+    val maxCount = reader.readU32() ?: return ShareEnumParseResult(emptyList())
+    val entryCount = entriesRead.coerceAtMost(maxCount)
+
+    val netNamePtrs = IntArray(entryCount)
+    for (i in 0 until entryCount) {
+        netNamePtrs[i] = reader.readU32() ?: return ShareEnumParseResult(emptyList())
+    }
+
+    val seen = mutableSetOf<String>()
+    val result = mutableListOf<SmbDiscoveredShare>()
+    for (ptr in netNamePtrs) {
+        val name = if (ptr != 0) reader.readConformantVaryingUtf16String().orEmpty() else ""
+        if (name.isBlank()) continue
+        if (name.endsWith('$')) continue
+        if (seen.add(name.lowercase())) {
+            result += SmbDiscoveredShare(name = name)
+        }
+    }
+    val statusCode = reader.readTrailingStatus()
+    return ShareEnumParseResult(result.sortedBy { it.name.lowercase() }, statusCode = statusCode)
 }
 
 private fun writeU32Le(out: ByteArrayOutputStream, value: Int) {
@@ -260,6 +458,17 @@ private class NdrReader(private val data: ByteArray) {
             ((data[offset + 3].toInt() and 0xFF) shl 24)
         offset += 4
         return value
+    }
+
+    fun readTrailingStatus(): Int? {
+        // TotalEntries (u32), ResumeHandle ptr (u32) + optional value (u32), then NET_API_STATUS (u32)
+        if (data.size < 4) return null
+        val statusOffset = data.size - 4
+        if (statusOffset < offset) return null
+        return (data[statusOffset].toInt() and 0xFF) or
+            ((data[statusOffset + 1].toInt() and 0xFF) shl 8) or
+            ((data[statusOffset + 2].toInt() and 0xFF) shl 16) or
+            ((data[statusOffset + 3].toInt() and 0xFF) shl 24)
     }
 
     fun readConformantVaryingUtf16String(): String? {

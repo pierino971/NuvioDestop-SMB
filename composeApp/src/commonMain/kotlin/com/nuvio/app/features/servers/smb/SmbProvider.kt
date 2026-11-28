@@ -95,6 +95,7 @@ internal class SmbProvider(
     private val connectionGenerations = mutableMapOf<String, Long>()
     private val connectionAuthFingerprints = mutableMapOf<String, String>()
     private val memoryIndexes = mutableMapOf<String, SmbConnectionIndex>()
+    private val syncedSavedConnections = mutableSetOf<String>()
     private val playbackTokens = mutableMapOf<String, Pair<String, List<String>>>()
     private val localArtUrls = mutableMapOf<String, String>()
 
@@ -216,7 +217,7 @@ internal class SmbProvider(
     val supportsNetworkDiscovery: Boolean
         get() = discoveryProvider().isSupported
 
-    fun discoverNetworkServers(timeoutMs: Long = 3_000L): Flow<List<DiscoveredSmbServer>> =
+    fun discoverNetworkServers(timeoutMs: Long = 2_000L): Flow<List<DiscoveredSmbServer>> =
         discoveryProvider().discoverServers(timeoutMs)
 
     suspend fun discoverFolders(
@@ -237,7 +238,6 @@ internal class SmbProvider(
             domain = effectiveDomain,
             guest = guest && effectiveUser.isBlank() && effectivePass.isBlank(),
         )
-        transport.testConnection(parsed.location, credentials)
         val folders = autoDiscoverFolders(parsed.location, credentials)
         return parsed.location to folders
     }
@@ -693,6 +693,7 @@ internal class SmbProvider(
             connectionGenerations[connectionId] = (connectionGenerations[connectionId] ?: 0L) + 1L
             connectionAuthFingerprints.remove(connectionId)
             memoryIndexes.remove(connectionId)
+            syncedSavedConnections.remove(connectionId)
             playbackTokens.entries.removeAll { it.value.first == connectionId }
             localArtUrls.keys.removeAll { it.startsWith("$connectionId|") }
         }
@@ -710,6 +711,7 @@ internal class SmbProvider(
             }
             connectionAuthFingerprints.clear()
             memoryIndexes.clear()
+            syncedSavedConnections.clear()
             val tokens = playbackTokens.values.flatMap { it.second }
             playbackTokens.clear()
             localArtUrls.clear()
@@ -736,6 +738,7 @@ internal class SmbProvider(
                 connectionGenerations[id] = (connectionGenerations[id] ?: 0L) + 1L
             }
             memoryIndexes.clear()
+            syncedSavedConnections.clear()
             localArtUrls.clear()
             ids to count
         }
@@ -802,6 +805,19 @@ internal class SmbProvider(
         }
     }
 
+    suspend fun syncAllEnabledConnectionsToSaved() {
+        if (!transport.isSupported) return
+        val enabledSmb = ServerRepository.enabledConnections().filter { it.providerId == ID }
+        for (connection in enabledSmb) {
+            val session = ServerRepository.session(connection.id) ?: continue
+            val current = loadOrCreateIndex(connection.id)
+            if (current.libraries.isNotEmpty()) {
+                _summaries.update { it + (connection.id to current.summary()) }
+                syncIndexToSavedIfEnabled(session, current)
+            }
+        }
+    }
+
     internal suspend fun syncIndexToSavedIfEnabled(
         session: ServerSession,
         index: SmbConnectionIndex,
@@ -809,6 +825,7 @@ internal class SmbProvider(
         val connectionId = session.connection.id
         val credentials = runCatching { SmbCredentials.decode(session.token) }.getOrNull() ?: return
         if (!session.connection.enabled || !credentials.autoAddToSaved) {
+            synchronized(lock) { syncedSavedConnections.remove(connectionId) }
             removeSavedItems(connectionId)
             return
         }
@@ -850,6 +867,7 @@ internal class SmbProvider(
             series.forEach { add(mapper.seriesLibraryItem(it, savedAt)) }
         }
         syncSavedItems(connectionId, libraryItems)
+        synchronized(lock) { syncedSavedConnections += connectionId }
     }
 
     suspend fun reindex(connectionId: String): SmbIndexSummary {
@@ -876,6 +894,10 @@ internal class SmbProvider(
             val current = loadOrCreateIndex(connectionId)
             val existing = current.libraries[library.id]
             if (!forceRefresh && existing != null && existing.kind == library.kind) {
+                val needsSavedSync = synchronized(lock) { connectionId !in syncedSavedConnections }
+                if (needsSavedSync && generationOf(connectionId) == startedGeneration) {
+                    syncIndexToSavedIfEnabled(session, current)
+                }
                 return@withLock existing
             }
             val location = SmbLocation.parse(session.connection.address).location
@@ -920,7 +942,13 @@ internal class SmbProvider(
             val cached = current.libraries[lib.id]
             cached == null || cached.kind != lib.kind
         }
-        if (!needsScan) return current
+        if (!needsScan) {
+            val needsSavedSync = synchronized(lock) { connectionId !in syncedSavedConnections }
+            if (needsSavedSync && current.libraries.isNotEmpty() && generationOf(connectionId) == startedGeneration) {
+                syncIndexToSavedIfEnabled(session, current)
+            }
+            return current
+        }
 
         val mutex = mutexFor(connectionId)
         return mutex.withLock {

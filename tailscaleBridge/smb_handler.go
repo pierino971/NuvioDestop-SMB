@@ -252,24 +252,40 @@ func (b *Bridge) handleSmbListShares(w http.ResponseWriter, r *http.Request) {
 		writeSmbError(w, http.StatusBadRequest, &smbCodedError{failure: "FAILED", message: err.Error()})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
-	shares := make([]smbShareResponse, 0)
-	err := b.withSmbSession(ctx, req, func(session *smb2.Session) error {
-		names, err := session.ListSharenames()
-		if err != nil {
-			return err
-		}
-		for _, name := range names {
-			trimmed := strings.TrimSpace(name)
-			if trimmed == "" || strings.HasSuffix(trimmed, "$") {
-				continue
+	listWithReq := func(target smbTargetRequest) ([]smbShareResponse, error) {
+		shares := make([]smbShareResponse, 0)
+		err := b.withSmbSession(ctx, target, func(session *smb2.Session) error {
+			names, err := session.ListSharenames()
+			if err != nil {
+				return mapGoSmbError(err, false)
 			}
-			shares = append(shares, smbShareResponse{Name: trimmed})
+			for _, name := range names {
+				trimmed := strings.TrimSpace(name)
+				if trimmed == "" || strings.HasSuffix(trimmed, "$") {
+					continue
+				}
+				shares = append(shares, smbShareResponse{Name: trimmed})
+			}
+			return nil
+		})
+		return shares, err
+	}
+
+	shares, err := listWithReq(req)
+	if err != nil && req.Guest && strings.TrimSpace(req.Username) == "" && req.Password == "" {
+		// If guest session succeeded on logon but was denied IPC$ share enumeration, retry anonymous.
+		anonReq := req
+		anonReq.Guest = false
+		anonReq.Username = ""
+		anonReq.Password = ""
+		if anonShares, anonErr := listWithReq(anonReq); anonErr == nil && len(anonShares) > 0 {
+			shares = anonShares
+			err = nil
 		}
-		return nil
-	})
+	}
 	if err != nil {
 		writeSmbError(w, http.StatusBadGateway, err)
 		return

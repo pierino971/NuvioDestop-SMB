@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -276,14 +277,16 @@ internal fun LazyListScope.mediaServersSettingsContent(
         )
 
         signIn?.let { request ->
-            ServerSignInSheet(
-                request = request,
-                onConnected = { connection ->
-                    signIn = null
-                    open(connection)
-                },
-                onDismiss = { signIn = null },
-            )
+            key(request.provider.id, request.existingConnection?.id) {
+                ServerSignInSheet(
+                    request = request,
+                    onConnected = { connection ->
+                        signIn = null
+                        open(connection)
+                    },
+                    onDismiss = { signIn = null },
+                )
+            }
         }
     }
 }

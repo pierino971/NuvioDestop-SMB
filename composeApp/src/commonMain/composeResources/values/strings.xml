@@ -2100,6 +2100,12 @@
     <string name="library_clean_confirm_action">Clean library</string>
     <string name="library_clean_done">Library cleaned (%1$d items removed).</string>
     <string name="library_clean_empty">Library cleaned.</string>
+    <string name="library_summary_titles">%1$d titles</string>
+    <string name="library_summary_movies">%1$d movies</string>
+    <string name="library_summary_series">%1$d series</string>
+    <string name="library_summary_episodes">%1$d episodes</string>
+    <string name="library_summary_files">%1$d files</string>
+    <string name="library_updating_progress">Updating library…</string>
     <string name="library_source_cloud">Cloud</string>
     <string name="library_source_saved">Saved</string>
     <string name="library_title">Library</string>

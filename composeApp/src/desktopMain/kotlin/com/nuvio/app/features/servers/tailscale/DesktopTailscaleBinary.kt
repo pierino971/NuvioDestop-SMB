@@ -6,15 +6,31 @@ import java.io.File
 import java.util.Locale
 
 internal object DesktopTailscaleBinary {
-    fun resolveOrNull(): File? {
+    private val availabilityLazy = lazy {
         val platform = DesktopHostOs.current
-        if (!isSupportedArch(platform)) return null
+        if (!isSupportedArch(platform)) return@lazy false
         val directory = directoryName(platform)
         val name = binaryName(platform)
-        return packagedBinary(directory, name)
+        if (directory.isEmpty() || name.isEmpty()) return@lazy false
+        packagedBinary(directory, name) != null ||
+            sourceBinary(directory, name) != null ||
+            DesktopTailscaleBinary::class.java.getResource("/native/$directory/$name") != null
+    }
+
+    private val resolvedLazy = lazy {
+        val platform = DesktopHostOs.current
+        if (!isSupportedArch(platform)) return@lazy null
+        val directory = directoryName(platform)
+        val name = binaryName(platform)
+        packagedBinary(directory, name)
             ?: sourceBinary(directory, name)
             ?: extractedBinary(directory, name)
     }
+
+    /** Cheap, non-extracting check safe to call on the UI thread. */
+    fun isAvailable(): Boolean = availabilityLazy.value
+
+    fun resolveOrNull(): File? = resolvedLazy.value
 
     private fun binaryName(platform: DesktopHostOs): String = when (platform) {
         DesktopHostOs.WINDOWS -> "nuvio-tsbridge.exe"

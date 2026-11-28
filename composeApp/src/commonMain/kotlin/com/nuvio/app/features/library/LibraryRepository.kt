@@ -439,6 +439,14 @@ object LibraryRepository {
     fun isSaved(id: String, type: String? = null): Boolean {
         ensureLoaded()
 
+        if (ServerItemRef.isServerId(id)) {
+            return if (type != null) {
+                localState.contains(id, type)
+            } else {
+                localState.containsId(id)
+            }
+        }
+
         activeLibraryProvider()?.let { provider -> return provider.contains(id, type) }
 
         return if (type != null) {
@@ -450,6 +458,10 @@ object LibraryRepository {
 
     fun savedItem(id: String): LibraryItem? {
         ensureLoaded()
+
+        if (ServerItemRef.isServerId(id)) {
+            return localState.findById(id)
+        }
 
         activeLibraryProvider()?.let { provider -> return provider.find(id) }
 
@@ -690,11 +702,16 @@ object LibraryRepository {
         val sourceMode = effectiveLibrarySourceMode()
         activeLibraryProvider(sourceMode)?.let { provider ->
             val providerSnapshot = provider.snapshot()
+            val localServerItems = localSnapshot.items
+                .filter { ServerItemRef.isServerId(it.id) }
+                .sortedByDescending { it.savedAtEpochMs }
+            val mergedItems = mergeProviderAndLocalServerItems(providerSnapshot.items, localServerItems)
+            val mergedSections = mergeProviderAndLocalServerSections(providerSnapshot.sections, localServerItems)
             val newUiState = LibraryUiState(
                 sourceMode = sourceMode,
-                items = providerSnapshot.items,
-                sections = providerSnapshot.sections,
-                isLoaded = providerSnapshot.hasLoaded,
+                items = mergedItems,
+                sections = mergedSections,
+                isLoaded = providerSnapshot.hasLoaded || localServerItems.isNotEmpty(),
                 isLoading = providerSnapshot.isLoading,
                 errorMessage = providerSnapshot.errorMessage,
             )
@@ -795,6 +812,45 @@ object LibraryRepository {
 }
 
 internal const val LOCAL_LIBRARY_LIST_KEY = "local"
+
+internal fun mergeProviderAndLocalServerItems(
+    providerItems: List<LibraryItem>,
+    localServerItems: List<LibraryItem>,
+): List<LibraryItem> {
+    if (localServerItems.isEmpty()) return providerItems
+    val existingKeys = providerItems.mapTo(mutableSetOf()) { libraryItemKey(it.id, it.type) }
+    val extras = localServerItems.filterNot { libraryItemKey(it.id, it.type) in existingKeys }
+    return if (extras.isEmpty()) providerItems else providerItems + extras
+}
+
+internal fun mergeProviderAndLocalServerSections(
+    providerSections: List<LibrarySection>,
+    localServerItems: List<LibraryItem>,
+): List<LibrarySection> {
+    if (localServerItems.isEmpty()) return providerSections
+    val byType = localServerItems.groupBy { it.type }
+    val consumedTypes = mutableSetOf<String>()
+    val updated = providerSections.map { section ->
+        val matching = byType[section.type]
+        if (matching.isNullOrEmpty()) {
+            section
+        } else {
+            consumedTypes += section.type
+            section.copy(items = mergeProviderAndLocalServerItems(section.items, matching))
+        }
+    }
+    val extraSections = byType
+        .filterKeys { it !in consumedTypes }
+        .map { (type, items) ->
+            LibrarySection(
+                type = type,
+                displayTitle = type.toLibraryDisplayTitle(),
+                items = items.sortedByDescending { it.savedAtEpochMs },
+            )
+        }
+        .sortedBy { it.displayTitle }
+    return updated + extraSections
+}
 
 private val LibraryItem.isServerItem: Boolean
     get() = ServerItemRef.isServerId(id)

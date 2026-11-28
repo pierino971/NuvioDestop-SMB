@@ -1,5 +1,6 @@
 package com.nuvio.app.features.settings
 
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
@@ -425,6 +426,79 @@ class SmbSignInSheetTest {
         }
         compose.onNodeWithText("Media").performClick()
         compose.onNode(hasText("smb://100.101.2.3/Media")).assertIsDisplayed()
+    }
+
+    @Test
+    fun manualHostEntryShowsDiscoveredSharesEvenWhenNetworkDiscoveryIsUnsupported() {
+        val provider = fakeSmbProvider(
+            dirs = mapOf(
+                "" to listOf(
+                    SmbFileEntry("Films", "Films", isDirectory = true, sizeBytes = 0L, lastModifiedEpochMs = 0L),
+                ),
+            ),
+            shares = mapOf(
+                "192.168.1.88:445" to listOf(
+                    SmbDiscoveredShare("Media"),
+                    SmbDiscoveredShare("Downloads"),
+                ),
+            ),
+            discovery = EmptySmbNetworkDiscovery,
+        )
+
+        compose.setContent {
+            NuvioTheme {
+                SmbSignInSheet(
+                    provider = provider,
+                    initialAddress = "",
+                    initialUsername = "",
+                    onConnected = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        val fields = compose.onAllNodes(hasSetTextAction(), useUnmergedTree = true)
+        fields[0].performTextInput("192.168.1.88")
+        compose.onNodeWithText("Continue").performClick()
+
+        compose.waitUntil(timeoutMillis = 5_000L) {
+            compose.onAllNodesWithText("Media").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Media").performClick()
+        compose.onNode(hasText("smb://192.168.1.88/Media")).assertIsDisplayed()
+
+        compose.onNodeWithText("Continue").performClick()
+        compose.waitUntil(timeoutMillis = 5_000L) {
+            compose.onAllNodesWithText("Films").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onAllNodesWithText("Films")[0].assertIsDisplayed()
+    }
+
+    @Test
+    fun clickingSmbInMediaServersMenuOpensSmbSignInSheet() {
+        val provider = fakeSmbProvider(
+            dirs = mapOf("" to emptyList()),
+            discovery = EmptySmbNetworkDiscovery,
+        )
+        ServerProviders.registered.removeAll { it.id == SmbProvider.ID }
+        ServerProviders.registered += provider
+
+        compose.setContent {
+            NuvioTheme {
+                LazyColumn {
+                    mediaServersSettingsContent(
+                        isTablet = true,
+                        onServerClick = {},
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("SMB").assertIsDisplayed().performClick()
+        compose.waitUntil(timeoutMillis = 5_000L) {
+            compose.onAllNodesWithText("Connect to SMB share").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Connect to SMB share").assertIsDisplayed()
     }
 
     private fun fakeSmbProvider(

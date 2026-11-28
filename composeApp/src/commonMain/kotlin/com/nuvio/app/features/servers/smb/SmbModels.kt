@@ -134,32 +134,45 @@ internal data class SmbLocation(
         )
 
         private fun decomposeRawAddress(rawAddress: String): DecomposedAddress? {
-            val trimmed = rawAddress.trim()
+            val trimmed = rawAddress.trim().let { raw ->
+                if (raw.length >= 2 && ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith('\'') && raw.endsWith('\'')))) {
+                    raw.substring(1, raw.length - 1).trim()
+                } else {
+                    raw
+                }
+            }
             if (trimmed.isEmpty()) return null
 
             val isUrlScheme = trimmed.startsWith("smb://", ignoreCase = true) ||
-                trimmed.startsWith("cifs://", ignoreCase = true)
+                trimmed.startsWith("cifs://", ignoreCase = true) ||
+                trimmed.startsWith("smb:\\\\", ignoreCase = true) ||
+                trimmed.startsWith("cifs:\\\\", ignoreCase = true) ||
+                trimmed.startsWith("smb:/", ignoreCase = true) ||
+                trimmed.startsWith("cifs:/", ignoreCase = true)
             val withoutScheme = when {
                 trimmed.startsWith("smb://", ignoreCase = true) -> trimmed.substring(6)
                 trimmed.startsWith("cifs://", ignoreCase = true) -> trimmed.substring(7)
-                trimmed.startsWith("\\\\") -> trimmed.substring(2).replace('\\', '/')
+                trimmed.startsWith("smb:\\\\", ignoreCase = true) -> trimmed.substring(6)
+                trimmed.startsWith("cifs:\\\\", ignoreCase = true) -> trimmed.substring(7)
+                trimmed.startsWith("smb:/", ignoreCase = true) -> trimmed.substring(5)
+                trimmed.startsWith("cifs:/", ignoreCase = true) -> trimmed.substring(6)
+                trimmed.startsWith("\\\\") -> trimmed.substring(2)
                 trimmed.startsWith("//") -> trimmed.substring(2)
-                else -> trimmed.replace('\\', '/')
-            }.trimStart('/')
+                else -> trimmed
+            }.trimStart('/', '\\')
 
             if (withoutScheme.isEmpty()) return null
 
-            val firstSlash = withoutScheme.indexOf('/')
-            val authority = if (firstSlash >= 0) withoutScheme.substring(0, firstSlash) else withoutScheme
-            val pathPart = if (firstSlash >= 0) withoutScheme.substring(firstSlash + 1) else ""
+            val firstForwardSlash = withoutScheme.indexOf('/')
+            val authorityCandidate = if (firstForwardSlash >= 0) withoutScheme.substring(0, firstForwardSlash) else withoutScheme
+            val atIndex = authorityCandidate.lastIndexOf('@')
 
             var embeddedDomain = ""
             var embeddedUsername = ""
             var embeddedPassword = ""
 
-            val atIndex = authority.lastIndexOf('@')
-            val hostPort = if (atIndex >= 0) {
-                val userInfo = authority.substring(0, atIndex)
+            val hostAndPath = if (atIndex >= 0) {
+                val userInfo = withoutScheme.substring(0, atIndex)
                 val colonIndex = userInfo.indexOf(':')
                 val rawUser = if (colonIndex >= 0) {
                     embeddedPassword = if (isUrlScheme) percentDecode(userInfo.substring(colonIndex + 1)) else userInfo.substring(colonIndex + 1)
@@ -170,10 +183,14 @@ internal data class SmbLocation(
                 val (dom, usr) = splitDomainAndUser(rawUser)
                 embeddedDomain = dom
                 embeddedUsername = usr
-                authority.substring(atIndex + 1)
+                withoutScheme.substring(atIndex + 1).replace('\\', '/')
             } else {
-                authority
+                withoutScheme.replace('\\', '/')
             }
+
+            val firstSlash = hostAndPath.indexOf('/')
+            val hostPort = if (firstSlash >= 0) hostAndPath.substring(0, firstSlash) else hostAndPath
+            val pathPart = if (firstSlash >= 0) hostAndPath.substring(firstSlash + 1) else ""
 
             val segments = pathPart.split('/')
                 .map { segment -> (if (isUrlScheme) percentDecode(segment) else segment).trim() }
@@ -538,15 +555,21 @@ internal data class SmbConnectionIndex(
         var movies = 0
         var series = 0
         var episodes = 0
+        var files = 0
         libraries.values.forEach { lib ->
             movies += lib.movies.size
+            files += lib.movies.sumOf { it.files.size.coerceAtLeast(1) }
             series += lib.series.size
-            episodes += lib.series.sumOf { it.episodes.size }
+            lib.series.forEach { show ->
+                episodes += show.episodes.size
+                files += show.episodes.sumOf { it.files.size.coerceAtLeast(1) }
+            }
         }
         return SmbIndexSummary(
             movieCount = movies,
             seriesCount = series,
             episodeCount = episodes,
+            fileCount = files,
             indexedAtEpochMs = indexedAtEpochMs.takeIf { it > 0L },
         )
     }
@@ -556,6 +579,7 @@ data class SmbIndexSummary(
     val movieCount: Int = 0,
     val seriesCount: Int = 0,
     val episodeCount: Int = 0,
+    val fileCount: Int = 0,
     val indexedAtEpochMs: Long? = null,
 )
 

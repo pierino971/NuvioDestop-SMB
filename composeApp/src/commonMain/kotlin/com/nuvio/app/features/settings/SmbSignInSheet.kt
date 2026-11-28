@@ -23,6 +23,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -31,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +49,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import co.touchlab.kermit.Logger
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import com.nuvio.app.core.ui.NuvioModalBottomSheet
 import com.nuvio.app.core.ui.NuvioTokens
@@ -123,6 +126,7 @@ import nuvio.composeapp.generated.resources.smb_username_optional
 import nuvio.composeapp.generated.resources.tailscale_peer_badge
 import org.jetbrains.compose.resources.stringResource
 
+private val smbSignInLog = Logger.withTag("SmbSignInSheet")
 private val smbBackgroundIndexScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
 private enum class SmbSignInStep {
@@ -153,7 +157,10 @@ internal fun SmbSignInSheet(
         if (initialUsername.equals("Guest", ignoreCase = true)) "" to "" else splitDomainAndUser(initialUsername)
     }
 
-    var step by rememberSaveable { mutableStateOf(SmbSignInStep.CREDENTIALS) }
+    var stepName by rememberSaveable { mutableStateOf(SmbSignInStep.CREDENTIALS.name) }
+    val step = remember(stepName) {
+        runCatching { SmbSignInStep.valueOf(stepName) }.getOrDefault(SmbSignInStep.CREDENTIALS)
+    }
     var address by rememberSaveable { mutableStateOf(initialAddress) }
     var displayName by rememberSaveable { mutableStateOf(existingConnection?.name.orEmpty()) }
     var username by rememberSaveable { mutableStateOf(initialSplit.second) }
@@ -175,6 +182,7 @@ internal fun SmbSignInSheet(
     var scanTrigger by remember {
         mutableStateOf(if (existingConnection == null && provider.supportsNetworkDiscovery) 1 else 0)
     }
+    var scanJob by remember { mutableStateOf<Job?>(null) }
     var selectedHostTarget by remember { mutableStateOf<SmbHostTarget?>(null) }
     var selectedHostLabel by remember { mutableStateOf<String?>(null) }
     var loadingShares by remember { mutableStateOf(false) }
@@ -215,23 +223,40 @@ internal fun SmbSignInSheet(
         merged.values.toList()
     }
 
-    LaunchedEffect(scanTrigger, step) {
-        if (scanTrigger <= 0 || step != SmbSignInStep.CREDENTIALS || !provider.supportsNetworkDiscovery) return@LaunchedEffect
-        scanningNetwork = true
-        try {
-            provider.discoverNetworkServers().collect { servers ->
-                discoveredServers = servers
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Throwable) {
-            // Manual address entry remains available
-        } finally {
-            scanningNetwork = false
+    DisposableEffect(Unit) {
+        onDispose {
+            scanJob?.cancel()
+            shareFetchJob?.cancel()
         }
     }
 
+    LaunchedEffect(scanTrigger, step) {
+        if (scanTrigger <= 0 || step != SmbSignInStep.CREDENTIALS || !provider.supportsNetworkDiscovery) {
+            scanJob?.cancel()
+            scanningNetwork = false
+            return@LaunchedEffect
+        }
+        scanJob?.cancel()
+        scanningNetwork = true
+        val job = scope.launch {
+            try {
+                provider.discoverNetworkServers().collect { servers ->
+                    discoveredServers = servers
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // Manual address entry remains available
+            } finally {
+                scanningNetwork = false
+            }
+        }
+        scanJob = job
+    }
+
     fun fetchSharesForHost(targetAddress: String, hostLabel: String) {
+        scanJob?.cancel()
+        scanningNetwork = false
         shareFetchJob?.cancel()
         loadingShares = true
         selectedHostLabel = hostLabel
@@ -252,13 +277,15 @@ internal fun SmbSignInSheet(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: ServerException) {
-                shareHint = if (failure.failure == ServerFailure.AUTH_REQUIRED || failure.failure == ServerFailure.FORBIDDEN) {
-                    SmbShareHint.AUTH_REQUIRED
-                } else {
-                    SmbShareHint.EMPTY
+                shareHint = when (failure.failure) {
+                    ServerFailure.AUTH_REQUIRED, ServerFailure.FORBIDDEN -> SmbShareHint.AUTH_REQUIRED
+                    else -> SmbShareHint.EMPTY
+                }
+                if (failure.failure == ServerFailure.UNREACHABLE) {
+                    error = ServerFailure.UNREACHABLE
                 }
             } catch (_: Throwable) {
-                shareHint = null
+                shareHint = SmbShareHint.EMPTY
             } finally {
                 loadingShares = false
             }
@@ -293,6 +320,10 @@ internal fun SmbSignInSheet(
 
     fun discover() {
         if (busy || address.isBlank()) return
+        scanJob?.cancel()
+        scanningNetwork = false
+        shareFetchJob?.cancel()
+        loadingShares = false
         busy = true
         error = null
         shareHint = null
@@ -312,7 +343,6 @@ internal fun SmbSignInSheet(
                     discoveredShares = shares
                     if (shares.isEmpty()) {
                         shareHint = SmbShareHint.EMPTY
-                        error = ServerFailure.NOT_FOUND
                     }
                     return@launch
                 }
@@ -327,10 +357,16 @@ internal fun SmbSignInSheet(
                 folders = mergeWithExisting(loc, found)
                 browseStack = emptyList()
                 browseEntries = emptyList()
-                step = SmbSignInStep.FOLDERS
+                stepName = SmbSignInStep.FOLDERS.name
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: ServerException) {
+                if (SmbLocation.parseHostOnly(address) != null &&
+                    (failure.failure == ServerFailure.AUTH_REQUIRED || failure.failure == ServerFailure.FORBIDDEN)
+                ) {
+                    selectedHostLabel = SmbLocation.parseHostOnly(address)?.host
+                    shareHint = SmbShareHint.AUTH_REQUIRED
+                }
                 error = failure.failure
             } catch (_: Exception) {
                 error = ServerFailure.FAILED
@@ -410,6 +446,10 @@ internal fun SmbSignInSheet(
                 // Trigger initial indexing asynchronously so the user immediately sees live progress
                 smbBackgroundIndexScope.launch {
                     runCatching { provider.reindex(connection.id) }
+                        .onFailure { err ->
+                            if (err is CancellationException) throw err
+                            smbSignInLog.w(err) { "Initial SMB indexing failed for ${connection.id}" }
+                        }
                 }
                 dismissNuvioBottomSheet(sheetState) { onConnected(connection) }
             } catch (cancelled: CancellationException) {
@@ -445,15 +485,20 @@ internal fun SmbSignInSheet(
                         title = stringResource(Res.string.smb_sign_in_title),
                         subtitle = stringResource(Res.string.smb_sign_in_subtitle),
                     )
+                    if (busy || loadingShares || scanningNetwork) {
+                        Spacer(modifier = Modifier.height(NuvioTokens.Space.s12))
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = tokens.colors.accent,
+                            trackColor = tokens.colors.surface,
+                        )
+                    }
                     if (provider.supportsNetworkDiscovery || allDetectedServers.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(NuvioTokens.Space.s16))
                         SmbDetectedNetworkSection(
                             servers = allDetectedServers,
                             scanning = scanningNetwork,
                             selectedHostLabel = selectedHostLabel,
-                            loadingShares = loadingShares,
-                            shares = discoveredShares,
-                            shareHint = shareHint,
                             enabled = !busy,
                             onRescan = {
                                 if (!scanningNetwork) {
@@ -468,14 +513,6 @@ internal fun SmbSignInSheet(
                                 }
                                 error = null
                                 fetchSharesForHost(server.baseAddress, server.displayTitle)
-                            },
-                            onSelectShare = { share ->
-                                val base = selectedHostTarget?.baseAddress
-                                    ?: SmbLocation.parseHostOnly(address)?.baseAddress
-                                    ?: address.trim().trimEnd('/')
-                                address = "$base/${share.name}"
-                                error = null
-                                shareHint = null
                             },
                         )
                     }
@@ -501,6 +538,23 @@ internal fun SmbSignInSheet(
                             shape = tokens.shapes.button,
                             colors = sheetFieldColors(),
                         )
+                        if (loadingShares || discoveredShares.isNotEmpty() || shareHint != null) {
+                            SmbDiscoveredSharesSection(
+                                selectedHostLabel = selectedHostLabel,
+                                loadingShares = loadingShares,
+                                shares = discoveredShares,
+                                shareHint = shareHint,
+                                enabled = !busy,
+                                onSelectShare = { share ->
+                                    val base = selectedHostTarget?.baseAddress
+                                        ?: SmbLocation.parseHostOnly(address)?.baseAddress
+                                        ?: address.trim().trimEnd('/', '\\')
+                                    address = "$base/${share.name}"
+                                    error = null
+                                    shareHint = null
+                                },
+                            )
+                        }
                         OutlinedTextField(
                             value = displayName,
                             onValueChange = { displayName = it },
@@ -588,6 +642,14 @@ internal fun SmbSignInSheet(
                             smbBrowseSubtitle(shareLabel, currentBrowsePath)
                         },
                     )
+                    if (busy) {
+                        Spacer(modifier = Modifier.height(NuvioTokens.Space.s12))
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = tokens.colors.accent,
+                            trackColor = tokens.colors.surface,
+                        )
+                    }
                     if (currentBrowsePath != null) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(top = NuvioTokens.Space.s8),
@@ -680,7 +742,7 @@ internal fun SmbSignInSheet(
                             error = null
                             browseStack = emptyList()
                             browseEntries = emptyList()
-                            step = SmbSignInStep.CREDENTIALS
+                            stepName = SmbSignInStep.CREDENTIALS.name
                         },
                     )
                 }
@@ -694,13 +756,9 @@ private fun SmbDetectedNetworkSection(
     servers: List<DiscoveredSmbServer>,
     scanning: Boolean,
     selectedHostLabel: String?,
-    loadingShares: Boolean,
-    shares: List<SmbDiscoveredShare>,
-    shareHint: SmbShareHint?,
     enabled: Boolean,
     onRescan: () -> Unit,
     onSelectServer: (DiscoveredSmbServer) -> Unit,
-    onSelectShare: (SmbDiscoveredShare) -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
     Column(
@@ -797,7 +855,23 @@ private fun SmbDetectedNetworkSection(
                 }
             }
         }
+    }
+}
 
+@Composable
+private fun SmbDiscoveredSharesSection(
+    selectedHostLabel: String?,
+    loadingShares: Boolean,
+    shares: List<SmbDiscoveredShare>,
+    shareHint: SmbShareHint?,
+    enabled: Boolean,
+    onSelectShare: (SmbDiscoveredShare) -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
+    ) {
         if (loadingShares) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

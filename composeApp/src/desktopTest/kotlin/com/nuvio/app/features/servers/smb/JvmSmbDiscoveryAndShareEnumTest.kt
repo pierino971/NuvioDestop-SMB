@@ -180,6 +180,104 @@ class JvmSmbDiscoveryAndShareEnumTest {
         assertEquals(listOf(SmbDiscoveredShare("Media", ""), SmbDiscoveredShare("Movies", "Film Library")), shares)
     }
 
+    @Test
+    fun parsesNetrShareEnumLevel0AndAccessDeniedAndClusterDiskShares() {
+        val level0Req = buildNetrShareEnumLevel0Pdu(serverHost = null, callId = 3)
+        assertEquals(0, level0Req[2].toInt())
+        assertEquals(15, ByteBuffer.wrap(level0Req).order(ByteOrder.LITTLE_ENDIAN).getShort(22).toInt())
+
+        val stub0 = ByteArrayOutputStream()
+        fun u32(out: ByteArrayOutputStream, v: Int) {
+            out.write(v and 0xFF); out.write((v ushr 8) and 0xFF)
+            out.write((v ushr 16) and 0xFF); out.write((v ushr 24) and 0xFF)
+        }
+        fun ndrUtf16(out: ByteArrayOutputStream, s: String) {
+            val withNull = "$s\u0000"
+            val len = withNull.length
+            u32(out, len); u32(out, 0); u32(out, len)
+            for (c in withNull) {
+                out.write(c.code and 0xFF); out.write((c.code ushr 8) and 0xFF)
+            }
+            repeat((4 - (len * 2) % 4) % 4) { out.write(0) }
+        }
+        u32(stub0, 0) // level 0
+        u32(stub0, 0) // switch 0
+        u32(stub0, 0x00020000) // container ptr
+        u32(stub0, 2) // entries_read
+        u32(stub0, 0x00020004) // buffer ptr
+        u32(stub0, 2) // max_count
+        u32(stub0, 0x00020008) // IPC$
+        u32(stub0, 0x0002000C) // Series
+        ndrUtf16(stub0, "IPC$")
+        ndrUtf16(stub0, "Series")
+        u32(stub0, 2) // TotalEntries
+        u32(stub0, 0) // ResumeHandle
+        u32(stub0, 0) // NERR_Success
+
+        val stub0Bytes = stub0.toByteArray()
+        val resp0Pdu = ByteBuffer.allocate(24 + stub0Bytes.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put(5); put(0); put(2); put(3)
+            putInt(0x00000010)
+            putShort((24 + stub0Bytes.size).toShort())
+            putShort(0)
+            putInt(3)
+            putInt(stub0Bytes.size)
+            putShort(0); putShort(0)
+            put(stub0Bytes)
+        }.array()
+        assertEquals(listOf(SmbDiscoveredShare("Series", "")), parseNetrShareEnumLevel0Response(resp0Pdu))
+
+        // Level 1 ERROR_ACCESS_DENIED (status = 5) with 0 entries
+        val deniedStub = ByteArrayOutputStream()
+        u32(deniedStub, 1) // level
+        u32(deniedStub, 1) // switch
+        u32(deniedStub, 0x00020000) // container ptr
+        u32(deniedStub, 0) // entries_read
+        u32(deniedStub, 0) // buffer ptr = null
+        u32(deniedStub, 0) // TotalEntries
+        u32(deniedStub, 0) // ResumeHandle
+        u32(deniedStub, 5) // ERROR_ACCESS_DENIED
+        val deniedBytes = deniedStub.toByteArray()
+        val deniedPdu = ByteBuffer.allocate(24 + deniedBytes.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put(5); put(0); put(2); put(3)
+            putInt(0x00000010)
+            putShort((24 + deniedBytes.size).toShort())
+            putShort(0)
+            putInt(4)
+            putInt(deniedBytes.size)
+            putShort(0); putShort(0)
+            put(deniedBytes)
+        }.array()
+        val deniedResult = parseNetrShareEnumLevel1ResponsesDetailed(listOf(deniedPdu))
+        assertTrue(deniedResult.shares.isEmpty())
+        assertEquals(5, deniedResult.statusCode)
+    }
+
+    @Test
+    fun parsesManualSmbAddressesWithMixedSlashesQuotesAndBackslashSchemes() {
+        val mixed = SmbLocation.parse("smb://192.168.1.50\\Media\\Movies")
+        assertEquals("192.168.1.50", mixed.location.host)
+        assertEquals("Media", mixed.location.share)
+        assertEquals("Movies", mixed.location.basePath)
+
+        val quoted = SmbLocation.parse("\"\\\\192.168.1.50\\My Share\\TV\"")
+        assertEquals("192.168.1.50", quoted.location.host)
+        assertEquals("My Share", quoted.location.share)
+        assertEquals("TV", quoted.location.basePath)
+
+        val credMixed = SmbLocation.parse("smb://WORKGROUP\\alice:secret@10.0.0.5\\Media\\4K")
+        assertEquals("WORKGROUP", credMixed.embeddedDomain)
+        assertEquals("alice", credMixed.embeddedUsername)
+        assertEquals("secret", credMixed.embeddedPassword)
+        assertEquals("10.0.0.5", credMixed.location.host)
+        assertEquals("Media", credMixed.location.share)
+        assertEquals("4K", credMixed.location.basePath)
+
+        val backslashScheme = SmbLocation.parse("smb:\\\\192.168.1.50\\Videos")
+        assertEquals("192.168.1.50", backslashScheme.location.host)
+        assertEquals("Videos", backslashScheme.location.share)
+    }
+
     private fun writeDnsName(out: ByteArrayOutputStream, labels: List<String>) {
         for (label in labels) {
             val bytes = label.encodeToByteArray()

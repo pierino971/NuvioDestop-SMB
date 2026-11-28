@@ -27,7 +27,7 @@ internal actual object TailscalePlatformBridge {
     private var shutdownHookRegistered = false
 
     actual val isSupported: Boolean
-        get() = DesktopTailscaleBinary.resolveOrNull() != null
+        get() = DesktopTailscaleBinary.isAvailable()
 
     actual suspend fun ensureStarted(): TailscaleBridgeEndpoint = mutex.withLock {
         val currentProcess = process

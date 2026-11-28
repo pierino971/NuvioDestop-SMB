@@ -13,6 +13,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -193,6 +194,25 @@ private fun MediaServerSettingsBody(
                         style = MaterialTheme.typography.bodySmall,
                         color = if (smbProgress != null) tokens.colors.accent else tokens.colors.textSecondary,
                     )
+                    if (smbProgress != null) {
+                        if (smbProgress.phase == SmbIndexPhase.ENRICHING && smbProgress.totalToEnrich > 0) {
+                            LinearProgressIndicator(
+                                progress = {
+                                    (smbProgress.enrichedItems.toFloat() / smbProgress.totalToEnrich.toFloat())
+                                        .coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                color = tokens.colors.accent,
+                                trackColor = tokens.colors.surface,
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                color = tokens.colors.accent,
+                                trackColor = tokens.colors.surface,
+                            )
+                        }
+                    }
                 }
             }
         }

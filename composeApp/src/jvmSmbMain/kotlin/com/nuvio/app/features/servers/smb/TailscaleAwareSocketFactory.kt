@@ -46,7 +46,7 @@ internal class TailscaleAwareSocketFactory(
 
         var directSocket: Socket? = null
         val directErr: IOException = try {
-            directSocket = Socket()
+            directSocket = Socket().apply { tcpNoDelay = true }
             directSocket.connect(InetSocketAddress(host, port), directConnectTimeoutMs)
             return directSocket
         } catch (err: IOException) {

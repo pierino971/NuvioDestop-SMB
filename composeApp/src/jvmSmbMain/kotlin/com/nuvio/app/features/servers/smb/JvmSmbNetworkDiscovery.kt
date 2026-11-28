@@ -2,16 +2,16 @@ package com.nuvio.app.features.servers.smb
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.net.DatagramPacket
@@ -21,7 +21,9 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.MulticastSocket
 import java.net.NetworkInterface
-import java.net.Socket
+import java.nio.channels.SelectionKey
+import java.nio.channels.Selector
+import java.nio.channels.SocketChannel
 import java.util.concurrent.ConcurrentHashMap
 
 internal class JvmSmbNetworkDiscovery(
@@ -61,39 +63,59 @@ internal class JvmSmbNetworkDiscovery(
         trySend(sortedSnapshot(discovered.values))
     }
 
-    private fun runMdnsDiscovery(
+    private suspend fun runMdnsDiscovery(
         timeoutMs: Long,
         onServer: (DiscoveredSmbServer) -> Unit,
     ) {
         val releaseLock = acquireMulticastLock()
+        val job = currentCoroutineContext()[Job]
+        var unicastSocketRef: DatagramSocket? = null
+        var multicastSocketRef: MulticastSocket? = null
+        val cancelHandle = job?.invokeOnCompletion {
+            runCatching { unicastSocketRef?.close() }
+            runCatching { multicastSocketRef?.close() }
+        }
         try {
             val mdnsGroup = runCatching { InetAddress.getByName(MDNS_GROUP_IP) }.getOrNull() ?: return
             val quQuery = buildMdnsPtrQuery(unicastResponse = true)
             val qmQuery = buildMdnsPtrQuery(unicastResponse = false)
 
             DatagramSocket().use { unicastSocket ->
-                unicastSocket.soTimeout = 350
+                unicastSocketRef = unicastSocket
+                unicastSocket.soTimeout = MDNS_POLL_MS
                 runCatching { unicastSocket.send(DatagramPacket(quQuery, quQuery.size, mdnsGroup, MDNS_PORT)) }
 
                 val multicastSocket = runCatching {
                     MulticastSocket(MDNS_PORT).apply {
                         reuseAddress = true
-                        soTimeout = 350
+                        soTimeout = MDNS_POLL_MS
                         @Suppress("DEPRECATION")
                         joinGroup(mdnsGroup)
-                        send(DatagramPacket(qmQuery, qmQuery.size, mdnsGroup, MDNS_PORT))
+                        val physicalIfaces = activeIpv4Interfaces().filterNot { it.second }
+                        if (physicalIfaces.isNotEmpty()) {
+                            for ((iface, _) in physicalIfaces) {
+                                runCatching {
+                                    networkInterface = iface
+                                    send(DatagramPacket(qmQuery, qmQuery.size, mdnsGroup, MDNS_PORT))
+                                }
+                            }
+                        } else {
+                            send(DatagramPacket(qmQuery, qmQuery.size, mdnsGroup, MDNS_PORT))
+                        }
                     }
                 }.getOrNull()
+                multicastSocketRef = multicastSocket
 
                 val deadline = System.currentTimeMillis() + timeoutMs
                 val buf = ByteArray(4096)
                 val packet = DatagramPacket(buf, buf.size)
 
-                while (System.currentTimeMillis() < deadline) {
+                while (currentCoroutineContext().isActive && System.currentTimeMillis() < deadline) {
                     runCatching {
                         unicastSocket.receive(packet)
                         emitMdnsPacket(buf, packet.length, packet.address, onServer)
                     }
+                    if (!currentCoroutineContext().isActive) break
                     if (multicastSocket != null) {
                         runCatching {
                             multicastSocket.receive(packet)
@@ -108,6 +130,7 @@ internal class JvmSmbNetworkDiscovery(
         } catch (_: Throwable) {
             // mDNS is best-effort alongside LAN scan
         } finally {
+            cancelHandle?.dispose()
             releaseLock()
         }
     }
@@ -124,12 +147,15 @@ internal class JvmSmbNetworkDiscovery(
         }
     }
 
+    /**
+     * Uses a single non-blocking NIO [Selector] per wave so an entire /24 subnet is probed
+     * in ~300-600ms without blocking dozens of `Dispatchers.IO` threads.
+     */
     private suspend fun runLanScanAndNetbiosDiscovery(
         onServer: (DiscoveredSmbServer) -> Unit,
     ) = coroutineScope {
         val subnets = findCandidateSubnets()
         if (subnets.isEmpty()) return@coroutineScope
-        val semaphore = Semaphore(LAN_PROBE_CONCURRENCY)
 
         val candidates = buildList {
             for ((prefix, localLastOctet) in subnets) {
@@ -140,10 +166,12 @@ internal class JvmSmbNetworkDiscovery(
             }
         }
 
-        candidates.map { ip ->
-            async(Dispatchers.IO) {
-                val reachable = semaphore.withPermit { probeTcpPort(ip, SMB_DEFAULT_PORT, SMB_PROBE_TIMEOUT_MS) }
-                if (!reachable) return@async
+        val nameJobs = mutableListOf<kotlinx.coroutines.Deferred<Unit>>()
+
+        for (batch in candidates.chunked(LAN_SELECTOR_BATCH_SIZE)) {
+            if (!currentCoroutineContext().isActive) break
+            val openIps = probeBatchNonBlocking(batch, SMB_DEFAULT_PORT, LAN_WAVE_TIMEOUT_MS)
+            for (ip in openIps) {
                 onServer(
                     DiscoveredSmbServer(
                         host = ip,
@@ -152,38 +180,88 @@ internal class JvmSmbNetworkDiscovery(
                         sources = setOf(SmbDiscoverySource.LAN_SCAN),
                     ),
                 )
-                val nbName = queryNetbiosName(ip)
-                if (!nbName.isNullOrBlank()) {
-                    onServer(
-                        DiscoveredSmbServer(
-                            host = ip,
-                            port = SMB_DEFAULT_PORT,
-                            name = nbName,
-                            sources = setOf(SmbDiscoverySource.NETBIOS, SmbDiscoverySource.LAN_SCAN),
-                        ),
-                    )
-                    return@async
-                }
-                val rdnsName = runCatching {
-                    val hostName = InetAddress.getByName(ip).canonicalHostName
-                    if (hostName.isNotBlank() && hostName != ip) {
-                        hostName.substringBefore('.')
-                    } else {
-                        null
+                nameJobs += async(Dispatchers.IO) {
+                    val nbName = queryNetbiosName(ip)
+                    if (!nbName.isNullOrBlank()) {
+                        onServer(
+                            DiscoveredSmbServer(
+                                host = ip,
+                                port = SMB_DEFAULT_PORT,
+                                name = nbName,
+                                sources = setOf(SmbDiscoverySource.NETBIOS, SmbDiscoverySource.LAN_SCAN),
+                            ),
+                        )
                     }
-                }.getOrNull()
-                if (!rdnsName.isNullOrBlank()) {
-                    onServer(
-                        DiscoveredSmbServer(
-                            host = ip,
-                            port = SMB_DEFAULT_PORT,
-                            name = rdnsName,
-                            sources = setOf(SmbDiscoverySource.LAN_SCAN),
-                        ),
-                    )
                 }
             }
-        }.awaitAll()
+        }
+
+        withTimeoutOrNull(NBSTAT_TIMEOUT_MS + 150L) {
+            nameJobs.awaitAll()
+        }
+    }
+
+    private suspend fun probeBatchNonBlocking(
+        ips: List<String>,
+        port: Int,
+        waveTimeoutMs: Long,
+    ): List<String> {
+        val selector = runCatching { Selector.open() }.getOrNull() ?: return emptyList()
+        val channels = ArrayList<SocketChannel>(ips.size)
+        val reachable = mutableListOf<String>()
+        try {
+            for (ip in ips) {
+                if (!currentCoroutineContext().isActive) break
+                runCatching {
+                    val channel = SocketChannel.open()
+                    channel.configureBlocking(false)
+                    channels += channel
+                    val connectedNow = channel.connect(InetSocketAddress(ip, port))
+                    if (connectedNow) {
+                        reachable += ip
+                        runCatching { channel.close() }
+                    } else {
+                        channel.register(selector, SelectionKey.OP_CONNECT, ip)
+                    }
+                }
+            }
+
+            val deadline = System.currentTimeMillis() + waveTimeoutMs
+            while (currentCoroutineContext().isActive) {
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining <= 0L) break
+                val pendingKeys = selector.keys().count { it.isValid }
+                if (pendingKeys == 0) break
+
+                val ready = selector.select(remaining.coerceAtMost(SELECTOR_POLL_MS))
+                if (ready <= 0) continue
+
+                val iter = selector.selectedKeys().iterator()
+                while (iter.hasNext()) {
+                    val key = iter.next()
+                    iter.remove()
+                    if (!key.isValid) continue
+                    val channel = key.channel() as? SocketChannel ?: continue
+                    val ip = key.attachment() as? String ?: continue
+                    val connected = runCatching { channel.finishConnect() }.getOrDefault(false)
+                    if (connected) {
+                        reachable += ip
+                    }
+                    key.cancel()
+                    runCatching { channel.close() }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // Return whatever hosts already connected
+        } finally {
+            for (channel in channels) {
+                runCatching { channel.close() }
+            }
+            runCatching { selector.close() }
+        }
+        return reachable
     }
 
     private data class CandidateSubnet(
@@ -192,14 +270,23 @@ internal class JvmSmbNetworkDiscovery(
         val priority: Int,
     )
 
-    private fun findCandidateSubnets(): List<CandidateSubnet> {
+    private fun activeIpv4Interfaces(): List<Pair<NetworkInterface, Boolean>> {
         val interfaces = runCatching { NetworkInterface.getNetworkInterfaces()?.toList() }.getOrNull().orEmpty()
-        val found = mutableListOf<CandidateSubnet>()
-        for (iface in interfaces) {
+        return interfaces.mapNotNull { iface ->
             val isUp = runCatching { iface.isUp && !iface.isLoopback && !iface.isPointToPoint }.getOrDefault(false)
-            if (!isUp) continue
+            if (!isUp) return@mapNotNull null
+            val hasSiteLocalV4 = runCatching { iface.inetAddresses.toList() }.getOrNull().orEmpty()
+                .any { addr -> addr is Inet4Address && addr.isSiteLocalAddress && !addr.isLoopbackAddress }
+            if (!hasSiteLocalV4) return@mapNotNull null
             val ifaceName = iface.name.lowercase()
             val virtual = VIRTUAL_INTERFACE_PREFIXES.any { ifaceName.startsWith(it) }
+            iface to virtual
+        }
+    }
+
+    private fun findCandidateSubnets(): List<CandidateSubnet> {
+        val found = mutableListOf<CandidateSubnet>()
+        for ((iface, virtual) in activeIpv4Interfaces()) {
             val addrs = runCatching { iface.inetAddresses.toList() }.getOrNull().orEmpty()
             for (addr in addrs) {
                 val v4 = addr as? Inet4Address ?: continue
@@ -210,19 +297,10 @@ internal class JvmSmbNetworkDiscovery(
                 found += CandidateSubnet(prefix = prefix, localOctet = localOctet, priority = if (virtual) 1 else 0)
             }
         }
-        return found
-            .sortedBy { it.priority }
-            .distinctBy { it.prefix }
-            .take(MAX_SUBNETS_TO_SCAN)
+        val distinct = found.sortedBy { it.priority }.distinctBy { it.prefix }
+        val physicalOnly = distinct.filter { it.priority == 0 }
+        return (if (physicalOnly.isNotEmpty()) physicalOnly else distinct).take(MAX_SUBNETS_TO_SCAN)
     }
-
-    private fun probeTcpPort(host: String, port: Int, timeoutMs: Int): Boolean =
-        runCatching {
-            Socket().use { socket ->
-                socket.connect(InetSocketAddress(host, port), timeoutMs)
-            }
-            true
-        }.getOrDefault(false)
 
     private fun queryNetbiosName(host: String): String? =
         runCatching {
@@ -255,13 +333,15 @@ internal class JvmSmbNetworkDiscovery(
     companion object {
         private const val MDNS_GROUP_IP = "224.0.0.251"
         private const val MDNS_PORT = 5353
+        private const val MDNS_POLL_MS = 150
         private const val NBNS_PORT = 137
-        private const val SMB_PROBE_TIMEOUT_MS = 350
-        private const val NBSTAT_TIMEOUT_MS = 250
-        private const val LAN_PROBE_CONCURRENCY = 48
+        private const val LAN_WAVE_TIMEOUT_MS = 320L
+        private const val SELECTOR_POLL_MS = 40L
+        private const val LAN_SELECTOR_BATCH_SIZE = 128
+        private const val NBSTAT_TIMEOUT_MS = 200
         private const val MAX_SUBNETS_TO_SCAN = 2
         private val IPV4_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
-        private val VIRTUAL_INTERFACE_PREFIXES = listOf("docker", "veth", "br-", "vmnet", "vboxnet", "utun", "tun", "tap", "wg")
+        private val VIRTUAL_INTERFACE_PREFIXES = listOf("docker", "veth", "br-", "vmnet", "vboxnet", "utun", "tun", "tap", "wg", "tailscale")
     }
 }
 
