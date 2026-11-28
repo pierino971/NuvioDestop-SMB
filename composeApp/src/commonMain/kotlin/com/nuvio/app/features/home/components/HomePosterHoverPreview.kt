@@ -56,7 +56,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -381,10 +381,17 @@ private fun HomePosterHoverPreviewActiveHost(
                     modifier = Modifier
                         .platformTouchScroll()
                         .hoverable(previewInteractionSource)
-                        .onPointerEvent(PointerEventType.Scroll) {
-                            onPreviewDismissedByScrollChange(true)
-                            previewVisible = false
-                            onPopupMountedChange(false)
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    if (event.type == PointerEventType.Scroll) {
+                                        onPreviewDismissedByScrollChange(true)
+                                        previewVisible = false
+                                        onPopupMountedChange(false)
+                                    }
+                                }
+                            }
                         },
                     onClick = onClick,
                     onLongClick = onLongClick,
