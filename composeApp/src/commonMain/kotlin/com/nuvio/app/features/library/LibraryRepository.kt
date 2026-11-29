@@ -15,6 +15,7 @@ import com.nuvio.app.features.library.sync.librarySnapshotPageSize
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.core.poster.CustomPosterUrlRepository
 import com.nuvio.app.features.servers.ServerItemRef
+import com.nuvio.app.features.servers.smb.SmbFilenameParser
 import com.nuvio.app.features.tracking.TrackingLibraryProvider
 import com.nuvio.app.features.tracking.TrackingLibraryTab
 import com.nuvio.app.features.tracking.TrackingLibraryTabKind
@@ -743,8 +744,9 @@ object LibraryRepository {
             return
         }
 
-        val items = localSnapshot.items
-            .sortedByDescending { it.savedAtEpochMs }
+        val items = deduplicateServerLibraryItems(
+            localSnapshot.items.sortedByDescending { it.savedAtEpochMs },
+        )
         val sections = items
             .groupBy { it.type }
             .map { (type, typeItems) ->
@@ -840,9 +842,63 @@ internal fun mergeProviderAndLocalServerItems(
     localServerItems: List<LibraryItem>,
 ): List<LibraryItem> {
     if (localServerItems.isEmpty()) return providerItems
+    val dedupedServerItems = deduplicateServerLibraryItems(localServerItems)
     val existingKeys = providerItems.mapTo(mutableSetOf()) { libraryItemKey(it.id, it.type) }
-    val extras = localServerItems.filterNot { libraryItemKey(it.id, it.type) in existingKeys }
+    val extras = dedupedServerItems.filterNot { libraryItemKey(it.id, it.type) in existingKeys }
     return if (extras.isEmpty()) providerItems else providerItems + extras
+}
+
+internal fun deduplicateServerLibraryItems(items: List<LibraryItem>): List<LibraryItem> {
+    if (items.size <= 1) return items
+    fun richnessScore(item: LibraryItem): Int =
+        (if (!item.poster.isNullOrBlank()) 4 else 0) +
+            (if (!item.banner.isNullOrBlank()) 2 else 0) +
+            (if (item.tmdbId != null) 2 else 0) +
+            (if (!item.imdbId.isNullOrBlank()) 2 else 0) +
+            (if (!item.description.isNullOrBlank()) 1 else 0)
+
+    fun sameServerLogicalItem(a: LibraryItem, b: LibraryItem): Boolean {
+        val typeA = a.type.trim().lowercase()
+        val typeB = b.type.trim().lowercase()
+        if (typeA != typeB) return false
+        if (a.tmdbId != null && b.tmdbId != null && a.tmdbId != b.tmdbId) return false
+        if (!a.imdbId.isNullOrBlank() && !b.imdbId.isNullOrBlank() && !a.imdbId.equals(b.imdbId, ignoreCase = true)) {
+            return false
+        }
+        if ((a.tmdbId != null && a.tmdbId == b.tmdbId) ||
+            (!a.imdbId.isNullOrBlank() && a.imdbId.equals(b.imdbId, ignoreCase = true))
+        ) {
+            return true
+        }
+        if (typeA == "series") {
+            val normA = SmbFilenameParser.normalizeTitleKey(SmbFilenameParser.stripSeasonMarkersFromShowTitle(a.name))
+            val normB = SmbFilenameParser.normalizeTitleKey(SmbFilenameParser.stripSeasonMarkersFromShowTitle(b.name))
+            if (normA.isNotEmpty() && normA == normB) return true
+        }
+        return false
+    }
+
+    val result = ArrayList<LibraryItem>(items.size)
+    val serverIndices = mutableListOf<Int>()
+    for (item in items) {
+        if (!ServerItemRef.isServerId(item.id)) {
+            result += item
+            continue
+        }
+        val matchIdx = serverIndices.firstOrNull { idx -> sameServerLogicalItem(result[idx], item) }
+        if (matchIdx == null) {
+            serverIndices += result.size
+            result += item
+        } else {
+            val existing = result[matchIdx]
+            val existingScore = richnessScore(existing)
+            val candidateScore = richnessScore(item)
+            if (candidateScore > existingScore || (candidateScore == existingScore && item.savedAtEpochMs > existing.savedAtEpochMs)) {
+                result[matchIdx] = item
+            }
+        }
+    }
+    return result
 }
 
 internal fun mergeProviderAndLocalServerSections(
@@ -867,7 +923,7 @@ internal fun mergeProviderAndLocalServerSections(
             LibrarySection(
                 type = type,
                 displayTitle = type.toLibraryDisplayTitle(),
-                items = items.sortedByDescending { it.savedAtEpochMs },
+                items = deduplicateServerLibraryItems(items.sortedByDescending { it.savedAtEpochMs }),
             )
         }
         .sortedBy { it.displayTitle }

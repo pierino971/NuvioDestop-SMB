@@ -8,7 +8,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 internal const val SMB_DEFAULT_PORT = 445
-internal const val SMB_INDEX_VERSION = 1
+internal const val SMB_INDEX_VERSION = 2
 
 @Serializable
 internal data class SmbLocation(
@@ -427,6 +427,49 @@ internal fun smbContentDedupKey(
     else -> "${SmbFilenameParser.normalizeTitleKey(title)}|${year ?: ""}"
 }
 
+internal fun smbSeriesDedupKey(
+    ids: SmbExternalIds,
+    title: String,
+): String = when {
+    ids.tmdb != null -> "tmdb:${ids.tmdb}"
+    ids.tvdb != null -> "tvdb:${ids.tvdb}"
+    ids.imdb != null -> "imdb:${ids.imdb.lowercase()}"
+    else -> {
+        val clean = SmbFilenameParser.stripSeasonMarkersFromShowTitle(title)
+        "title:${SmbFilenameParser.normalizeTitleKey(clean)}"
+    }
+}
+
+internal fun smbSeriesCanMerge(
+    aIds: SmbExternalIds,
+    aTitle: String,
+    aYear: Int?,
+    aSeasons: Set<Int>,
+    bIds: SmbExternalIds,
+    bTitle: String,
+    bYear: Int?,
+    bSeasons: Set<Int>,
+): Boolean {
+    if (aIds.tmdb != null && bIds.tmdb != null && aIds.tmdb != bIds.tmdb) return false
+    if (aIds.tvdb != null && bIds.tvdb != null && aIds.tvdb != bIds.tvdb) return false
+    if (aIds.imdb != null && bIds.imdb != null && !aIds.imdb.equals(bIds.imdb, ignoreCase = true)) return false
+
+    if ((aIds.tmdb != null && aIds.tmdb == bIds.tmdb) ||
+        (aIds.tvdb != null && aIds.tvdb == bIds.tvdb) ||
+        (aIds.imdb != null && aIds.imdb.equals(bIds.imdb, ignoreCase = true))
+    ) {
+        return true
+    }
+
+    val normA = SmbFilenameParser.normalizeTitleKey(SmbFilenameParser.stripSeasonMarkersFromShowTitle(aTitle))
+    val normB = SmbFilenameParser.normalizeTitleKey(SmbFilenameParser.stripSeasonMarkersFromShowTitle(bTitle))
+    if (normA.isEmpty() || normA != normB) return false
+    if (aYear == null || bYear == null || aYear == bYear) return true
+    // Same show title with disjoint seasons (e.g. Season 1 (2020) + Season 2 (2022)) belongs to the same series;
+    // overlapping seasons with different years (e.g. The Office 2001 S01 vs 2005 S01) remain distinct.
+    return aSeasons.isNotEmpty() && bSeasons.isNotEmpty() && aSeasons.intersect(bSeasons).isEmpty()
+}
+
 internal fun smbPathsOverlap(pathA: String, pathB: String): Boolean {
     val a = normalizeSmbRelativePath(pathA).lowercase()
     val b = normalizeSmbRelativePath(pathB).lowercase()
@@ -616,7 +659,7 @@ internal data class SmbConnectionIndex(
                 }
             }
             lib.series.forEach { show ->
-                val showKey = smbContentDedupKey(show.externalIds, show.displayTitle, show.displayYear)
+                val showKey = smbSeriesDedupKey(show.externalIds, show.displayTitle)
                 seenSeries += showKey
                 show.episodes.forEach { ep ->
                     seenEpisodes += "$showKey|s${ep.season}e${ep.episode}"

@@ -1166,6 +1166,161 @@ class SmbProviderIntegrationTest {
         assertEquals(1, restartedProvider.summaries.value[conn.id]?.fileCount)
     }
 
+    @Test
+    fun unitesSplitSeasonFoldersAndDifferentSeasonYearsIntoSingleSeries() = runTest {
+        val transport = FakeSmbTransport(
+            files = linkedMapOf(
+                "TV Shows/Dark (2017) - Season 1/Dark.S01E01.mkv" to FakeFile(size = 2_000_000_000L),
+                "TV Shows/Dark (2019) - Season 2/Dark.S02E01.mkv" to FakeFile(size = 2_000_000_000L),
+                "TV Shows/The Office (2001)/Season 01/S01E01.mkv" to FakeFile(size = 1_000_000_000L),
+                "TV Shows/The Office (2005)/Season 01/S01E01.mkv" to FakeFile(size = 1_000_000_000L),
+            ),
+        )
+        val storage = mutableMapOf<String, String>()
+        val provider = SmbProvider(
+            transport = transport,
+            enricher = SmbMetadataEnricher(apiKeyProvider = { "" }),
+            indexStorageRead = storage::get,
+            indexStorageWrite = { k, v -> if (v == null) storage.remove(k) else storage[k] = v },
+            indexStorageClear = storage::clear,
+        )
+        val conn = com.nuvio.app.features.servers.ServerConnection(
+            id = "c-split-seasons",
+            providerId = SmbProvider.ID,
+            name = "NAS · TV",
+            address = "smb://nas.local/Media",
+            remoteServerId = "smb://nas.local/Media",
+            remoteUserId = "guest",
+            userName = "Guest",
+            credentialRef = "k-split-seasons",
+            libraries = listOf(ServerLibrary("TV Shows", "TV Shows", ServerMediaKind.SERIES, selected = true)),
+        )
+        val session = ServerSession(conn, SmbCredentials(guest = true).encode())
+
+        val page = provider.libraryPage(session, conn.libraries.first(), start = 0, limit = 20)
+        val darkItems = page.items.filter { it.preview.name.equals("Dark", ignoreCase = true) }
+        val officeItems = page.items.filter { it.preview.name.equals("The Office", ignoreCase = true) }
+
+        assertEquals(1, darkItems.size)
+        assertEquals(2, officeItems.size)
+
+        val darkId = ServerItemRef.parse(darkItems.single().preview.id)!!.itemId
+        val darkDetails = provider.details(session, darkId)
+        assertEquals(listOf(1 to 1, 2 to 1), darkDetails.meta.videos.map { it.season to it.episode })
+    }
+
+    @Test
+    fun mergesPostEnrichmentLocalizedAndEnglishSeriesBySharedTmdbId() = runTest {
+        val transport = FakeSmbTransport(
+            files = linkedMapOf(
+                "TV Shows/La Casa di Carta/S01E01.mkv" to FakeFile(size = 2_000_000_000L),
+                "TV Shows/Money Heist/S02E01.mkv" to FakeFile(size = 2_000_000_000L),
+            ),
+        )
+        val enricher = SmbMetadataEnricher(
+            httpGet = { url ->
+                when {
+                    "search/tv" in url -> """{"results": [{"id": 71446, "name": "Money Heist", "original_name": "La Casa di Carta", "first_air_date": "2017-05-02", "popularity": 90.0}]}"""
+                    "tv/71446/season/" in url -> """{"episodes": []}"""
+                    "tv/71446" in url -> """{"id": 71446, "name": "Money Heist", "original_name": "La Casa di Carta", "first_air_date": "2017-05-02", "status": "Ended", "poster_path": "/lcdp.jpg"}"""
+                    else -> """{"results": []}"""
+                }
+            },
+            apiKeyProvider = { "test-tmdb-key" },
+            languageProvider = { "en" },
+        )
+        val storage = mutableMapOf<String, String>()
+        val provider = SmbProvider(
+            transport = transport,
+            enricher = enricher,
+            indexStorageRead = storage::get,
+            indexStorageWrite = { k, v -> if (v == null) storage.remove(k) else storage[k] = v },
+            indexStorageClear = storage::clear,
+        )
+        val conn = com.nuvio.app.features.servers.ServerConnection(
+            id = "c-tmdb-merge",
+            providerId = SmbProvider.ID,
+            name = "NAS · TV",
+            address = "smb://nas.local/Media",
+            remoteServerId = "smb://nas.local/Media",
+            remoteUserId = "guest",
+            userName = "Guest",
+            credentialRef = "k-tmdb-merge",
+            libraries = listOf(ServerLibrary("TV Shows", "TV Shows", ServerMediaKind.SERIES, selected = true)),
+        )
+        val session = ServerSession(conn, SmbCredentials(guest = true).encode())
+
+        val page = provider.libraryPage(session, conn.libraries.first(), start = 0, limit = 20)
+        assertEquals(1, page.items.size)
+        val mergedId = ServerItemRef.parse(page.items.single().preview.id)!!.itemId
+        val details = provider.details(session, mergedId)
+        assertEquals(listOf(1 to 1, 2 to 1), details.meta.videos.map { it.season to it.episode })
+    }
+
+    @Test
+    fun unitesSeriesSeasonsAcrossDifferentLibrariesAndConnections() = runTest {
+        val transport = FakeSmbTransport(
+            files = linkedMapOf(),
+            filesByHost = mapOf(
+                "nas1.local" to linkedMapOf(
+                    "TV/Severance/Season 01/S01E01.mkv" to FakeFile(size = 2_000_000_000L),
+                ),
+                "nas2.local" to linkedMapOf(
+                    "TV/Severance/Season 02/S02E01.mkv" to FakeFile(size = 2_000_000_000L),
+                ),
+            ),
+        )
+        val storage = mutableMapOf<String, String>()
+        val provider = SmbProvider(
+            transport = transport,
+            enricher = SmbMetadataEnricher(apiKeyProvider = { "" }),
+            indexStorageRead = storage::get,
+            indexStorageWrite = { k, v -> if (v == null) storage.remove(k) else storage[k] = v },
+            indexStorageClear = storage::clear,
+        )
+        ServerProviders.registered.removeAll { it.id == SmbProvider.ID }
+        ServerProviders.registered += provider
+
+        val conn1 = ServerRepository.connect(provider) {
+            provider.signIn(
+                address = "smb://nas1.local/Disk1",
+                username = "",
+                password = "",
+                domain = "",
+                guest = true,
+                displayName = "NAS1 · Disk1",
+                customFolders = listOf(SmbFolderConfig("TV", "TV", ServerMediaKind.SERIES, selected = true)),
+            )
+        }
+        installedConnectionIds += conn1.id
+
+        val conn2 = ServerRepository.connect(provider) {
+            provider.signIn(
+                address = "smb://nas2.local/Disk2",
+                username = "",
+                password = "",
+                domain = "",
+                guest = true,
+                displayName = "NAS2 · Disk2",
+                customFolders = listOf(SmbFolderConfig("TV", "TV", ServerMediaKind.SERIES, selected = true)),
+            )
+        }
+        installedConnectionIds += conn2.id
+
+        provider.reindex(conn2.id)
+        provider.reindex(conn1.id)
+
+        val session1 = ServerRepository.session(conn1.id)!!
+        val page1 = provider.libraryPage(session1, conn1.libraries.first(), start = 0, limit = 20)
+        assertEquals(1, page1.items.size)
+        val seriesId1 = ServerItemRef.parse(page1.items.single().preview.id)!!.itemId
+
+        val unitedDetails = provider.details(session1, seriesId1)
+        assertEquals(listOf(1 to 1, 2 to 1), unitedDetails.meta.videos.map { it.season to it.episode })
+        assertEquals(conn1.id, ServerItemRef.parse(unitedDetails.meta.videos[0].id)?.connectionId)
+        assertEquals(conn2.id, ServerItemRef.parse(unitedDetails.meta.videos[1].id)?.connectionId)
+    }
+
     private data class FakeFile(
         val size: Long = 1024L,
         val modifiedMs: Long = 1_700_000_000_000L,
@@ -1174,7 +1329,11 @@ class SmbProviderIntegrationTest {
 
     private class FakeSmbTransport(
         val files: LinkedHashMap<String, FakeFile>,
+        val filesByHost: Map<String, LinkedHashMap<String, FakeFile>> = emptyMap(),
     ) : SmbTransport {
+        private fun filesFor(location: SmbLocation): Map<String, FakeFile> =
+            filesByHost[location.host] ?: files
+
         override val isSupported: Boolean = true
         var listCalls: Int = 0
         val activeStreams = mutableMapOf<String, String>()
@@ -1194,7 +1353,7 @@ class SmbProviderIntegrationTest {
             val dirs = linkedSetOf<String>()
             val entries = mutableListOf<SmbFileEntry>()
 
-            for ((path, file) in files) {
+            for ((path, file) in filesFor(location)) {
                 if (prefixSlash.isNotEmpty() && !path.startsWith(prefixSlash)) continue
                 val remainder = path.removePrefix(prefixSlash)
                 val slash = remainder.indexOf('/')
@@ -1223,7 +1382,7 @@ class SmbProviderIntegrationTest {
             credentials: SmbCredentials,
             relativePath: String,
             maxBytes: Int,
-        ): String? = files[normalizeSmbRelativePath(relativePath)]?.text
+        ): String? = filesFor(location)[normalizeSmbRelativePath(relativePath)]?.text
 
         override suspend fun openStreamUrl(
             connectionId: String,

@@ -1,6 +1,7 @@
 package com.nuvio.app.features.servers.smb
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.library.LibraryRepository
 import com.nuvio.app.features.servers.ServerCandidate
@@ -391,14 +392,14 @@ internal class SmbProvider(
         // Check series (and lazily enrich episode metadata via TMDB if configured)
         index.libraries.values.forEach { lib ->
             lib.series.firstOrNull { it.id == itemId }?.let { series ->
-                return buildSeriesDetails(session, lib, series)
+                return buildSeriesDetails(session, lib, series, index)
             }
         }
 
         // Check individual episode IDs (e.g., if details requested on an episode ref)
         index.libraries.values.forEach { lib ->
             lib.series.firstOrNull { series -> series.episodes.any { it.id == itemId } }?.let { series ->
-                return buildSeriesDetails(session, lib, series)
+                return buildSeriesDetails(session, lib, series, index)
             }
         }
 
@@ -409,6 +410,7 @@ internal class SmbProvider(
         session: ServerSession,
         library: SmbIndexedLibrary,
         series: SmbIndexedSeries,
+        index: SmbConnectionIndex,
     ): ServerItemDetails {
         val enriched = enrichSeriesEpisodesIfNeeded(session, library, series)
         val artPaths = listOfNotNull(
@@ -416,7 +418,101 @@ internal class SmbProvider(
             enriched.localBackdropPath.takeIf { enriched.metadata.backdropUrl == null },
             enriched.localLogoPath.takeIf { enriched.metadata.logoUrl == null },
         )
-        return mapperFor(session, artPaths).seriesDetails(enriched)
+        val baseDetails = mapperFor(session, artPaths).seriesDetails(enriched)
+
+        val primaryIds = enriched.externalIds
+        val primaryTitle = enriched.displayTitle
+        val primaryYear = enriched.displayYear
+        val combinedSeasons = enriched.episodes.mapTo(mutableSetOf()) { it.season }
+
+        val episodeByKey = linkedMapOf<Pair<Int?, Int?>, MetaVideo>()
+        fun absorbVideos(videos: List<MetaVideo>) {
+            for (video in videos) {
+                val key = video.season to video.episode
+                val existing = episodeByKey[key]
+                if (existing == null || (!existing.available && video.available)) {
+                    episodeByKey[key] = video
+                }
+            }
+        }
+        absorbVideos(baseDetails.meta.videos)
+
+        // Unite matching series seasons spread across other selected libraries of this SMB connection.
+        val selectedLibIds = session.connection.selectedLibraries.mapTo(mutableSetOf()) { it.id }
+        val otherLibsOnConnection = index.libraries.values.filter { otherLib ->
+            otherLib.libraryId != library.libraryId &&
+                (selectedLibIds.isEmpty() || otherLib.libraryId in selectedLibIds) &&
+                otherLib.kind != ServerMediaKind.MOVIE
+        }
+        for (otherLib in otherLibsOnConnection) {
+            for (otherShow in otherLib.series) {
+                val otherSeasons = otherShow.episodes.mapTo(mutableSetOf()) { it.season }
+                if (!smbSeriesCanMerge(
+                        aIds = primaryIds,
+                        aTitle = primaryTitle,
+                        aYear = primaryYear,
+                        aSeasons = combinedSeasons,
+                        bIds = otherShow.externalIds,
+                        bTitle = otherShow.displayTitle,
+                        bYear = otherShow.displayYear,
+                        bSeasons = otherSeasons,
+                    )
+                ) {
+                    continue
+                }
+                val otherEnriched = enrichSeriesEpisodesIfNeeded(session, otherLib, otherShow)
+                val otherMapper = mapperFor(session)
+                absorbVideos(otherEnriched.episodes.map(otherMapper::episodeVideo))
+                combinedSeasons += otherSeasons
+            }
+        }
+
+        // Unite matching series seasons spread across other enabled SMB connections/shares using cached indexes.
+        val otherConnections = ServerRepository.enabledConnections().filter {
+            it.providerId == ID && it.id != session.connection.id
+        }
+        for (otherConn in otherConnections) {
+            val otherIndex = synchronized(lock) { memoryIndexes[otherConn.id] }
+                ?: loadIndexFromCache(otherConn.id)
+                ?: continue
+            val otherSelectedIds = otherConn.selectedLibraries.mapTo(mutableSetOf()) { it.id }
+            val otherLibs = if (otherSelectedIds.isNotEmpty()) {
+                otherIndex.libraries.filterKeys { it in otherSelectedIds }.values
+            } else {
+                otherIndex.libraries.values
+            }
+            val otherMapper = SmbMapper(otherConn.id)
+            for (otherLib in otherLibs) {
+                if (otherLib.kind == ServerMediaKind.MOVIE) continue
+                for (otherShow in otherLib.series) {
+                    val otherSeasons = otherShow.episodes.mapTo(mutableSetOf()) { it.season }
+                    if (!smbSeriesCanMerge(
+                            aIds = primaryIds,
+                            aTitle = primaryTitle,
+                            aYear = primaryYear,
+                            aSeasons = combinedSeasons,
+                            bIds = otherShow.externalIds,
+                            bTitle = otherShow.displayTitle,
+                            bYear = otherShow.displayYear,
+                            bSeasons = otherSeasons,
+                        )
+                    ) {
+                        continue
+                    }
+                    absorbVideos(otherShow.episodes.map(otherMapper::episodeVideo))
+                    combinedSeasons += otherSeasons
+                }
+            }
+        }
+
+        val mergedVideos = episodeByKey.values.sortedWith(
+            compareBy<MetaVideo>({ it.season ?: Int.MAX_VALUE }, { it.episode ?: Int.MAX_VALUE }),
+        )
+        return if (mergedVideos == baseDetails.meta.videos) {
+            baseDetails
+        } else {
+            baseDetails.copy(meta = baseDetails.meta.copy(videos = mergedVideos))
+        }
     }
 
     override suspend fun candidates(session: ServerSession, itemId: String): List<ServerCandidate> {
@@ -866,7 +962,7 @@ internal class SmbProvider(
                     }
                 }
                 lib.series.forEach { show ->
-                    val showKey = smbContentDedupKey(show.externalIds, show.displayTitle, show.displayYear)
+                    val showKey = smbSeriesDedupKey(show.externalIds, show.displayTitle)
                     seenSeries += showKey
                     show.episodes.forEach { ep ->
                         seenEpisodes += "$showKey|s${ep.season}e${ep.episode}"
@@ -999,9 +1095,8 @@ internal class SmbProvider(
             index.libraries[lib.id]?.let { indexed -> lib.kind to indexed }
         }
         val movies = mutableListOf<SmbIndexedMovie>()
-        val series = mutableListOf<SmbIndexedSeries>()
+        val seriesByKey = linkedMapOf<String, SmbIndexedSeries>()
         val seenMovieKeys = mutableSetOf<String>()
-        val seenSeriesKeys = mutableSetOf<String>()
         for ((kind, indexed) in selectedLibs) {
             if (kind != ServerMediaKind.SERIES) {
                 for (movie in indexed.movies) {
@@ -1011,11 +1106,18 @@ internal class SmbProvider(
             }
             if (kind != ServerMediaKind.MOVIE) {
                 for (show in indexed.series) {
-                    val key = smbContentDedupKey(show.externalIds, show.displayTitle, show.displayYear)
-                    if (seenSeriesKeys.add(key)) series += show
+                    val key = smbSeriesDedupKey(show.externalIds, show.displayTitle)
+                    val existing = seriesByKey[key]
+                    if (existing == null ||
+                        (!existing.metadata.tmdbEnriched && show.metadata.tmdbEnriched) ||
+                        (existing.metadata.tmdbEnriched == show.metadata.tmdbEnriched && show.episodes.size > existing.episodes.size)
+                    ) {
+                        seriesByKey[key] = show
+                    }
                 }
             }
         }
+        val series = seriesByKey.values.toList()
         val artPaths = buildList {
             movies.forEach { m ->
                 if (m.metadata.posterUrl == null) m.localPosterPath?.let(::add)

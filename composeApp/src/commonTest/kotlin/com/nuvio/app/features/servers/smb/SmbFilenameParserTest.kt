@@ -247,4 +247,80 @@ class SmbFilenameParserTest {
         assertEquals("zh-tw", zhCode)
         assertEquals("Chinese (Traditional)", zhLabel)
     }
+
+    @Test
+    fun stripsEmbeddedSeasonMarkersAndUnitesSeasonFolderVariants() {
+        val bb1 = SmbFilenameParser.parseMediaFile(
+            relativePath = "Breaking Bad - Season 1/Breaking.Bad.S01E01.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        val bb2 = SmbFilenameParser.parseMediaFile(
+            relativePath = "Breaking Bad - Season 2/Breaking.Bad.S02E01.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertTrue(bb1.isEpisode)
+        assertTrue(bb2.isEpisode)
+        assertEquals("Breaking Bad", bb1.title)
+        assertEquals("Breaking Bad", bb2.title)
+        assertEquals(1, bb1.season)
+        assertEquals(2, bb2.season)
+
+        val dark1 = SmbFilenameParser.parseMediaFile(
+            relativePath = "Dark S01/01 - Secrets.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        val dark2 = SmbFilenameParser.parseMediaFile(
+            relativePath = "Dark S02/01 - Beginnings.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertTrue(dark1.isEpisode)
+        assertTrue(dark2.isEpisode)
+        assertEquals("Dark", dark1.title)
+        assertEquals("Dark", dark2.title)
+        assertEquals(1, dark1.season)
+        assertEquals(2, dark2.season)
+        assertEquals(1, dark1.episode)
+        assertEquals(1, dark2.episode)
+
+        val sev1 = SmbFilenameParser.parseMediaFile(
+            relativePath = "Severance/Season 1 (2022)/S01E01.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        val sev2 = SmbFilenameParser.parseMediaFile(
+            relativePath = "Severance/Season 2 (2025)/S02E01.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertTrue(sev1.isEpisode)
+        assertTrue(sev2.isEpisode)
+        assertEquals("Severance", sev1.title)
+        assertEquals("Severance", sev2.title)
+        assertEquals(1, sev1.season)
+        assertEquals(2, sev2.season)
+
+        val gom1 = SmbFilenameParser.parseMediaFile(
+            relativePath = "Gomorra - Stagione 1/01 - Il clan.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        val gom2 = SmbFilenameParser.parseMediaFile(
+            relativePath = "Gomorra - 2a Stagione/01 - Vita mia.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertTrue(gom1.isEpisode)
+        assertTrue(gom2.isEpisode)
+        assertEquals("Gomorra", gom1.title)
+        assertEquals("Gomorra", gom2.title)
+        assertEquals(1, gom1.season)
+        assertEquals(2, gom2.season)
+
+        val mob = SmbFilenameParser.parseMediaFile(
+            relativePath = "Mob Psycho 100/S01E01.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        val threeBody = SmbFilenameParser.parseMediaFile(
+            relativePath = "3 Body Problem/S01E01.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertEquals("Mob Psycho 100", mob.title)
+        assertEquals("3 Body Problem", threeBody.title)
+    }
 }

@@ -305,6 +305,45 @@ class LibraryRepositoryTest {
         assertEquals(listOf("remote-new"), result.snapshot.items.map { it.id })
     }
 
+    @Test
+    fun `deduplicateServerLibraryItems unites duplicate SMB series across connections`() {
+        val conn1Show = LibraryItem(
+            id = "srv1:conn1:s1",
+            type = "series",
+            name = "Breaking Bad",
+            tmdbId = 1396,
+            poster = null,
+            savedAtEpochMs = 10L,
+        )
+        val conn2Show = LibraryItem(
+            id = "srv1:conn2:s2",
+            type = "series",
+            name = "Breaking Bad",
+            tmdbId = 1396,
+            poster = "https://img/bb.jpg",
+            savedAtEpochMs = 20L,
+        )
+        val traktMovie = libraryItem(id = "tt0133093", type = "movie", savedAtEpochMs = 5L)
+
+        val deduped = deduplicateServerLibraryItems(listOf(conn1Show, conn2Show, traktMovie))
+        assertEquals(listOf("srv1:conn2:s2", "tt0133093"), deduped.map { it.id })
+
+        val splitTitle1 = LibraryItem(
+            id = "srv1:conn1:s3",
+            type = "series",
+            name = "Gomorra - Stagione 1",
+            savedAtEpochMs = 15L,
+        )
+        val splitTitle2 = LibraryItem(
+            id = "srv1:conn2:s4",
+            type = "series",
+            name = "Gomorra - Stagione 2",
+            savedAtEpochMs = 25L,
+        )
+        val dedupedByTitle = deduplicateServerLibraryItems(listOf(splitTitle1, splitTitle2))
+        assertEquals(listOf("srv1:conn2:s4"), dedupedByTitle.map { it.id })
+    }
+
     private fun libraryItem(id: String, savedAtEpochMs: Long, type: String = "movie"): LibraryItem =
         LibraryItem(
             id = id,
