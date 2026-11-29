@@ -45,7 +45,9 @@ import com.nuvio.app.features.servers.smb.SmbIndexPhase
 import com.nuvio.app.features.servers.smb.SmbProvider
 import com.nuvio.app.features.servers.supports
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_cancel
 import nuvio.composeapp.generated.resources.servers_catalog_metadata
@@ -127,8 +129,13 @@ private fun MediaServerSettingsBody(
         (smbProvider ?: SmbProvider.shared).summaries
     }.collectAsStateWithLifecycle()
     val smbProgress = if (smbProvider != null) smbProgressMap[connection.id] else null
-    val smbSummary = remember(smbProvider, connection.id, smbSummariesMap) {
-        smbProvider?.indexSummary(connection.id)
+    val smbSummary = if (smbProvider != null) smbSummariesMap[connection.id] else null
+    LaunchedEffect(connection.id, smbProvider) {
+        if (smbProvider != null && smbSummariesMap[connection.id] == null) {
+            withContext(Dispatchers.Default) {
+                runCatching { smbProvider.indexSummary(connection.id) }
+            }
+        }
     }
     var autoAddToSaved by remember(connection.id, smbProvider) {
         mutableStateOf(smbProvider?.isAutoAddToSavedEnabled(connection.id) ?: true)

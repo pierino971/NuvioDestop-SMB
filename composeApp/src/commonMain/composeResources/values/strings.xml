@@ -2096,10 +2096,11 @@
     <string name="library_update_all_done">All libraries updated.</string>
     <string name="library_update_all_partial">Updated libraries (%1$d source failed).</string>
     <string name="library_clean_confirm_title">Clean library?</string>
-    <string name="library_clean_confirm_message">Remove all locally saved titles from your library and clear cached SMB indexes. Connected servers and cloud accounts stay connected, and you can re-index anytime with Update all.</string>
+    <string name="library_clean_confirm_message">Remove missing or orphaned media server items and clear stale caches. Your Saved library and connected servers stay intact.</string>
     <string name="library_clean_confirm_action">Clean library</string>
     <string name="library_clean_done">Library cleaned (%1$d items removed).</string>
     <string name="library_clean_empty">Library cleaned.</string>
+    <string name="compose_player_stop">Stop</string>
     <string name="library_summary_titles">%1$d titles</string>
     <string name="library_summary_movies">%1$d movies</string>
     <string name="library_summary_series">%1$d series</string>

@@ -43,7 +43,14 @@ internal data class ServerLibraryRef(
     val library: ServerLibrary,
 ) {
     val title: String
-        get() = "${connection.name} · ${library.name}"
+        get() = if (connection.name.equals(library.name, ignoreCase = true) ||
+            connection.name.endsWith(" · ${library.name}", ignoreCase = true) ||
+            connection.name.endsWith(" / ${library.name}", ignoreCase = true)
+        ) {
+            connection.name
+        } else {
+            "${connection.name} · ${library.name}"
+        }
 
     val target: CatalogTarget.Server
         get() = CatalogTarget.Server(connection.id, library.id, library.kind.contentType)

@@ -99,9 +99,20 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
     // While the player is on screen, keyboard arrows and the gamepad drive playback (seek, volume,
     // play/pause, modals) instead of moving focus around the hidden app shell behind it.
     DisposableEffect(runtime, controllerScope) {
-        PlayerControllerBridge.register(controllerScope) { command ->
-            runtime.handlePlayerControllerCommand(command)
-        }
+        PlayerControllerBridge.register(
+            scope = controllerScope,
+            handler = { command -> runtime.handlePlayerControllerCommand(command) },
+            isControlsOrModalOpen = {
+                runtime.controlsVisible ||
+                    runtime.isPanelOpen ||
+                    runtime.showChaptersPanel ||
+                    runtime.showSwitchEngineConfirm ||
+                    runtime.playerControlsPendingP2pSwitch != null ||
+                    runtime.pendingP2pSwitch != null ||
+                    runtime.showNextEpisodeCard ||
+                    runtime.errorMessage != null
+            },
+        )
         ControllerFocusEngine.setPlayerEventHandler { event ->
             when (event) {
                 is ControllerEvent.Navigate -> {

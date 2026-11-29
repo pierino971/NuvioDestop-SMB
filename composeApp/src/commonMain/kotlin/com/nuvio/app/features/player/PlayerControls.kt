@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Stop
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -77,6 +78,7 @@ import com.nuvio.app.core.ui.themePalette
 import com.nuvio.app.core.ui.accentBrush
 import com.nuvio.app.core.ui.appIconPainter
 import com.nuvio.app.core.ui.gradientMask
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.nuvioTypeScale
 import com.nuvio.app.features.streams.StreamBadge
 import nuvio.composeapp.generated.resources.*
@@ -312,6 +314,7 @@ internal fun PlayerControlsShell(
                     resizeMode = resizeMode,
                     onScrubChange = onScrubChange,
                     onScrubFinished = onScrubFinished,
+                    onStopClick = onBack,
                     onResizeModeClick = onResizeModeClick,
                     onSpeedClick = onSpeedClick,
                     onSubtitleClick = onSubtitleClick,
@@ -377,6 +380,7 @@ internal fun PlayerControlsShell(
                         onOpenInExternalPlayer = onOpenInExternalPlayer,
                         onStreamInfoClick = onStreamInfoClick,
                         onSubmitIntroClick = onSubmitIntroClick,
+                        onStopClick = onBack,
                         onInteraction = onInteraction,
                     )
                 }
@@ -572,6 +576,7 @@ internal fun PlayerHeaderIconButton(
             .size(buttonSize)
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.35f))
+            .nuvioFocusBorder(CircleShape, borderWidth = 2.5.dp)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -629,6 +634,7 @@ private fun SideControlButton(
     Box(
         modifier = Modifier
             .clip(CircleShape)
+            .nuvioFocusBorder(CircleShape, borderWidth = 2.5.dp)
             .clickable(onClick = onClick)
             .padding(metrics.sideButtonPadding),
         contentAlignment = Alignment.Center,
@@ -656,6 +662,7 @@ internal fun PlayPauseControlButton(
     Box(
         modifier = Modifier
             .clip(CircleShape)
+            .nuvioFocusBorder(CircleShape, borderWidth = 2.5.dp)
             .clickable(onClick = onClick)
             .padding(metrics.playButtonPadding),
         contentAlignment = Alignment.Center,
@@ -687,6 +694,7 @@ private fun ProgressControls(
     resizeMode: PlayerResizeMode,
     onScrubChange: (Long) -> Unit,
     onScrubFinished: (Long) -> Unit,
+    onStopClick: () -> Unit,
     onResizeModeClick: () -> Unit,
     onSpeedClick: () -> Unit,
     onSubtitleClick: () -> Unit,
@@ -735,6 +743,11 @@ private fun ProgressControls(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    PlayerActionPillButton(
+                        label = stringResource(Res.string.compose_player_stop),
+                        icon = Icons.Rounded.Stop,
+                        onClick = onStopClick,
+                    )
                     PlayerActionPillButton(
                         label = stringResource(resizeMode.labelRes),
                         painter = aspectRatioPainter,
@@ -1020,6 +1033,7 @@ private fun PlayerActionPillButton(
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(22.dp))
+            .nuvioFocusBorder(RoundedCornerShape(22.dp), borderWidth = 2.5.dp)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),

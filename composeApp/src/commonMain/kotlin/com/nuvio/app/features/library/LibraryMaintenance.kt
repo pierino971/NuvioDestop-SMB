@@ -4,6 +4,7 @@ import com.nuvio.app.features.cloud.CloudLibraryRepository
 import com.nuvio.app.features.debrid.DebridSettingsRepository
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.servers.ServerConnection
+import com.nuvio.app.features.servers.ServerItemRef
 import com.nuvio.app.features.servers.ServerMatcher
 import com.nuvio.app.features.servers.ServerProviders
 import com.nuvio.app.features.servers.ServerRepository
@@ -90,6 +91,49 @@ internal suspend fun updateAllLibrarySources(
     return LibraryUpdateAllResult(
         updatedSources = updatedSources,
         failedSources = failedSources,
+    )
+}
+
+/**
+ * Cleans orphaned/missing media server items and stale caches while preserving the user's
+ * Saved library (both manually saved titles and valid indexed items from connected servers).
+ */
+internal suspend fun cleanLibrary(
+    enabledServers: () -> List<ServerConnection> = { ServerRepository.enabledConnections() },
+    pruneOrphanedSavedServerItems: ((ServerItemRef) -> Boolean) -> Int = { predicate ->
+        LibraryRepository.pruneServerItems(predicate)
+    },
+    serverItemCountForConnection: (String) -> Int = { connectionId ->
+        LibraryRepository.serverItemCount(connectionId)
+    },
+    cleanSmbProvider: suspend (List<ServerConnection>) -> Int = { connections ->
+        val smb = (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
+        smb.cleanStaleData(connections)
+    },
+    clearServerMatcher: () -> Unit = { ServerMatcher.shared.clear() },
+    notifyServersUpdated: () -> Unit = { ServerRepository.notifyIndexUpdated() },
+): LibraryCleanResult {
+    val activeConnections = enabledServers()
+    val enabledConnectionIds = activeConnections.mapTo(mutableSetOf()) { it.id }
+    val smbConnections = activeConnections.filter { it.providerId == SmbProvider.ID }
+
+    val prunedOrphans = pruneOrphanedSavedServerItems { ref -> ref.connectionId !in enabledConnectionIds }
+    val beforeCounts = smbConnections.associate { it.id to serverItemCountForConnection(it.id) }
+
+    val cleanedSmbCaches = cleanSmbProvider(activeConnections)
+
+    val prunedMissingSmbItems = smbConnections.sumOf { conn ->
+        val before = beforeCounts[conn.id] ?: 0
+        val after = serverItemCountForConnection(conn.id)
+        (before - after).coerceAtLeast(0)
+    }
+    clearServerMatcher()
+    if (prunedOrphans > 0 || prunedMissingSmbItems > 0 || cleanedSmbCaches > 0) {
+        notifyServersUpdated()
+    }
+    return LibraryCleanResult(
+        removedItems = prunedOrphans + prunedMissingSmbItems,
+        clearedSmbIndexes = cleanedSmbCaches > 0,
     )
 }
 

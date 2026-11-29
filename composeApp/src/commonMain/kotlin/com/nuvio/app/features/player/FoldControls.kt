@@ -148,6 +148,7 @@ internal fun FoldControls(
     val actions = playerControlActions(
         playbackSnapshot = playbackSnapshot,
         resizeMode = resizeMode,
+        onStopClick = onBack,
         onSubtitleClick = onSubtitleClick,
         onAudioClick = onAudioClick,
         onSourcesClick = onSourcesClick,

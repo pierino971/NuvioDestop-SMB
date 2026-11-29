@@ -19,15 +19,17 @@ import (
 	"sync"
 	"time"
 
+	"tailscale.com/ipn"
 	"tailscale.com/tsnet"
 )
 
 type PeerInfo struct {
-	HostName    string `json:"hostName"`
-	DNSName     string `json:"dnsName"`
-	TailscaleIP string `json:"tailscaleIp"`
-	Online      bool   `json:"online"`
-	OS          string `json:"os"`
+	HostName    string   `json:"hostName"`
+	DNSName     string   `json:"dnsName"`
+	TailscaleIP string   `json:"tailscaleIp"`
+	Online      bool     `json:"online"`
+	OS          string   `json:"os"`
+	Routes      []string `json:"routes,omitempty"`
 }
 
 type StatusSnapshot struct {
@@ -261,6 +263,16 @@ func (b *Bridge) monitorTailscale(ctx context.Context, srv *tsnet.Server) {
 		return
 	}
 
+	// Accept subnet routes advertised by peers on the same tailnet across all platforms
+	// (tsnet defaults RouteAll=false on macOS and Linux, which blocks reaching remote LAN IPs
+	// such as 192.168.x.y via a Tailscale subnet router).
+	prefsCtx, prefsCancel := context.WithTimeout(ctx, 4*time.Second)
+	_, _ = lc.EditPrefs(prefsCtx, &ipn.MaskedPrefs{
+		Prefs:       ipn.Prefs{RouteAll: true},
+		RouteAllSet: true,
+	})
+	prefsCancel()
+
 	refresh := func() {
 		statusCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
@@ -300,7 +312,7 @@ func (b *Bridge) monitorTailscale(ctx context.Context, srv *tsnet.Server) {
 
 		peers := make([]PeerInfo, 0, len(st.Peer))
 		for _, p := range st.Peer {
-			if p == nil || len(p.TailscaleIPs) == 0 {
+			if p == nil || p.ShareeNode || len(p.TailscaleIPs) == 0 {
 				continue
 			}
 			var ip string
@@ -313,12 +325,23 @@ func (b *Bridge) monitorTailscale(ctx context.Context, srv *tsnet.Server) {
 			if ip == "" {
 				ip = p.TailscaleIPs[0].String()
 			}
+			var routes []string
+			if p.PrimaryRoutes != nil && p.PrimaryRoutes.Len() > 0 {
+				routes = make([]string, 0, p.PrimaryRoutes.Len())
+				for i := 0; i < p.PrimaryRoutes.Len(); i++ {
+					pfx := p.PrimaryRoutes.At(i)
+					if pfx.IsValid() && pfx.Bits() > 0 {
+						routes = append(routes, pfx.String())
+					}
+				}
+			}
 			peers = append(peers, PeerInfo{
 				HostName:    p.HostName,
 				DNSName:     strings.TrimSuffix(p.DNSName, "."),
 				TailscaleIP: ip,
 				Online:      p.Online,
 				OS:          p.OS,
+				Routes:      routes,
 			})
 		}
 		sort.Slice(peers, func(i, j int) bool {

@@ -609,6 +609,7 @@ if (isMacHost && isMacosDmgBuildRequested && macosPlayerBridgeArch != macosHostJ
 val macosPlayerBridgeOutput = layout.buildDirectory.file("native/macos/$macosPlayerBridgeArch/libplayer_bridge.dylib")
 val macosPlayerRuntimeOutput = layout.buildDirectory.dir("native/macos-runtime/$macosPlayerBridgeArch")
 val macosPlayerAppResourcesRoot = layout.buildDirectory.dir("generated/macos-player-app-resources")
+val windowsTailscaleAppResourcesRoot = layout.buildDirectory.dir("generated/windows-tailscale-app-resources")
 val macosDmgArchName = macosPlayerBridgeArch
 val isMacosDmgNotarizationRequested = requestedGradleTasks.any { taskName ->
     taskName == "notarizedmg" || taskName == "notarizereleasedmg"
@@ -973,6 +974,17 @@ val prepareMacosPlayerAppResources = tasks.register<Sync>("prepareMacosPlayerApp
     into(macosPlayerAppResourcesRoot.map { it.dir("macos/native/macos") })
 }
 
+// Stage Windows Tailscale sidecar as an installed MSI app resource rather than extracting
+// an executable from a JAR into %LOCALAPPDATA% at runtime (which triggers Windows Defender heuristics).
+val prepareWindowsTailscaleAppResources = tasks.register<Sync>("prepareWindowsTailscaleAppResources") {
+    enabled = isWindowsHost
+    val windowsTailscaleBin = layout.projectDirectory.file("src/desktopMain/native/windows/tailscale/nuvio-tsbridge.exe")
+    if (windowsTailscaleBin.asFile.isFile) {
+        from(windowsTailscaleBin)
+    }
+    into(windowsTailscaleAppResourcesRoot.map { it.dir("windows/native/windows") })
+}
+
 tasks.withType<Jar>().configureEach {
     if (isWindowsHost && name == "desktopJar") {
         dependsOn(buildWindowsPlayerBridge, prepareWindowsPlayerRuntime, generateWindowsPlayerRuntimeIndex)
@@ -984,12 +996,6 @@ tasks.withType<Jar>().configureEach {
         }
         from(layout.projectDirectory.file("src/desktopMain/native/windows/engine/nuvio_engine.dll")) {
             into("native/windows")
-        }
-        val windowsTailscaleBin = layout.projectDirectory.file("src/desktopMain/native/windows/tailscale/nuvio-tsbridge.exe")
-        if (windowsTailscaleBin.asFile.isFile) {
-            from(windowsTailscaleBin) {
-                into("native/windows")
-            }
         }
     }
     if (isLinuxHost && name == "desktopJar") {
@@ -1012,6 +1018,8 @@ tasks.withType<Jar>().configureEach {
 tasks.matching { it.name == "prepareAppResources" }.configureEach {
     if (isMacHost) {
         dependsOn(prepareMacosPlayerAppResources)
+    } else if (isWindowsHost) {
+        dependsOn(prepareWindowsTailscaleAppResources)
     }
 }
 
@@ -1356,6 +1364,8 @@ compose.desktop {
             vendor = "Nuvio Media"
             if (isMacHost) {
                 appResourcesRootDir.set(macosPlayerAppResourcesRoot)
+            } else if (isWindowsHost) {
+                appResourcesRootDir.set(windowsTailscaleAppResourcesRoot)
             }
             modules(
                 "java.instrument",

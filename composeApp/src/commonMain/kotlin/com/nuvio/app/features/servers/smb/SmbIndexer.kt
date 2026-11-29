@@ -31,6 +31,7 @@ internal class SmbIndexer(
         val directoryArtCache = mutableMapOf<String, LocalArt>()
         val auxiliaryFingerprints = linkedMapOf<String, SmbFileFingerprint>()
         val visitedDirs = mutableSetOf<String>()
+        val seenVideoPaths = mutableSetOf<String>()
         var scannedDirs = 0
 
         suspend fun readNfo(relativePath: String): ParsedNfoMetadata? =
@@ -98,6 +99,8 @@ internal class SmbIndexer(
             }
 
             for (video in videos) {
+                val videoPathKey = normalizeSmbRelativePath(video.relativePath).lowercase()
+                if (!seenVideoPaths.add(videoPathKey)) continue
                 val stem = video.name.substringBeforeLast('.')
                 val matchingNfo = nfoFiles.firstOrNull {
                     it.name.substringBeforeLast('.').equals(stem, ignoreCase = true)
@@ -239,7 +242,9 @@ internal class SmbIndexer(
                 if (parsed.endEpisode != null && (epAcc.endEpisode == null || parsed.endEpisode > epAcc.endEpisode!!)) {
                     epAcc.endEpisode = parsed.endEpisode
                 }
-                epAcc.files += mediaFile
+                if (epAcc.files.none { it.relativePath.equals(mediaFile.relativePath, ignoreCase = true) }) {
+                    epAcc.files += mediaFile
+                }
             } else {
                 val isDedicatedFolder = parentDir in dedicatedMovieDirs
                 val movieNfo = video.fileNfo ?: if (isDedicatedFolder) directoryNfoCache["movie:$parentDir"] else null
@@ -263,7 +268,9 @@ internal class SmbIndexer(
                 acc.externalIds = acc.externalIds.mergeMissing(effectiveIds)
                 if (acc.nfo == null && movieNfo != null) acc.nfo = movieNfo
                 acc.art = acc.art.mergeMissing(art)
-                acc.files += mediaFile
+                if (acc.files.none { it.relativePath.equals(mediaFile.relativePath, ignoreCase = true) }) {
+                    acc.files += mediaFile
+                }
             }
         }
 

@@ -2,8 +2,9 @@ package com.nuvio.app
 
 import android.content.Intent
 import android.content.res.Configuration
-import com.nuvio.app.features.autosync.AutoSyncPreferencesAndroid
 import android.os.Bundle
+import android.view.KeyEvent
+import com.nuvio.app.features.autosync.AutoSyncPreferencesAndroid
 import androidx.activity.compose.setContent
 
 import androidx.activity.enableEdgeToEdge
@@ -32,6 +33,8 @@ import com.nuvio.app.features.home.HomeCatalogSettingsStorage
 import com.nuvio.app.features.mdblist.MdbListSettingsStorage
 import com.nuvio.app.features.notifications.EpisodeReleaseNotificationPlatform
 import com.nuvio.app.features.notifications.EpisodeReleaseNotificationsStorage
+import com.nuvio.app.features.player.PlayerCommand
+import com.nuvio.app.features.player.PlayerControllerBridge
 import com.nuvio.app.features.player.PlayerSettingsStorage
 import com.nuvio.app.features.player.PlayerTrackPreferenceStorage
 import com.nuvio.app.features.player.ExternalPlayerPlatform
@@ -75,6 +78,7 @@ import com.nuvio.app.features.watchprogress.WatchProgressStorage
 
 open class MainActivity : AppCompatActivity() {
     private var pipRemoteActionReceiver: PipRemoteActionReceiver? = null
+    private var consumedPlayerKeyCode: Int? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -198,6 +202,67 @@ open class MainActivity : AppCompatActivity() {
             return
         }
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (handleAndroidTvPlayerKeyEvent(event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun handleAndroidTvPlayerKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_UP && consumedPlayerKeyCode == event.keyCode) {
+            consumedPlayerKeyCode = null
+            return true
+        }
+        if (event.action != KeyEvent.ACTION_DOWN || !PlayerControllerBridge.isPlayerActive) {
+            return false
+        }
+
+        val isRepeat = event.repeatCount > 0
+        val alwaysHandledCommand = when (event.keyCode) {
+            KeyEvent.KEYCODE_MEDIA_STOP -> if (!isRepeat) PlayerCommand.Back else null
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_PLAY,
+            KeyEvent.KEYCODE_MEDIA_PAUSE,
+            -> if (!isRepeat) PlayerCommand.TogglePlayback else null
+            KeyEvent.KEYCODE_MEDIA_REWIND -> PlayerCommand.SeekBack
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> PlayerCommand.SeekForward
+            KeyEvent.KEYCODE_CAPTIONS -> if (!isRepeat) PlayerCommand.Subtitles else null
+            KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK -> if (!isRepeat) PlayerCommand.Audio else null
+            KeyEvent.KEYCODE_MENU,
+            KeyEvent.KEYCODE_INFO,
+            -> if (!isRepeat) PlayerCommand.ToggleChrome else null
+            else -> null
+        }
+        if (alwaysHandledCommand != null && PlayerControllerBridge.dispatch(alwaysHandledCommand)) {
+            consumedPlayerKeyCode = event.keyCode
+            return true
+        }
+
+        // When player controls or a modal/panel are open, let Compose handle D-pad navigation
+        // so TV remote users can move focus between Stop, Play/Pause, Subtitles, Audio, etc.
+        if (PlayerControllerBridge.isControlsOrModalOpen()) {
+            return false
+        }
+
+        val hiddenControlsCommand = when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_CENTER,
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_DPAD_DOWN,
+            -> if (!isRepeat) PlayerCommand.ToggleChrome else null
+            KeyEvent.KEYCODE_DPAD_LEFT -> PlayerCommand.SeekBack
+            KeyEvent.KEYCODE_DPAD_RIGHT -> PlayerCommand.SeekForward
+            else -> null
+        }
+        if (hiddenControlsCommand != null && PlayerControllerBridge.dispatch(hiddenControlsCommand)) {
+            consumedPlayerKeyCode = event.keyCode
+            return true
+        }
+        return false
     }
 
     private fun handleIncomingAppIntent(intent: Intent?) {

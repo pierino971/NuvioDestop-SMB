@@ -367,6 +367,40 @@ internal class LibraryLocalState {
     }
 
     /**
+     * Removes only device-local server items (`srv1:`) matching [shouldRemove].
+     * Manually saved non-server items are never touched and no cloud deletes are queued.
+     */
+    fun pruneServerItems(
+        shouldRemove: (ServerItemRef) -> Boolean,
+    ): LibraryLocalMutation = synchronized(lock) {
+        val keysToRemove = itemsById.entries.mapNotNull { (key, item) ->
+            val ref = ServerItemRef.parse(item.id) ?: return@mapNotNull null
+            key.takeIf { shouldRemove(ref) }
+        }
+        if (keysToRemove.isEmpty()) {
+            return@synchronized LibraryLocalMutation(
+                snapshot = snapshotLocked(),
+                affectedCount = 0,
+            )
+        }
+        for (key in keysToRemove) {
+            itemsById.remove(key)
+            pendingUpsertKeysByKey.remove(key)
+            pendingDeleteKeysByKey.remove(key)
+        }
+        revision += 1L
+        contentRevision += 1L
+        LibraryLocalMutation(
+            snapshot = snapshotLocked(),
+            affectedCount = keysToRemove.size,
+        )
+    }
+
+    fun serverItemCount(connectionId: String): Int = synchronized(lock) {
+        itemsById.values.count { item -> ServerItemRef.parse(item.id)?.connectionId == connectionId }
+    }
+
+    /**
      * Removes all items from the local library state. Non-server items are queued for cloud delete
      * while device-local server items (`srv1:`) are removed locally only.
      */

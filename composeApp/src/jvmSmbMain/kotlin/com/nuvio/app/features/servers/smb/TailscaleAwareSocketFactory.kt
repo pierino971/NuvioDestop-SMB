@@ -18,6 +18,7 @@ internal class TailscaleAwareSocketFactory(
     private val socksEndpointProvider: () -> Pair<Int, String>? = { TailscaleRepository.activeSocksEndpoint() },
     private val isTailscaleHost: (String) -> Boolean = { TailscaleRepository.isTailscaleHost(it) },
     private val directConnectTimeoutMs: Int = 4_000,
+    private val socksConnectTimeoutMs: Int = 10_000,
 ) : SocketFactory() {
 
     override fun createSocket(): Socket = Socket()
@@ -41,7 +42,7 @@ internal class TailscaleAwareSocketFactory(
     private fun connectWithRouting(host: String, port: Int): Socket {
         val socks = socksEndpointProvider()
         if (isTailscaleHost(host) && socks != null) {
-            return connectViaSocks5(socks.first, socks.second, host, port, directConnectTimeoutMs)
+            return connectViaSocks5(socks.first, socks.second, host, port, socksConnectTimeoutMs)
         }
 
         var directSocket: Socket? = null
@@ -56,7 +57,7 @@ internal class TailscaleAwareSocketFactory(
 
         if (socks != null) {
             return try {
-                connectViaSocks5(socks.first, socks.second, host, port, directConnectTimeoutMs)
+                connectViaSocks5(socks.first, socks.second, host, port, socksConnectTimeoutMs)
             } catch (_: IOException) {
                 throw directErr
             }

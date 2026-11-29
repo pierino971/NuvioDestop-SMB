@@ -121,13 +121,16 @@ object StreamsRepository {
         } else null
 
         // Enable direct auto-play flow if normal auto-play is enabled,
-        // OR if we have a persisted binge group in MANUAL mode
+        // OR if we have a persisted binge group in MANUAL mode,
+        // OR if this is a native media server (e.g. SMB) title where the user tapped Play.
+        val isNativeServerRequest = ServerStreams.isNativeRequest(videoId)
         val bingeGroupDirectFlow = !manualSelection &&
             persistedBingeGroup != null &&
             autoPlayMode == StreamAutoPlayMode.MANUAL
-        val isDirectAutoPlayFlow = isAutoPlayEnabled || bingeGroupDirectFlow
+        val initialDirectServerFlow = !manualSelection && isNativeServerRequest
+        val initialDirectAutoPlayFlow = isAutoPlayEnabled || bingeGroupDirectFlow || initialDirectServerFlow
 
-        if (isDirectAutoPlayFlow) {
+        if (initialDirectAutoPlayFlow) {
             _uiState.value = StreamsUiState(
                 requestToken = requestToken,
                 isDirectAutoPlayFlow = true,
@@ -159,7 +162,6 @@ object StreamsRepository {
             return
         }
 
-        val isNativeServerRequest = ServerStreams.isNativeRequest(videoId)
         val serverSources = ServerStreams.sources(type, videoId, season, episode, forceRefresh)
         val preferredGroupIds = serverSources.filter { it.preferred }.mapTo(mutableSetOf()) { it.addonId }
         val installedAddons = if (isNativeServerRequest) emptyList() else AddonRepository.uiState.value.addons.enabledAddons()
@@ -205,6 +207,24 @@ object StreamsRepository {
                 autoPlayDecided = true,
             )
             return
+        }
+
+        // Play directly without a source picker whenever only media-server sources exist (or on native server IDs)
+        // unless the user explicitly requested manual selection.
+        val directServerAutoPlay = !manualSelection && (
+            isNativeServerRequest ||
+                (streamAddons.isEmpty() && pluginProviderGroups.isEmpty() && serverSources.isNotEmpty())
+        )
+        val isDirectAutoPlayFlow = isAutoPlayEnabled || bingeGroupDirectFlow || directServerAutoPlay
+        val effectiveAutoPlayMode = if (directServerAutoPlay && autoPlayMode == StreamAutoPlayMode.MANUAL) {
+            StreamAutoPlayMode.FIRST_STREAM
+        } else {
+            autoPlayMode
+        }
+        val effectiveAutoPlaySource = if (directServerAutoPlay) {
+            StreamAutoPlaySource.ALL_SOURCES
+        } else {
+            playerSettings.streamAutoPlaySource
         }
 
         // Initialise loading placeholders
@@ -260,9 +280,9 @@ object StreamsRepository {
             fun evaluateAutoPlay(bingeGroupOnly: Boolean = false): StreamAutoPlayEvaluation =
                 StreamAutoPlaySelector.evaluateAutoPlayStream(
                     streams = _uiState.value.groups.flatMap { it.streams },
-                    mode = autoPlayMode,
+                    mode = effectiveAutoPlayMode,
                     regexPattern = playerSettings.streamAutoPlayRegex,
-                    source = playerSettings.streamAutoPlaySource,
+                    source = effectiveAutoPlaySource,
                     installedAddonNames = installedAddonNames,
                     selectedAddons = playerSettings.streamAutoPlaySelectedAddons,
                     selectedPlugins = playerSettings.streamAutoPlaySelectedPlugins,
@@ -343,7 +363,7 @@ object StreamsRepository {
 
                 if (
                     _uiState.value.groups.areAutoPlaySourcesLoaded(
-                        source = playerSettings.streamAutoPlaySource,
+                        source = effectiveAutoPlaySource,
                         installedAddonIds = installedAddonIds,
                     )
                 ) {
@@ -384,7 +404,7 @@ object StreamsRepository {
             updateAutoPlayAfterStreamsChanged()
 
             val timeoutJob = if (isDirectAutoPlayFlow) {
-                val timeoutSeconds = playerSettings.streamAutoPlayTimeoutSeconds
+                val timeoutSeconds = if (directServerAutoPlay) 0 else playerSettings.streamAutoPlayTimeoutSeconds
                 val isUnlimitedTimeout = timeoutSeconds == Int.MAX_VALUE
                 // Timeout semantics:
                 // - 0 (instant): timeoutElapsed immediately, full select on each response

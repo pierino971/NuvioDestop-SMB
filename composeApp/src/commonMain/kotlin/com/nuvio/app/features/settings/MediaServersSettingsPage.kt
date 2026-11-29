@@ -42,6 +42,7 @@ import com.nuvio.app.features.servers.ServerProviders
 import com.nuvio.app.features.servers.ServerRepository
 import com.nuvio.app.features.servers.plex.PlexProvider
 import com.nuvio.app.features.servers.silo.SiloProvider
+import com.nuvio.app.features.servers.smb.SmbLocation
 import com.nuvio.app.features.servers.smb.SmbProvider
 import com.nuvio.app.features.servers.tailscale.TailscaleConnectionState
 import com.nuvio.app.features.servers.tailscale.TailscaleRepository
@@ -238,11 +239,15 @@ internal fun LazyListScope.mediaServersSettingsContent(
                     }
 
                     TailscaleConnectionState.CONNECTED -> {
+                        val identityLabel = listOfNotNull(
+                            tailscaleState.tailnetName?.takeIf { it.isNotBlank() },
+                            tailscaleState.selfIp?.takeIf { it.isNotBlank() },
+                        ).joinToString(" · ").ifBlank { "tailnet" }
                         SettingsNavigationRow(
                             title = stringResource(Res.string.tailscale_disconnect),
                             description = stringResource(
                                 Res.string.tailscale_description_connected,
-                                tailscaleState.selfIp ?: tailscaleState.tailnetName ?: "tailnet",
+                                identityLabel,
                                 tailscaleState.onlinePeersCount,
                             ),
                             icon = Icons.Rounded.VpnLock,
@@ -292,8 +297,19 @@ internal fun LazyListScope.mediaServersSettingsContent(
 }
 
 @Composable
-private fun ServerConnection.statusText(failure: ServerFailure?): String =
-    listOfNotNull(identity(), status(failure)?.first).joinToString(" · ")
+private fun ServerConnection.statusText(failure: ServerFailure?): String {
+    val smbTargetDetail = if (providerId == SmbProvider.ID) {
+        runCatching { SmbLocation.parse(address).location }.getOrNull()?.let { loc ->
+            val target = if (loc.basePath.isNotEmpty()) "${loc.share}/${loc.basePath}" else loc.share
+            val alreadyInName = name.contains(loc.share, ignoreCase = true) &&
+                (loc.basePath.isEmpty() || name.contains(loc.basePath, ignoreCase = true))
+            target.takeUnless { alreadyInName }
+        }
+    } else {
+        null
+    }
+    return listOfNotNull(identity(), smbTargetDetail, status(failure)?.first).joinToString(" · ")
+}
 
 @Composable
 private fun ServerProvider.logo(): Painter? = when (id) {

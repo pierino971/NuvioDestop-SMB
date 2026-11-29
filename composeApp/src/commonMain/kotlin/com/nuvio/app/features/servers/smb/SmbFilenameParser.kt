@@ -34,11 +34,15 @@ internal object SmbFilenameParser {
     val SUBTITLE_EXTENSIONS = setOf("srt", "ass", "ssa", "vtt", "sub", "smi")
 
     val IGNORED_DIR_NAMES = setOf(
-        ".recycle", "#recycle", "@eadir", "\$recycle.bin", "system volume information",
+        ".recycle", "#recycle", "#snapshot", "@eadir", "@recycle", "@recently-snapshot",
+        "\$recycle.bin", "recycler", "recycled", "lost+found", "system volume information",
         ".trash", ".trashes", ".appledouble", ".ds_store", ".snapshots", "@snapshot",
-        "extras", "extra", "featurettes", "trailers", "trailer", "behind the scenes",
-        "deleted scenes", "interviews", "scenes", "shorts", "sample", "samples",
+        "extras", "extra", "featurettes", "featurette", "trailers", "trailer", "behind the scenes",
+        "behindthescenes", "deleted scenes", "deletedscenes", "interviews", "scenes", "shorts",
+        "bonus", "bonus features", "special features", "making of", "outtakes", "bloopers", "gag reel",
+        "sample", "samples",
         "bdmv", "certificate", "subs", "subtitles", "subtitle", "extrafanart", "extrathumbs",
+        "thumb", "thumbs", "thumbnails",
     )
 
     val SUBTITLE_DIR_NAMES = setOf("subs", "subtitles", "subtitle")
@@ -190,7 +194,7 @@ internal object SmbFilenameParser {
 
     fun isJunkVideoFile(fileName: String, sizeBytes: Long): Boolean {
         val trimmed = fileName.trim()
-        if (trimmed.isEmpty() || trimmed.startsWith(".") || trimmed.startsWith("._")) return true
+        if (trimmed.isEmpty() || trimmed.startsWith(".") || trimmed.startsWith("._") || trimmed.startsWith("~$")) return true
         val stem = trimmed.substringBeforeLast('.')
         if (SAMPLE_OR_TRAILER.containsMatchIn(stem) && (sizeBytes == 0L || sizeBytes < 150L * 1024 * 1024)) {
             return true

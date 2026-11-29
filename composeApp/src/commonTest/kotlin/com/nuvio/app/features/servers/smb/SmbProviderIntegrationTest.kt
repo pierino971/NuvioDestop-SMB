@@ -923,6 +923,195 @@ class SmbProviderIntegrationTest {
         assertEquals(setOf("Dune", "Andor"), savedNames)
     }
 
+    @Test
+    fun signInIgnoresBareHostServerNameAndUsesShareQualifiedDefaultName() = runTest {
+        val bareHostTransport = object : SmbTransport {
+            override val isSupported: Boolean = true
+            override suspend fun testConnection(location: SmbLocation, credentials: SmbCredentials) =
+                SmbConnectionCheck(serverName = location.host) // Simulates bare host response
+            override suspend fun listDirectory(location: SmbLocation, credentials: SmbCredentials, relativePath: String) = emptyList<SmbFileEntry>()
+            override suspend fun readTextFile(location: SmbLocation, credentials: SmbCredentials, relativePath: String, maxBytes: Int) = null
+            override suspend fun openStreamUrl(
+                connectionId: String,
+                location: SmbLocation,
+                credentials: SmbCredentials,
+                relativePath: String,
+                fileName: String,
+                sizeBytes: Long?,
+            ) = SmbStreamHandle("tok", "http://127.0.0.1:49152/smb/tok/$fileName")
+            override fun releaseStream(token: String) = Unit
+            override fun releaseConnectionStreams(connectionId: String) = Unit
+        }
+        val provider = SmbProvider(
+            transport = bareHostTransport,
+            enricher = SmbMetadataEnricher(apiKeyProvider = { "" }),
+            indexStorageRead = { null },
+            indexStorageWrite = { _, _ -> },
+            indexStorageClear = {},
+        )
+
+        val disk1 = provider.signIn("smb://192.168.1.50/Disk1", "", "")
+        val disk2 = provider.signIn("smb://192.168.1.50/Disk2/Cinema", "", "")
+        assertEquals("192.168.1.50 · Disk1", disk1.serverName)
+        assertEquals("192.168.1.50 · Disk2 / Cinema", disk2.serverName)
+    }
+
+    @Test
+    fun preventsDuplicateCountsFromUnselectedSiblingsOverlappingSharesAndDuplicateEntries() = runTest {
+        val baseTransport = FakeSmbTransport(
+            files = linkedMapOf(
+                "Movies/The Matrix (1999)/The.Matrix.1999.1080p.mkv" to FakeFile(size = 10_000_000_000L),
+                "Movies/#snapshot/The Matrix (1999)/The.Matrix.1999.1080p.mkv" to FakeFile(size = 10_000_000_000L),
+                "Movies/~\$The.Matrix.1999.1080p.mkv" to FakeFile(size = 100L),
+                "Backups/The Matrix (1999)/The.Matrix.1999.1080p.mkv" to FakeFile(size = 10_000_000_000L),
+                "Backups/OldFilm (2001)/OldFilm.2001.mkv" to FakeFile(size = 5_000_000_000L),
+            ),
+        )
+        // Wrap transport to simulate an SMB server returning duplicate directory entries and respecting basePath
+        val duplicatingTransport = object : SmbTransport by baseTransport {
+            override suspend fun listDirectory(
+                location: SmbLocation,
+                credentials: SmbCredentials,
+                relativePath: String,
+            ): List<SmbFileEntry> {
+                val resolvedPath = location.resolveSharePath(relativePath)
+                val list = baseTransport.listDirectory(location, credentials, resolvedPath).map { entry ->
+                    if (location.basePath.isNotEmpty()) {
+                        val stripped = entry.relativePath.removePrefix("${location.basePath}/").removePrefix(location.basePath)
+                        entry.copy(relativePath = stripped)
+                    } else {
+                        entry
+                    }
+                }
+                return list + list
+            }
+        }
+        val storage = mutableMapOf<String, String>()
+        val provider = SmbProvider(
+            transport = duplicatingTransport,
+            enricher = SmbMetadataEnricher(apiKeyProvider = { "" }),
+            indexStorageRead = storage::get,
+            indexStorageWrite = { k, v -> if (v == null) storage.remove(k) else storage[k] = v },
+            indexStorageClear = storage::clear,
+        )
+        ServerProviders.registered.removeAll { it.id == SmbProvider.ID }
+        ServerProviders.registered += provider
+
+        // Connect selecting ONLY Movies (Backups sibling must NOT be silently auto-selected!)
+        val conn1 = ServerRepository.connect(provider) {
+            provider.signIn(
+                address = "smb://nas.local/Disk1",
+                username = "",
+                password = "",
+                domain = "",
+                guest = true,
+                displayName = "NAS · Disk1",
+                customFolders = listOf(SmbFolderConfig("Movies", "Movies", ServerMediaKind.MOVIE, selected = true)),
+                autoAddToSaved = false,
+            )
+        }
+        installedConnectionIds += conn1.id
+
+        assertEquals(listOf("Movies"), conn1.selectedLibraries.map { it.id })
+        assertFalse(conn1.libraries.first { it.id == "Backups" }.selected)
+
+        provider.reindex(conn1.id)
+        val summary1 = assertNotNull(provider.indexSummary(conn1.id))
+        // Exactly 1 movie and 1 file (duplicates, #snapshot, ~$ temp file, and unselected Backups excluded!)
+        assertEquals(1, summary1.movieCount)
+        assertEquals(1, summary1.fileCount)
+
+        // Add a second overlapping connection pointing directly to smb://nas.local/Disk1/Movies
+        val conn2 = ServerRepository.connect(provider) {
+            provider.signIn(
+                address = "smb://nas.local/Disk1/Movies",
+                username = "",
+                password = "",
+                domain = "",
+                guest = true,
+                displayName = "NAS · Disk1 / Movies",
+                customFolders = listOf(SmbFolderConfig("", "Movies", ServerMediaKind.MOVIE, selected = true)),
+                autoAddToSaved = false,
+            )
+        }
+        installedConnectionIds += conn2.id
+        provider.reindex(conn2.id)
+
+        // Unified stats across both overlapping connections must deduplicate to 1 movie / 1 file!
+        val unified = provider.unifiedStatsFor(listOf(conn1, conn2), savedConnectionIds = setOf(conn1.id, conn2.id))
+        assertEquals(1, unified.movieCount)
+        assertEquals(1, unified.fileCount)
+    }
+
+    @Test
+    fun cleanStaleDataPreservesValidSavedItemsAndRemovesDeletedFiles() = runTest {
+        val transport = FakeSmbTransport(
+            files = linkedMapOf(
+                "Movies/The Matrix (1999)/The.Matrix.1999.1080p.mkv" to FakeFile(size = 10_000_000_000L),
+                "Movies/Inception (2010)/Inception.2010.1080p.mkv" to FakeFile(size = 8_000_000_000L),
+            ),
+        )
+        val storage = mutableMapOf<String, String>()
+        val provider = SmbProvider(
+            transport = transport,
+            enricher = SmbMetadataEnricher(apiKeyProvider = { "" }),
+            indexStorageRead = storage::get,
+            indexStorageWrite = { k, v -> if (v == null) storage.remove(k) else storage[k] = v },
+            indexStorageClear = storage::clear,
+        )
+        ServerProviders.registered.removeAll { it.id == SmbProvider.ID }
+        ServerProviders.registered += provider
+
+        val manualItem = LibraryItem(
+            id = "tt0816692",
+            type = "movie",
+            name = "Interstellar",
+            savedAtEpochMs = 1_700_000_000_000L,
+        )
+        LibraryRepository.save(manualItem)
+
+        val conn = ServerRepository.connect(provider) {
+            provider.signIn(
+                address = "smb://nas.local/Cinema",
+                username = "",
+                password = "",
+                domain = "",
+                guest = true,
+                displayName = "NAS · Cinema",
+                customFolders = listOf(SmbFolderConfig("Movies", "Movies", ServerMediaKind.MOVIE, selected = true)),
+                autoAddToSaved = true,
+            )
+        }
+        installedConnectionIds += conn.id
+        provider.reindex(conn.id)
+
+        // Verify both SMB movies + manual movie exist in Saved
+        assertTrue(LibraryRepository.isSaved("tt0816692", "movie"))
+        assertEquals(
+            setOf("The Matrix", "Inception"),
+            LibraryRepository.uiState.value.items
+                .filter { ServerItemRef.parse(it.id)?.connectionId == conn.id }
+                .map { it.name }
+                .toSet(),
+        )
+
+        // Delete Inception from the SMB share and run cleanStaleData
+        transport.files.remove("Movies/Inception (2010)/Inception.2010.1080p.mkv")
+        provider.cleanStaleData(listOf(conn))
+
+        // Manual saved movie AND remaining valid SMB movie MUST still be present, while deleted Inception is gone!
+        assertTrue(LibraryRepository.isSaved("tt0816692", "movie"))
+        assertEquals(
+            setOf("The Matrix"),
+            LibraryRepository.uiState.value.items
+                .filter { ServerItemRef.parse(it.id)?.connectionId == conn.id }
+                .map { it.name }
+                .toSet(),
+        )
+
+        LibraryRepository.remove("tt0816692")
+    }
+
     private data class FakeFile(
         val size: Long = 1024L,
         val modifiedMs: Long = 1_700_000_000_000L,

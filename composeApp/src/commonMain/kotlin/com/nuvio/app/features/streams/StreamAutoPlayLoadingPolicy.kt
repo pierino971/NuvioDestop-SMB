@@ -6,20 +6,22 @@ internal fun StreamsUiState.shouldShowAutoPlayLoading(
     expectedRequestToken: String,
     settings: PlayerSettingsUiState,
     manualSelection: Boolean,
+    isDirectServerRequest: Boolean = false,
 ): Boolean =
     if (requestToken == expectedRequestToken && autoPlayDecided) {
         showDirectAutoPlayOverlay
     } else {
-        !manualSelection && StreamAutoPlayPolicy.isEffectivelyEnabled(settings)
+        !manualSelection && (isDirectServerRequest || StreamAutoPlayPolicy.isEffectivelyEnabled(settings))
     }
 
 internal fun StreamsUiState.shouldUseLandscapeAutoPlayLoading(
     expectedRequestToken: String,
     settings: PlayerSettingsUiState,
     manualSelection: Boolean,
+    isDirectServerRequest: Boolean = false,
 ): Boolean =
     !manualSelection &&
-        settings.streamAutoPlayMode != StreamAutoPlayMode.MANUAL &&
+        (isDirectServerRequest || settings.streamAutoPlayMode != StreamAutoPlayMode.MANUAL) &&
         requestToken == expectedRequestToken &&
         autoPlayDecided &&
         isDirectAutoPlayFlow &&

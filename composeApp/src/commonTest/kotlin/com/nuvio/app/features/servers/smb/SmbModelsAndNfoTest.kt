@@ -224,4 +224,36 @@ class SmbModelsAndNfoTest {
         assertFalse(smbPathsOverlap("Media/Movies", "Media2"))
         assertFalse(smbPathsOverlap("Media/Movies", "Media/TV"))
     }
+
+    @Test
+    fun formatsDistinctDisplayNamesPerShareAndSubfolder() {
+        val disk1 = SmbLocation(host = "192.168.1.50", port = 445, share = "Disk1")
+        val disk2 = SmbLocation(host = "192.168.1.50", port = 445, share = "Disk2")
+        val sub = SmbLocation(host = "192.168.1.50", port = 445, share = "Disk1", basePath = "Movies/4K")
+
+        assertEquals("192.168.1.50 · Disk1", disk1.defaultDisplayName)
+        assertEquals("192.168.1.50 · Disk2", disk2.defaultDisplayName)
+        assertEquals("192.168.1.50 · Disk1 / Movies/4K", sub.defaultDisplayName)
+        assertEquals("MyNAS · Disk1", disk1.displayNameForHost("MyNAS"))
+        assertEquals("MyNAS · Disk2", disk2.displayNameForHost("MyNAS"))
+        assertEquals("MyNAS · Disk1 / Movies/4K", sub.displayNameForHost("MyNAS"))
+        assertEquals("192.168.1.50 · Disk1", disk1.displayNameForHost("   "))
+    }
+
+    @Test
+    fun ignoresNasSnapshotAndExtrasDirectoriesAndTempVideoFiles() {
+        assertTrue(SmbFilenameParser.isIgnoredDirectory("#snapshot"))
+        assertTrue(SmbFilenameParser.isIgnoredDirectory("@Recycle"))
+        assertTrue(SmbFilenameParser.isIgnoredDirectory("@recently-snapshot"))
+        assertTrue(SmbFilenameParser.isIgnoredDirectory("lost+found"))
+        assertTrue(SmbFilenameParser.isIgnoredDirectory("Bonus Features"))
+        assertTrue(SmbFilenameParser.isIgnoredDirectory("Special Features"))
+        assertTrue(SmbFilenameParser.isIgnoredDirectory("Making Of"))
+        assertTrue(SmbFilenameParser.isIgnoredDirectory("Thumbnails"))
+        assertFalse(SmbFilenameParser.isIgnoredDirectory("Movies"))
+
+        assertTrue(SmbFilenameParser.isJunkVideoFile("~\$Movie.2024.mkv", 1024L))
+        assertTrue(SmbFilenameParser.isJunkVideoFile("._Movie.2024.mkv", 1024L))
+        assertFalse(SmbFilenameParser.isJunkVideoFile("Movie.2024.1080p.mkv", 5_000_000_000L))
+    }
 }

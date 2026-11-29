@@ -82,9 +82,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_back
+import nuvio.composeapp.generated.resources.action_cancel
 import nuvio.composeapp.generated.resources.action_continue
 import nuvio.composeapp.generated.resources.servers_connecting
 import nuvio.composeapp.generated.resources.servers_error_auth
@@ -129,6 +133,9 @@ import org.jetbrains.compose.resources.stringResource
 
 private val smbSignInLog = Logger.withTag("SmbSignInSheet")
 private val smbBackgroundIndexScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+private const val SMB_SHARE_DISCOVERY_TIMEOUT_MS = 15_000L
+private const val SMB_FOLDER_DISCOVERY_TIMEOUT_MS = 20_000L
+private const val SMB_CONNECT_TIMEOUT_MS = 25_000L
 
 private enum class SmbSignInStep {
     CREDENTIALS,
@@ -164,6 +171,8 @@ internal fun SmbSignInSheet(
     }
     var address by rememberSaveable { mutableStateOf(initialAddress) }
     var displayName by rememberSaveable { mutableStateOf(existingConnection?.name.orEmpty()) }
+    var selectedServerFriendlyName by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastAutoDisplayName by rememberSaveable { mutableStateOf<String?>(null) }
     var username by rememberSaveable { mutableStateOf(initialSplit.second) }
     var password by remember { mutableStateOf("") }
     var domain by rememberSaveable { mutableStateOf(initialSplit.first) }
@@ -172,6 +181,7 @@ internal fun SmbSignInSheet(
     }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<ServerFailure?>(null) }
+    var activeActionJob by remember { mutableStateOf<Job?>(null) }
 
     var discoveredLocation by remember { mutableStateOf<SmbLocation?>(null) }
     var folders by remember { mutableStateOf<List<SmbFolderConfig>>(emptyList()) }
@@ -190,6 +200,7 @@ internal fun SmbSignInSheet(
     var discoveredShares by remember { mutableStateOf<List<SmbDiscoveredShare>>(emptyList()) }
     var shareHint by remember { mutableStateOf<SmbShareHint?>(null) }
     var shareFetchJob by remember { mutableStateOf<Job?>(null) }
+    var shareFetchToken by remember { mutableStateOf(0L) }
     val tailscaleState by tailscaleUiState.collectAsStateWithLifecycle()
     val tailscaleServers = remember(tailscaleState.state, tailscaleState.peers) {
         if (tailscaleState.state != TailscaleConnectionState.CONNECTED) {
@@ -203,6 +214,7 @@ internal fun SmbSignInSheet(
                         port = SMB_DEFAULT_PORT,
                         name = peer.displayName,
                         sources = setOf(SmbDiscoverySource.TAILSCALE),
+                        subnetRoutes = peer.routes,
                     )
                 }
         }
@@ -218,16 +230,28 @@ internal fun SmbSignInSheet(
                 prev.copy(
                     name = prev.name.takeIf { !it.equals(prev.host, ignoreCase = true) } ?: entry.name,
                     sources = prev.sources + entry.sources,
+                    subnetRoutes = (prev.subnetRoutes + entry.subnetRoutes).distinct(),
                 )
             }
         }
         merged.values.toList()
     }
 
+    fun canAutoUpdateDisplayName(): Boolean =
+        existingConnection == null && (displayName.isBlank() || displayName == lastAutoDisplayName)
+
+    fun setAutoDisplayName(value: String?) {
+        if (!canAutoUpdateDisplayName()) return
+        val next = value.orEmpty()
+        displayName = next
+        lastAutoDisplayName = next.takeIf { it.isNotEmpty() }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             scanJob?.cancel()
             shareFetchJob?.cancel()
+            activeActionJob?.cancel()
         }
     }
 
@@ -259,25 +283,34 @@ internal fun SmbSignInSheet(
         scanJob?.cancel()
         scanningNetwork = false
         shareFetchJob?.cancel()
+        val requestToken = ++shareFetchToken
         loadingShares = true
         selectedHostLabel = hostLabel
         discoveredShares = emptyList()
         shareHint = null
         shareFetchJob = scope.launch {
             try {
-                val (target, shares) = provider.discoverShares(
-                    address = targetAddress,
-                    username = username.trim(),
-                    password = password,
-                    domain = domain.trim(),
-                    guest = username.isBlank() && password.isBlank(),
-                )
+                val (target, shares) = withTimeout(SMB_SHARE_DISCOVERY_TIMEOUT_MS) {
+                    provider.discoverShares(
+                        address = targetAddress,
+                        username = username.trim(),
+                        password = password,
+                        domain = domain.trim(),
+                        guest = username.isBlank() && password.isBlank(),
+                    )
+                }
+                if (shareFetchToken != requestToken) return@launch
                 selectedHostTarget = target
                 discoveredShares = shares
                 shareHint = if (shares.isEmpty()) SmbShareHint.EMPTY else null
+            } catch (_: TimeoutCancellationException) {
+                if (shareFetchToken != requestToken) return@launch
+                shareHint = SmbShareHint.EMPTY
+                error = ServerFailure.UNREACHABLE
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: ServerException) {
+                if (shareFetchToken != requestToken) return@launch
                 shareHint = when (failure.failure) {
                     ServerFailure.AUTH_REQUIRED, ServerFailure.FORBIDDEN -> SmbShareHint.AUTH_REQUIRED
                     else -> SmbShareHint.EMPTY
@@ -286,9 +319,12 @@ internal fun SmbSignInSheet(
                     error = ServerFailure.UNREACHABLE
                 }
             } catch (_: Throwable) {
+                if (shareFetchToken != requestToken) return@launch
                 shareHint = SmbShareHint.EMPTY
             } finally {
-                loadingShares = false
+                if (shareFetchToken == requestToken) {
+                    loadingShares = false
+                }
             }
         }
     }
@@ -323,25 +359,29 @@ internal fun SmbSignInSheet(
         if (busy || address.isBlank()) return
         scanJob?.cancel()
         scanningNetwork = false
+        shareFetchToken++
         shareFetchJob?.cancel()
         loadingShares = false
+        activeActionJob?.cancel()
         busy = true
         error = null
         shareHint = null
-        scope.launch {
+        activeActionJob = scope.launch {
             try {
                 val hostOnly = SmbLocation.parseHostOnly(address)
                 if (hostOnly != null) {
                     selectedHostTarget = hostOnly
                     selectedHostLabel = hostOnly.host
                     discoveredShares = emptyList()
-                    val (target, shares) = provider.discoverShares(
-                        address = address,
-                        username = username.trim(),
-                        password = password,
-                        domain = domain.trim(),
-                        guest = username.isBlank() && password.isBlank(),
-                    )
+                    val (target, shares) = withTimeout(SMB_SHARE_DISCOVERY_TIMEOUT_MS) {
+                        provider.discoverShares(
+                            address = address,
+                            username = username.trim(),
+                            password = password,
+                            domain = domain.trim(),
+                            guest = username.isBlank() && password.isBlank(),
+                        )
+                    }
                     selectedHostTarget = target
                     selectedHostLabel = target.host
                     discoveredShares = shares
@@ -350,18 +390,25 @@ internal fun SmbSignInSheet(
                     }
                     return@launch
                 }
-                val (loc, found) = provider.discoverFolders(
-                    address = address,
-                    username = username.trim(),
-                    password = password,
-                    domain = domain.trim(),
-                    guest = username.isBlank() && password.isBlank(),
-                )
+                val (loc, found) = withTimeout(SMB_FOLDER_DISCOVERY_TIMEOUT_MS) {
+                    provider.discoverFolders(
+                        address = address,
+                        username = username.trim(),
+                        password = password,
+                        domain = domain.trim(),
+                        guest = username.isBlank() && password.isBlank(),
+                    )
+                }
                 discoveredLocation = loc
+                if (canAutoUpdateDisplayName()) {
+                    setAutoDisplayName(loc.displayNameForHost(selectedServerFriendlyName))
+                }
                 folders = mergeWithExisting(loc, found)
                 browseStack = emptyList()
                 browseEntries = emptyList()
                 stepName = SmbSignInStep.FOLDERS.name
+            } catch (_: TimeoutCancellationException) {
+                error = ServerFailure.UNREACHABLE
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: ServerException) {
@@ -382,18 +429,21 @@ internal fun SmbSignInSheet(
 
     fun browseSubfolders(relativePath: String, targetStack: List<String>) {
         if (busy) return
+        activeActionJob?.cancel()
         busy = true
         error = null
-        scope.launch {
+        activeActionJob = scope.launch {
             try {
-                val entries = provider.listSubfolders(
-                    address = address,
-                    username = username.trim(),
-                    password = password,
-                    domain = domain.trim(),
-                    guest = username.isBlank() && password.isBlank(),
-                    relativePath = relativePath,
-                )
+                val entries = withTimeout(SMB_SHARE_DISCOVERY_TIMEOUT_MS) {
+                    provider.listSubfolders(
+                        address = address,
+                        username = username.trim(),
+                        password = password,
+                        domain = domain.trim(),
+                        guest = username.isBlank() && password.isBlank(),
+                        relativePath = relativePath,
+                    )
+                }
                 val existingByPath = folders.associateBy { it.path.lowercase() }
                 browseStack = targetStack
                 browseEntries = entries.map { entry ->
@@ -404,6 +454,8 @@ internal fun SmbSignInSheet(
                         selected = false,
                     )
                 }
+            } catch (_: TimeoutCancellationException) {
+                error = ServerFailure.UNREACHABLE
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: ServerException) {
@@ -430,21 +482,40 @@ internal fun SmbSignInSheet(
     fun saveAndConnect() {
         if (busy) return
         if (folders.none { it.selected }) return
+        activeActionJob?.cancel()
         busy = true
         error = null
-        scope.launch {
+        val effectiveDisplayName = displayName.trim().let { current ->
+            if (current.isEmpty() || current == lastAutoDisplayName) {
+                discoveredLocation?.displayNameForHost(selectedServerFriendlyName) ?: current
+            } else {
+                current
+            }
+        }
+        val connectAddress = address
+        val connectUser = username.trim()
+        val connectPass = password
+        val connectDomain = domain.trim()
+        val connectGuest = username.isBlank() && password.isBlank()
+        val connectFolders = folders
+        val connectAutoAdd = autoAddToSaved
+        activeActionJob = scope.launch {
             try {
-                val connection = ServerRepository.connect(provider) {
-                    provider.signIn(
-                        address = address,
-                        username = username.trim(),
-                        password = password,
-                        domain = domain.trim(),
-                        guest = username.isBlank() && password.isBlank(),
-                        displayName = displayName.trim(),
-                        customFolders = folders,
-                        autoAddToSaved = autoAddToSaved,
-                    )
+                val connection = withTimeout(SMB_CONNECT_TIMEOUT_MS) {
+                    withContext(Dispatchers.Default) {
+                        ServerRepository.connect(provider) {
+                            provider.signIn(
+                                address = connectAddress,
+                                username = connectUser,
+                                password = connectPass,
+                                domain = connectDomain,
+                                guest = connectGuest,
+                                displayName = effectiveDisplayName,
+                                customFolders = connectFolders,
+                                autoAddToSaved = connectAutoAdd,
+                            )
+                        }
+                    }
                 }
                 password = ""
                 // Trigger initial indexing asynchronously so the user immediately sees live progress
@@ -456,6 +527,8 @@ internal fun SmbSignInSheet(
                         }
                 }
                 dismissNuvioBottomSheet(sheetState) { onConnected(connection) }
+            } catch (_: TimeoutCancellationException) {
+                error = ServerFailure.UNREACHABLE
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: ServerException) {
@@ -469,7 +542,15 @@ internal fun SmbSignInSheet(
     }
 
     NuvioModalBottomSheet(
-        onDismissRequest = { if (!busy) onDismiss() },
+        onDismissRequest = {
+            scanJob?.cancel()
+            shareFetchToken++
+            shareFetchJob?.cancel()
+            activeActionJob?.cancel()
+            busy = false
+            loadingShares = false
+            onDismiss()
+        },
         sheetState = sheetState,
     ) {
         Column(
@@ -512,9 +593,10 @@ internal fun SmbSignInSheet(
                             },
                             onSelectServer = { server ->
                                 address = server.baseAddress
-                                if (displayName.isBlank() && !server.name.equals(server.host, ignoreCase = true)) {
-                                    displayName = server.name
-                                }
+                                val friendly = server.name
+                                    .takeIf { it.isNotBlank() && !it.equals(server.host, ignoreCase = true) }
+                                selectedServerFriendlyName = friendly
+                                setAutoDisplayName(friendly)
                                 error = null
                                 fetchSharesForHost(server.baseAddress, server.displayTitle)
                             },
@@ -533,12 +615,22 @@ internal fun SmbSignInSheet(
                                 if (nextAddress.isBlank() ||
                                     (selectedHostTarget != null && !nextHost.equals(selectedHostTarget?.host, ignoreCase = true))
                                 ) {
+                                    shareFetchToken++
                                     shareFetchJob?.cancel()
                                     loadingShares = false
                                     selectedHostTarget = null
                                     selectedHostLabel = null
+                                    selectedServerFriendlyName = null
                                     discoveredShares = emptyList()
                                     shareHint = null
+                                    setAutoDisplayName(null)
+                                } else if (lastAutoDisplayName != null && displayName == lastAutoDisplayName) {
+                                    val parsedLoc = runCatching { SmbLocation.parse(nextAddress).location }.getOrNull()
+                                    if (parsedLoc != null) {
+                                        setAutoDisplayName(parsedLoc.displayNameForHost(selectedServerFriendlyName))
+                                    } else {
+                                        setAutoDisplayName(selectedServerFriendlyName)
+                                    }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -594,7 +686,12 @@ internal fun SmbSignInSheet(
                                     }
                                     val base = hostInfo?.baseAddress ?: address.trim().trimEnd('/', '\\')
                                     val safeShareName = share.name.replace("%", "%25")
-                                    address = "$base/$safeShareName"
+                                    val nextAddress = "$base/$safeShareName"
+                                    address = nextAddress
+                                    val parsedLoc = runCatching { SmbLocation.parse(nextAddress).location }.getOrNull()
+                                    if (parsedLoc != null) {
+                                        setAutoDisplayName(parsedLoc.displayNameForHost(selectedServerFriendlyName))
+                                    }
                                     error = null
                                     shareHint = null
                                 },
@@ -602,7 +699,12 @@ internal fun SmbSignInSheet(
                         }
                         OutlinedTextField(
                             value = displayName,
-                            onValueChange = { displayName = it },
+                            onValueChange = {
+                                displayName = it
+                                if (it.isBlank()) {
+                                    lastAutoDisplayName = null
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !busy,
                             singleLine = true,
@@ -673,6 +775,17 @@ internal fun SmbSignInSheet(
                         loading = busy,
                         onClick = ::discover,
                     )
+                    if (busy) {
+                        SignInTextButton(
+                            text = stringResource(Res.string.action_cancel),
+                            enabled = true,
+                            onClick = {
+                                activeActionJob?.cancel()
+                                activeActionJob = null
+                                busy = false
+                            },
+                        )
+                    }
                 }
 
                 SmbSignInStep.FOLDERS -> {
@@ -781,13 +894,19 @@ internal fun SmbSignInSheet(
                         onClick = ::saveAndConnect,
                     )
                     SignInTextButton(
-                        text = stringResource(Res.string.action_back),
-                        enabled = !busy,
+                        text = stringResource(if (busy) Res.string.action_cancel else Res.string.action_back),
+                        enabled = true,
                         onClick = {
-                            error = null
-                            browseStack = emptyList()
-                            browseEntries = emptyList()
-                            stepName = SmbSignInStep.CREDENTIALS.name
+                            if (busy) {
+                                activeActionJob?.cancel()
+                                activeActionJob = null
+                                busy = false
+                            } else {
+                                error = null
+                                browseStack = emptyList()
+                                browseEntries = emptyList()
+                                stepName = SmbSignInStep.CREDENTIALS.name
+                            }
                         },
                     )
                 }
@@ -878,8 +997,13 @@ private fun SmbDetectedNetworkSection(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 if (SmbDiscoverySource.TAILSCALE in server.sources) {
+                                    val routeSuffix = server.subnetRoutes
+                                        .takeIf { it.isNotEmpty() }
+                                        ?.joinToString(", ")
+                                        ?.let { " · LAN $it" }
+                                        .orEmpty()
                                     Text(
-                                        text = "${stringResource(Res.string.tailscale_peer_badge)} · ${server.host}",
+                                        text = "${stringResource(Res.string.tailscale_peer_badge)} · ${server.host}$routeSuffix",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = tokens.colors.textMuted,
                                         maxLines = 1,

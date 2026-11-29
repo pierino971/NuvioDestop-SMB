@@ -147,7 +147,17 @@ func (b *Bridge) handleSmbTest(w http.ResponseWriter, r *http.Request) {
 		writeSmbError(w, http.StatusBadGateway, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"serverName": req.Host})
+	serverName := req.Host
+	cleanShare := strings.TrimSpace(req.Share)
+	cleanBase := strings.Trim(strings.ReplaceAll(strings.TrimSpace(req.BasePath), "\\", "/"), "/")
+	if cleanShare != "" {
+		if cleanBase != "" {
+			serverName = req.Host + " · " + cleanShare + " / " + cleanBase
+		} else {
+			serverName = req.Host + " · " + cleanShare
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"serverName": serverName})
 }
 
 func (b *Bridge) handleSmbList(w http.ResponseWriter, r *http.Request) {

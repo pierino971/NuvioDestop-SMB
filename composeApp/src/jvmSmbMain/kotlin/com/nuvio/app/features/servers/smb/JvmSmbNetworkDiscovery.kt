@@ -141,8 +141,15 @@ internal class JvmSmbNetworkDiscovery(
         senderAddress: InetAddress?,
         onServer: (DiscoveredSmbServer) -> Unit,
     ) {
+        val senderIpv4 = (senderAddress as? Inet4Address)
+            ?.takeUnless { it.isLoopbackAddress }
+            ?.hostAddress
         for (server in parseMdnsResponse(buf, length)) {
-            val resolvedHost = resolveHostIfLocalName(server.host) ?: senderAddress?.hostAddress ?: server.host
+            val resolvedHost = when {
+                IPV4_REGEX.matches(server.host) -> server.host
+                senderIpv4 != null -> senderIpv4
+                else -> resolveHostIfLocalName(server.host) ?: senderAddress?.hostAddress ?: server.host
+            }
             onServer(server.copy(host = resolvedHost))
         }
     }

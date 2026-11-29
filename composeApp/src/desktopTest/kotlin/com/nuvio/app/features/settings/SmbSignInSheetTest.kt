@@ -600,6 +600,140 @@ class SmbSignInSheetTest {
         assertEquals("secret", lastCreds?.password)
     }
 
+    @Test
+    fun assignsDistinctAutoDisplayNamePerSharePreservesCustomNameAndClearsOnHostChange() {
+        val discovery = object : SmbNetworkDiscovery {
+            override val isSupported: Boolean = true
+            override fun discoverServers(timeoutMs: Long): Flow<List<DiscoveredSmbServer>> = flowOf(
+                listOf(
+                    DiscoveredSmbServer("192.168.1.50", 445, "MyNAS", setOf(SmbDiscoverySource.MDNS)),
+                ),
+            )
+        }
+        val provider = fakeSmbProvider(
+            dirs = mapOf(
+                "" to listOf(
+                    SmbFileEntry("Movies", "Movies", isDirectory = true, sizeBytes = 0L, lastModifiedEpochMs = 0L),
+                ),
+            ),
+            shares = mapOf(
+                "192.168.1.50:445" to listOf(
+                    SmbDiscoveredShare("Disk1"),
+                    SmbDiscoveredShare("Disk2"),
+                ),
+            ),
+            discovery = discovery,
+        )
+        ServerProviders.registered.removeAll { it.id == SmbProvider.ID }
+        ServerProviders.registered += provider
+
+        var connected: ServerConnection? = null
+        compose.setContent {
+            NuvioTheme {
+                SmbSignInSheet(
+                    provider = provider,
+                    initialAddress = "",
+                    initialUsername = "",
+                    onConnected = {
+                        connected = it
+                        createdConnections += it.id
+                    },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        // Select detected MyNAS -> shares Disk1 & Disk2 appear
+        compose.waitUntil(timeoutMillis = 5_000L) {
+            compose.onAllNodesWithText("MyNAS").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("MyNAS").performClick()
+        compose.waitUntil(timeoutMillis = 5_000L) {
+            compose.onAllNodesWithText("Disk1").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Selecting Disk1 sets displayName to "MyNAS · Disk1"
+        compose.onNodeWithText("Disk1").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasText("MyNAS · Disk1")).assertIsDisplayed()
+
+        // Switching to Disk2 updates auto displayName to "MyNAS · Disk2"
+        compose.onNodeWithText("Disk2").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasText("MyNAS · Disk2")).assertIsDisplayed()
+
+        // Continuing & connecting persists the distinct share-qualified name "MyNAS · Disk2"
+        compose.onNodeWithText("Continue").performClick()
+        compose.waitUntil(timeoutMillis = 5_000L) {
+            compose.onAllNodesWithText("Movies").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Connect & index").performClick()
+        compose.waitUntil(timeoutMillis = 5_000L) { connected != null }
+        assertEquals("MyNAS · Disk2", connected?.name)
+    }
+
+    @Test
+    fun cancellingWhileBusyAbortsHangingSmbOperationWithoutFreezing() {
+        var operationCancelled = false
+        val transport = object : SmbTransport {
+            override val isSupported: Boolean = true
+            override suspend fun testConnection(location: SmbLocation, credentials: SmbCredentials): SmbConnectionCheck =
+                SmbConnectionCheck(serverName = location.defaultDisplayName)
+            override suspend fun listDirectory(location: SmbLocation, credentials: SmbCredentials, relativePath: String): List<SmbFileEntry> {
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    operationCancelled = true
+                    throw cancelled
+                }
+            }
+            override suspend fun readTextFile(location: SmbLocation, credentials: SmbCredentials, relativePath: String, maxBytes: Int) = null
+            override suspend fun openStreamUrl(
+                connectionId: String,
+                location: SmbLocation,
+                credentials: SmbCredentials,
+                relativePath: String,
+                fileName: String,
+                sizeBytes: Long?,
+            ) = SmbStreamHandle("tok", "http://127.0.0.1:49152/smb/tok/$fileName")
+            override fun releaseStream(token: String) = Unit
+            override fun releaseConnectionStreams(connectionId: String) = Unit
+        }
+        val provider = SmbProvider(
+            transport = transport,
+            discoveryProvider = { EmptySmbNetworkDiscovery },
+            enricher = SmbMetadataEnricher(apiKeyProvider = { "" }),
+            indexStorageRead = { null },
+            indexStorageWrite = { _, _ -> },
+            indexStorageClear = {},
+        )
+
+        compose.setContent {
+            NuvioTheme {
+                SmbSignInSheet(
+                    provider = provider,
+                    initialAddress = "smb://192.168.1.99/HungShare",
+                    initialUsername = "",
+                    onConnected = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        // Start connecting (hangs indefinitely inside testConnection)
+        compose.onNodeWithText("Continue").performClick()
+        compose.waitUntil(timeoutMillis = 5_000L) {
+            compose.onAllNodesWithText("Cancel").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Tapping Cancel immediately aborts the hung operation and restores Continue
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitUntil(timeoutMillis = 5_000L) {
+            operationCancelled && compose.onAllNodesWithText("Continue").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(operationCancelled)
+    }
+
     private fun fakeSmbProvider(
         dirs: Map<String, List<SmbFileEntry>>,
         shares: Map<String, List<SmbDiscoveredShare>> = emptyMap(),

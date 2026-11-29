@@ -182,6 +182,52 @@ class StreamAutoPlayLoadingPolicyTest {
         )
     }
 
+    @Test
+    fun `direct server requests autoplay in manual mode unless manual selection is requested`() {
+        val manualSettings = PlayerSettingsUiState(streamAutoPlayMode = StreamAutoPlayMode.MANUAL)
+        val initial = StreamsUiState()
+
+        assertTrue(
+            initial.shouldShowAutoPlayLoading(
+                expectedRequestToken = "new",
+                settings = manualSettings,
+                manualSelection = false,
+                isDirectServerRequest = true,
+            ),
+        )
+        assertFalse(
+            initial.shouldShowAutoPlayLoading(
+                expectedRequestToken = "new",
+                settings = manualSettings,
+                manualSelection = true,
+                isDirectServerRequest = true,
+            ),
+        )
+
+        val confirmed = StreamsUiState(
+            requestToken = "new",
+            autoPlayDecided = true,
+            isDirectAutoPlayFlow = true,
+            showDirectAutoPlayOverlay = true,
+        )
+        assertTrue(
+            confirmed.shouldUseLandscapeAutoPlayLoading(
+                expectedRequestToken = "new",
+                settings = manualSettings,
+                manualSelection = false,
+                isDirectServerRequest = true,
+            ),
+        )
+        assertFalse(
+            confirmed.shouldUseLandscapeAutoPlayLoading(
+                expectedRequestToken = "new",
+                settings = manualSettings,
+                manualSelection = true,
+                isDirectServerRequest = true,
+            ),
+        )
+    }
+
     private fun group(addonId: String, isLoading: Boolean): AddonStreamGroup =
         AddonStreamGroup(
             addonName = addonId,

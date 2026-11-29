@@ -156,10 +156,10 @@
     <string name="smb_detected_shares_empty_hint">No public shares listed. Enter credentials below or add /ShareName to the address.</string>
     <string name="tailscale_section_title">REMOTE ACCESS (TAILSCALE)</string>
     <string name="tailscale_title">Built-in Tailscale</string>
-    <string name="tailscale_description_disconnected">Access your home SMB shares from anywhere using your Tailscale account. Client-only: never exposes your LAN or opens ports.</string>
+    <string name="tailscale_description_disconnected">Access your home SMB shares from anywhere using the same Tailscale account. To reach a remote LAN NAS (e.g. 192.168.x.y), install Tailscale on the NAS or advertise its subnet on that LAN.</string>
     <string name="tailscale_description_starting">Starting built-in Tailscale…</string>
     <string name="tailscale_description_needs_login">Finish signing in to your Tailscale account in the browser to connect.</string>
-    <string name="tailscale_description_connected">Connected · %1$s · %2$d online devices</string>
+    <string name="tailscale_description_connected">Connected · %1$s · %2$d online devices (same tailnet)</string>
     <string name="tailscale_description_unavailable">Built-in Tailscale is not bundled in this build.</string>
     <string name="tailscale_connect">Connect with Tailscale</string>
     <string name="tailscale_open_login">Open Tailscale sign-in</string>

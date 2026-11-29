@@ -55,11 +55,16 @@ internal data class SmbLocation(
         }
 
     val defaultDisplayName: String
-        get() = if (basePath.isNotEmpty()) {
-            basePath.substringAfterLast('/')
-        } else {
-            "$host · $share"
-        }
+        get() = displayNameForHost(null)
+
+    fun displayNameForHost(hostLabel: String?): String {
+        val resolvedHost = hostLabel
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals(host, ignoreCase = true) }
+            ?: host
+        val target = if (basePath.isNotEmpty()) "$share / $basePath" else share
+        return "$resolvedHost · $target"
+    }
 
     val defaultLibraryName: String
         get() = if (basePath.isNotEmpty()) {
@@ -411,6 +416,17 @@ internal fun normalizeSmbRelativePath(raw: String): String {
     return parts.joinToString("/")
 }
 
+internal fun smbContentDedupKey(
+    ids: SmbExternalIds,
+    title: String,
+    year: Int?,
+): String = when {
+    ids.tmdb != null -> "tmdb:${ids.tmdb}"
+    ids.imdb != null -> "imdb:${ids.imdb.lowercase()}"
+    ids.tvdb != null -> "tvdb:${ids.tvdb}"
+    else -> "${SmbFilenameParser.normalizeTitleKey(title)}|${year ?: ""}"
+}
+
 internal fun smbPathsOverlap(pathA: String, pathB: String): Boolean {
     val a = normalizeSmbRelativePath(pathA).lowercase()
     val b = normalizeSmbRelativePath(pathB).lowercase()
@@ -578,25 +594,47 @@ internal data class SmbConnectionIndex(
     val indexedAtEpochMs: Long = 0L,
     val libraries: Map<String, SmbIndexedLibrary> = emptyMap(),
 ) {
-    fun summary(): SmbIndexSummary {
-        var movies = 0
-        var series = 0
-        var episodes = 0
-        var files = 0
-        libraries.values.forEach { lib ->
-            movies += lib.movies.size
-            files += lib.movies.sumOf { it.files.size.coerceAtLeast(1) }
-            series += lib.series.size
+    fun summary(selectedLibraryIds: Set<String>? = null): SmbIndexSummary {
+        val activeLibraries = if (selectedLibraryIds != null) {
+            libraries.filterKeys { it in selectedLibraryIds }.values
+        } else {
+            libraries.values
+        }
+        val seenMovies = mutableSetOf<String>()
+        val seenSeries = mutableSetOf<String>()
+        val seenEpisodes = mutableSetOf<String>()
+        val seenFiles = mutableSetOf<String>()
+        activeLibraries.forEach { lib ->
+            lib.movies.forEach { movie ->
+                seenMovies += smbContentDedupKey(movie.externalIds, movie.displayTitle, movie.displayYear)
+                if (movie.files.isEmpty()) {
+                    seenFiles += "movie:${movie.id}"
+                } else {
+                    movie.files.forEach { file ->
+                        seenFiles += normalizeSmbRelativePath(file.relativePath).lowercase()
+                    }
+                }
+            }
             lib.series.forEach { show ->
-                episodes += show.episodes.size
-                files += show.episodes.sumOf { it.files.size.coerceAtLeast(1) }
+                val showKey = smbContentDedupKey(show.externalIds, show.displayTitle, show.displayYear)
+                seenSeries += showKey
+                show.episodes.forEach { ep ->
+                    seenEpisodes += "$showKey|s${ep.season}e${ep.episode}"
+                    if (ep.files.isEmpty()) {
+                        seenFiles += "ep:${ep.id}"
+                    } else {
+                        ep.files.forEach { file ->
+                            seenFiles += normalizeSmbRelativePath(file.relativePath).lowercase()
+                        }
+                    }
+                }
             }
         }
         return SmbIndexSummary(
-            movieCount = movies,
-            seriesCount = series,
-            episodeCount = episodes,
-            fileCount = files,
+            movieCount = seenMovies.size,
+            seriesCount = seenSeries.size,
+            episodeCount = seenEpisodes.size,
+            fileCount = seenFiles.size,
             indexedAtEpochMs = indexedAtEpochMs.takeIf { it > 0L },
         )
     }

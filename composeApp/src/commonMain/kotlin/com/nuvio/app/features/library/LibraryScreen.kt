@@ -209,17 +209,15 @@ fun LibraryScreen(
             .mapNotNull { ServerItemRef.parse(it.id)?.connectionId }
             .filter { it in enabledSmbIds }
             .toSet()
-        val smbSummaries = savedSmbConnectionIds.mapNotNull { id -> smbSummariesMap[id] }
+        val smbUnified = smbProvider.unifiedStatsFor(serversUiState.connections, savedSmbConnectionIds)
         val movies = uniqueItems.count { it.type.equals("movie", ignoreCase = true) }
         val series = uniqueItems.count { it.type.equals("series", ignoreCase = true) || it.type.equals("tv", ignoreCase = true) || it.type.equals("show", ignoreCase = true) }
-        val episodes = smbSummaries.sumOf { it.episodeCount }
-        val files = smbSummaries.sumOf { it.fileCount }
         UnifiedLibraryStats(
             totalTitles = uniqueItems.size,
             movieCount = movies,
             seriesCount = series,
-            episodeCount = episodes,
-            fileCount = files,
+            episodeCount = smbUnified.episodeCount,
+            fileCount = smbUnified.fileCount,
         )
     }
     val coroutineScope = rememberCoroutineScope()
@@ -691,7 +689,7 @@ fun LibraryScreen(
         message = stringResource(Res.string.library_clean_confirm_message),
         isVisible = showCleanConfirm,
         isBusy = isCleaningLibrary,
-        destructive = true,
+        destructive = false,
         confirmText = stringResource(Res.string.library_clean_confirm_action),
         dismissText = stringResource(Res.string.action_cancel),
         onConfirm = {
@@ -700,7 +698,7 @@ fun LibraryScreen(
             coroutineScope.launch {
                 try {
                     val result = withContext(Dispatchers.Default) {
-                        cleanAllLibraryData()
+                        cleanLibrary()
                     }
                     serverShelvesRequest++
                     showCleanConfirm = false

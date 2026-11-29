@@ -1,6 +1,7 @@
 package com.nuvio.app.features.servers.tailscale
 
 import com.nuvio.app.core.storage.DesktopStorage
+import com.nuvio.app.features.player.desktop.DesktopHostOs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -9,6 +10,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
 
@@ -39,12 +41,29 @@ internal actual object TailscalePlatformBridge {
             val binary = DesktopTailscaleBinary.resolveOrNull()
                 ?: error("Built-in Tailscale sidecar binary is not bundled.")
             val stateDir = DesktopStorage.rootDir.resolve("tailscale").toAbsolutePath().toString()
-            val started = ProcessBuilder(binary.absolutePath, "--state-dir", stateDir)
-                .redirectError(ProcessBuilder.Redirect.DISCARD)
-                .start()
+            val started = try {
+                ProcessBuilder(binary.absolutePath, "--state-dir", stateDir)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+            } catch (err: IOException) {
+                if (DesktopHostOs.current == DesktopHostOs.WINDOWS) {
+                    throw IOException(
+                        "Windows Defender or Firewall blocked Nuvio's unsigned Tailscale helper (${binary.name}). " +
+                            "Allow ${binary.absolutePath} in Windows Security / Firewall and try again.",
+                        err,
+                    )
+                }
+                throw err
+            }
             val line = BufferedReader(InputStreamReader(started.inputStream, Charsets.UTF_8)).readLine()
                 ?: run {
                     started.destroyForcibly()
+                    if (DesktopHostOs.current == DesktopHostOs.WINDOWS) {
+                        error(
+                            "Tailscale helper exited immediately. If Windows Defender or Firewall blocked " +
+                                "${binary.name}, allow it in Windows Security and retry.",
+                        )
+                    }
                     error("Tailscale bridge exited before advertising local loopback ports.")
                 }
             val info = json.decodeFromString<DesktopLaunchInfo>(line)

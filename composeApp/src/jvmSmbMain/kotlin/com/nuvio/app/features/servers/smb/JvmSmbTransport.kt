@@ -19,12 +19,16 @@ import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.channels.UnresolvedAddressException
 import java.util.EnumSet
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -32,15 +36,41 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class JvmSmbTransport(
     private val httpServer: SmbHttpStreamServer = SmbHttpStreamServer(),
     private val clientFactory: () -> SMBClient = ::createDefaultSmbClient,
+    private val discoveryClientFactory: () -> SMBClient = ::createDiscoverySmbClient,
 ) : SmbTransport {
     private val log = Logger.withTag("JvmSmbTransport")
 
-    private val clientLazy = lazy { clientFactory() }
-    private val client: SMBClient
-        get() = clientLazy.value
+    private val clientInitialized = AtomicBoolean(false)
 
     internal val isClientInitialized: Boolean
-        get() = clientLazy.isInitialized()
+        get() = clientInitialized.get()
+
+    private val closeExecutor by lazy {
+        Executors.newCachedThreadPool { runnable ->
+            Thread(runnable, "nuvio-smb-close").apply { isDaemon = true }
+        }
+    }
+
+    private fun newPooledClient(): SMBClient {
+        clientInitialized.set(true)
+        return clientFactory()
+    }
+
+    private fun newDiscoveryClient(): SMBClient {
+        clientInitialized.set(true)
+        return discoveryClientFactory()
+    }
+
+    private fun closeHandleAsync(handle: ShareHandle) {
+        if (handle.isClosed) return
+        runCatching { closeExecutor.execute { handle.closeQuietly() } }
+            .onFailure { handle.closeQuietly() }
+    }
+
+    private fun closeClientAsync(smbClient: SMBClient) {
+        runCatching { closeExecutor.execute { runCatching { smbClient.close() } } }
+            .onFailure { runCatching { smbClient.close() } }
+    }
 
     private val poolLock = Any()
     private val sharePool = mutableMapOf<PoolKey, PooledShare>()
@@ -156,24 +186,26 @@ internal class JvmSmbTransport(
         port: Int,
         credentials: SmbCredentials,
     ): List<SmbDiscoveredShare> = withContext(Dispatchers.IO) {
+        val deadlineMs = System.currentTimeMillis() + SHARE_ENUM_TOTAL_TIMEOUT_MS
         if (credentials.isGuest) {
-            return@withContext listSharesWithGuestFallback(host, port)
+            return@withContext listSharesWithGuestFallback(host, port, deadlineMs)
         }
         val auth = AuthenticationContext(
             credentials.username,
             credentials.password.toCharArray(),
             credentials.domain.ifBlank { null },
         )
-        listSharesWithAuth(host, port, auth)
+        listSharesWithAuth(host, port, auth, deadlineMs)
     }
 
-    private fun listSharesWithGuestFallback(
+    private suspend fun listSharesWithGuestFallback(
         host: String,
         port: Int,
+        deadlineMs: Long,
     ): List<SmbDiscoveredShare> {
         var guestError: ServerException? = null
         val guestShares = try {
-            listSharesWithAuth(host, port, AuthenticationContext.guest())
+            listSharesWithAuth(host, port, AuthenticationContext.guest(), deadlineMs)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
@@ -186,11 +218,20 @@ internal class JvmSmbTransport(
         if (!guestShares.isNullOrEmpty()) {
             return guestShares
         }
+        if (!currentCoroutineContext().isActive || System.currentTimeMillis() >= deadlineMs) {
+            val primary = guestError
+            if (primary != null &&
+                (primary.failure == ServerFailure.AUTH_REQUIRED || primary.failure == ServerFailure.FORBIDDEN)
+            ) {
+                throw primary
+            }
+            return guestShares.orEmpty()
+        }
 
-        // Open a fresh TCP connection for anonymous auth because some Windows/Samba/macOS servers
+        // Open a fresh isolated TCP connection + SMBClient for anonymous auth because some Windows/Samba/macOS servers
         // reject subsequent session setups or restrict IPC$ after a guest logon attempt.
         return try {
-            val anonShares = listSharesWithAuth(host, port, AuthenticationContext.anonymous())
+            val anonShares = listSharesWithAuth(host, port, AuthenticationContext.anonymous(), deadlineMs)
             if (anonShares.isNotEmpty() || guestShares != null) {
                 anonShares
             } else {
@@ -220,26 +261,38 @@ internal class JvmSmbTransport(
         }
     }
 
-    private fun listSharesWithAuth(
+    private suspend fun listSharesWithAuth(
         host: String,
         port: Int,
         auth: AuthenticationContext,
+        deadlineMs: Long,
     ): List<SmbDiscoveredShare> {
-        val connection: Connection = try {
-            client.connect(host, port)
-        } catch (error: Throwable) {
-            throw mapSmbException(error)
+        val ephemeralClient = newDiscoveryClient()
+        val cancelled = AtomicBoolean(false)
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null && cancelled.compareAndSet(false, true)) {
+                closeClientAsync(ephemeralClient)
+            }
         }
-        val session: Session = try {
-            connection.authenticate(auth)
-        } catch (error: Throwable) {
-            runCatching { connection.close() }
-            throw mapSmbException(error)
-        }
+        var connection: Connection? = null
+        var session: Session? = null
         try {
-            return enumerateSharesOverSession(session, host)
+            connection = try {
+                ephemeralClient.connect(host, port)
+            } catch (error: Throwable) {
+                if (cancelled.get()) throw CancellationException("SMB share enumeration cancelled")
+                throw mapSmbException(error)
+            }
+            session = try {
+                connection.authenticate(auth)
+            } catch (error: Throwable) {
+                if (cancelled.get()) throw CancellationException("SMB share enumeration cancelled")
+                throw mapSmbException(error)
+            }
+            return enumerateSharesOverSession(session, host, deadlineMs)
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
+            if (cancelled.get()) throw CancellationException("SMB share enumeration cancelled")
             val mapped = mapSmbException(error)
             if (mapped.failure == ServerFailure.AUTH_REQUIRED ||
                 mapped.failure == ServerFailure.FORBIDDEN ||
@@ -250,8 +303,24 @@ internal class JvmSmbTransport(
             log.d(error) { "Unable to enumerate SMB shares on $host:$port" }
             return emptyList()
         } finally {
-            runCatching { session.close() }
-            runCatching { connection.close() }
+            cancelHandle?.dispose()
+            val s = session
+            val c = connection
+            if (cancelled.get()) {
+                closeClientAsync(ephemeralClient)
+            } else {
+                runCatching {
+                    closeExecutor.execute {
+                        runCatching { s?.close() }
+                        runCatching { c?.close() }
+                        runCatching { ephemeralClient.close() }
+                    }
+                }.onFailure {
+                    runCatching { s?.close() }
+                    runCatching { c?.close() }
+                    runCatching { ephemeralClient.close() }
+                }
+            }
         }
     }
 
@@ -269,9 +338,6 @@ internal class JvmSmbTransport(
         }
         toClose.forEach { it.handle.closeQuietly() }
         connectLocks.clear()
-        if (clientLazy.isInitialized()) {
-            runCatching { clientLazy.value.close() }
-        }
     }
 
     private fun <T> withShare(
@@ -282,12 +348,12 @@ internal class JvmSmbTransport(
         val key = poolKey(location, credentials)
         var attempt = 0
         while (true) {
-            val pooled = leasePooledShare(key, location, credentials)
+            val (pooled, reused) = leasePooledShare(key, location, credentials)
             try {
                 return block(pooled.handle.share)
             } catch (error: Throwable) {
                 val mapped = mapSmbException(error)
-                if (attempt == 0 && (mapped.failure == ServerFailure.UNREACHABLE || isStaleSessionError(error))) {
+                if (attempt == 0 && (reused && (mapped.failure == ServerFailure.UNREACHABLE || isStaleSessionError(error)) || isStaleSessionError(error))) {
                     evictPooledShare(key, pooled)
                     attempt++
                     continue
@@ -316,7 +382,7 @@ internal class JvmSmbTransport(
         key: PoolKey,
         location: SmbLocation,
         credentials: SmbCredentials,
-    ): PooledShare {
+    ): Pair<PooledShare, Boolean> {
         val staleToClose = mutableListOf<ShareHandle>()
         val existingLease: PooledShare? = synchronized(poolLock) {
             val now = System.currentTimeMillis()
@@ -344,8 +410,8 @@ internal class JvmSmbTransport(
                 null
             }
         }
-        staleToClose.forEach { it.closeQuietly() }
-        if (existingLease != null) return existingLease
+        staleToClose.forEach(::closeHandleAsync)
+        if (existingLease != null) return existingLease to true
 
         // Serialize connection creation per target key WITHOUT holding global poolLock during network I/O.
         val keyLock = connectLocks.computeIfAbsent(key) { Any() }
@@ -360,7 +426,7 @@ internal class JvmSmbTransport(
                     null
                 }
             }
-            if (rechecked != null) return rechecked
+            if (rechecked != null) return rechecked to true
 
             val created = openShareHandle(location, credentials)
             val pooled = PooledShare(
@@ -377,8 +443,8 @@ internal class JvmSmbTransport(
                     null
                 }
             }
-            replaced?.closeQuietly()
-            return pooled
+            replaced?.let(::closeHandleAsync)
+            return pooled to false
         }
     }
 
@@ -389,7 +455,7 @@ internal class JvmSmbTransport(
             pooled.evicted && pooled.activeUsers == 0
         }
         if (shouldClose) {
-            pooled.handle.closeQuietly()
+            closeHandleAsync(pooled.handle)
         }
     }
 
@@ -402,7 +468,7 @@ internal class JvmSmbTransport(
             pooled.activeUsers == 0
         }
         if (shouldClose) {
-            pooled.handle.closeQuietly()
+            closeHandleAsync(pooled.handle)
         }
     }
 
@@ -444,9 +510,11 @@ internal class JvmSmbTransport(
     }
 
     private fun openShareHandleWithAuth(location: SmbLocation, auth: AuthenticationContext): ShareHandle {
+        val isolatedClient = newPooledClient()
         val connection: Connection = try {
-            client.connect(location.host, location.port)
+            isolatedClient.connect(location.host, location.port)
         } catch (error: Throwable) {
+            closeClientAsync(isolatedClient)
             throw mapSmbException(error)
         }
 
@@ -454,6 +522,7 @@ internal class JvmSmbTransport(
             connection.authenticate(auth)
         } catch (error: Throwable) {
             runCatching { connection.close() }
+            closeClientAsync(isolatedClient)
             throw mapSmbException(error)
         }
 
@@ -466,10 +535,11 @@ internal class JvmSmbTransport(
         } catch (error: Throwable) {
             runCatching { session.close() }
             runCatching { connection.close() }
+            closeClientAsync(isolatedClient)
             throw mapSmbException(error)
         }
 
-        return ShareHandle(connection, session, share)
+        return ShareHandle(isolatedClient, connection, session, share)
     }
 
     private inner class SmbjRandomAccessSource(
@@ -496,7 +566,7 @@ internal class JvmSmbTransport(
             fun openFileOnPooledShare(): Pair<PooledShare, SmbFile> {
                 var attempt = 0
                 while (true) {
-                    val pooled = leasePooledShare(key, location, credentials)
+                    val (pooled, reused) = leasePooledShare(key, location, credentials)
                     val file: SmbFile = try {
                         pooled.handle.share.openFile(
                             smbPath,
@@ -508,7 +578,7 @@ internal class JvmSmbTransport(
                         )
                     } catch (error: Throwable) {
                         val mapped = mapSmbException(error)
-                        if (attempt == 0 && (mapped.failure == ServerFailure.UNREACHABLE || isStaleSessionError(error))) {
+                        if (attempt == 0 && (reused && (mapped.failure == ServerFailure.UNREACHABLE || isStaleSessionError(error)) || isStaleSessionError(error))) {
                             evictPooledShare(key, pooled)
                             releasePooledShare(pooled)
                             attempt++
@@ -583,11 +653,15 @@ internal class JvmSmbTransport(
     )
 
     private class ShareHandle(
+        val client: SMBClient,
         val connection: Connection,
         val session: Session,
         val share: DiskShare,
     ) {
         private val closed = AtomicBoolean(false)
+
+        val isClosed: Boolean
+            get() = closed.get()
 
         fun isAlive(): Boolean =
             !closed.get() && runCatching { connection.isConnected && share.isConnected }.getOrDefault(false)
@@ -597,11 +671,13 @@ internal class JvmSmbTransport(
             runCatching { share.close() }
             runCatching { session.close() }
             runCatching { connection.close() }
+            runCatching { client.close() }
         }
     }
 
     companion object {
         private const val POOL_IDLE_TTL_MS = 60_000L
+        private const val SHARE_ENUM_TOTAL_TIMEOUT_MS = 12_000L
         private val AUTH_NT_STATUS_CODES = setOf(
             0xC0000064L, // STATUS_NO_SUCH_USER
             0xC000006AL, // STATUS_WRONG_PASSWORD
@@ -624,9 +700,27 @@ internal class JvmSmbTransport(
                     SMB2Dialect.SMB_2_0_2,
                 )
                 .withMultiProtocolNegotiate(true)
-                .withTimeout(15, TimeUnit.SECONDS)
-                .withSoTimeout(0, TimeUnit.SECONDS)
+                .withTimeout(12, TimeUnit.SECONDS)
+                .withSoTimeout(30, TimeUnit.SECONDS)
                 .withReadBufferSize(1024 * 1024)
+                .withDfsEnabled(false)
+                .build()
+            return SMBClient(config)
+        }
+
+        private fun createDiscoverySmbClient(): SMBClient {
+            val config = SmbConfig.builder()
+                .withSocketFactory(TailscaleAwareSocketFactory())
+                .withDialects(
+                    SMB2Dialect.SMB_3_1_1,
+                    SMB2Dialect.SMB_3_0_2,
+                    SMB2Dialect.SMB_3_0,
+                    SMB2Dialect.SMB_2_1,
+                    SMB2Dialect.SMB_2_0_2,
+                )
+                .withMultiProtocolNegotiate(true)
+                .withTimeout(6, TimeUnit.SECONDS)
+                .withSoTimeout(8, TimeUnit.SECONDS)
                 .withDfsEnabled(false)
                 .build()
             return SMBClient(config)

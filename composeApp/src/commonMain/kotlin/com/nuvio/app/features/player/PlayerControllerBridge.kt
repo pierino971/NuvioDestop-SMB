@@ -32,9 +32,23 @@ internal object PlayerControllerBridge {
     @Volatile
     private var handler: ((PlayerCommand) -> Boolean)? = null
 
-    fun register(scope: CoroutineScope?, handler: ((PlayerCommand) -> Boolean)?) {
+    @Volatile
+    private var controlsOrModalOpenProvider: (() -> Boolean)? = null
+
+    val isPlayerActive: Boolean
+        get() = handler != null
+
+    fun isControlsOrModalOpen(): Boolean =
+        runCatching { controlsOrModalOpenProvider?.invoke() == true }.getOrDefault(false)
+
+    fun register(
+        scope: CoroutineScope?,
+        handler: ((PlayerCommand) -> Boolean)?,
+        isControlsOrModalOpen: (() -> Boolean)? = null,
+    ) {
         this.scope = scope
         this.handler = handler
+        this.controlsOrModalOpenProvider = isControlsOrModalOpen
     }
 
     /**

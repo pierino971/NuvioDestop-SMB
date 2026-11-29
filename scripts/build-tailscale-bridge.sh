@@ -21,7 +21,8 @@ case "${platform}" in
     arch="${2:-amd64}"
     out="${repo_root}/composeApp/src/desktopMain/native/windows/tailscale/nuvio-tsbridge.exe"
     mkdir -p "$(dirname "${out}")"
-    GOOS=windows GOARCH="${arch}" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H windowsgui" -o "${out}" ./cmd/nuvio-tsbridge
+    # Keep Go symbol/DWARF info on Windows (omit -s -w) to reduce Windows Defender heuristic false positives.
+    GOOS=windows GOARCH="${arch}" CGO_ENABLED=0 go build -trimpath -ldflags="-H windowsgui" -o "${out}" ./cmd/nuvio-tsbridge
     ls -lh "${out}"
     ;;
 

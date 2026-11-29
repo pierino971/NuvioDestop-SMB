@@ -17,30 +17,35 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.controller.rememberIsControllerNavigationActive
 import com.nuvio.app.isDesktop
+import com.nuvio.app.isIos
 import kotlin.concurrent.Volatile
 
 fun Modifier.nuvioFocusBorder(
     shape: Shape,
     borderWidth: Dp = 3.dp,
-): Modifier = if (!isDesktop) {
+): Modifier = if (isIos) {
     this
 } else {
     composed {
         var focused by remember { mutableStateOf(false) }
         val navigating = rememberIsControllerNavigationActive()
+        val inputMode = LocalInputModeManager.current.inputMode
+        val showRing = focused && (if (isDesktop) navigating else inputMode == InputMode.Keyboard || navigating)
         val tokens = MaterialTheme.nuvio
         this
             .onFocusChanged { focused = it.isFocused }
             .then(
-                if (focused && navigating) Modifier.border(
+                if (showRing) Modifier.border(
                     width = borderWidth,
                     color = tokens.colors.focusRing,
                     shape = shape,

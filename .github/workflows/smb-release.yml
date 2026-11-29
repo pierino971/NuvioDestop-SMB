@@ -97,7 +97,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version: '1.24'
+          go-version: '1.27.4'
           cache: false
 
       - name: Build Windows Tailscale + SMB sidecar
@@ -210,13 +210,21 @@ jobs:
             "native/windows/vcruntime140.dll",
             "native/windows/msvcp140.dll",
             "native/windows/runtime-files.txt",
-            "native/windows/nuvio_engine.dll",
-            "native/windows/nuvio-tsbridge.exe"
+            "native/windows/nuvio_engine.dll"
           )
           foreach ($entry in $requiredEntries) {
             if ($jarEntries -notcontains $entry) {
               throw "The extracted MSI application is missing $entry"
             }
+          }
+
+          $tsBridgeExe = Get-ChildItem $extractDir `
+            -Recurse `
+            -Filter "nuvio-tsbridge.exe" `
+            | Where-Object { $_.FullName -match "[\\/]native[\\/]windows[\\/]nuvio-tsbridge\.exe$" } `
+            | Select-Object -First 1
+          if ($null -eq $tsBridgeExe) {
+            throw "The extracted MSI does not contain the installed native/windows/nuvio-tsbridge.exe app resource."
           }
 
           $javaRuntimeJvm = Get-ChildItem $extractDir `
@@ -295,7 +303,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version: '1.24'
+          go-version: '1.27.4'
           cache: false
 
       - name: Build macOS Tailscale + SMB sidecar
@@ -379,7 +387,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version: '1.24'
+          go-version: '1.27.4'
           cache: false
 
       - name: Build Android Tailscale native libraries
@@ -518,7 +526,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version: '1.24'
+          go-version: '1.27.4'
           cache: false
 
       - name: Build iOS Tailscale + SMB bridge archive

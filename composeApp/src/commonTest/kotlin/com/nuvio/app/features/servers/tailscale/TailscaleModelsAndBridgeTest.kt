@@ -154,6 +154,21 @@ class TailscaleModelsAndBridgeTest {
         assertNull(notFoundClient.smbReadText(loc, creds, "missing.nfo", 1024))
     }
 
+    @Test
+    fun parsesPeerSubnetRoutesFromBridgeStatus() = runTest {
+        val client = HttpClient(
+            MockEngine {
+                respondJson(
+                    """{"state":"connected","selfIp":"100.77.1.2","hostname":"nuvio-win","tailnetName":"alice@example.com","socksPort":41235,"peers":[{"hostName":"home-router","dnsName":"home-router.tail.ts.net","tailscaleIp":"100.77.1.10","online":true,"os":"linux","routes":["192.168.1.0/24","10.0.0.0/24"]}]}""",
+                )
+            },
+        )
+        val status = TailscaleBridgeClient(endpoint, client).status()
+        assertEquals("alice@example.com", status.tailnetName)
+        assertEquals(1, status.peers.size)
+        assertEquals(listOf("192.168.1.0/24", "10.0.0.0/24"), status.peers.single().routes)
+    }
+
     private fun io.ktor.client.engine.mock.MockRequestHandleScope.respondJson(json: String) =
         respond(
             content = json,

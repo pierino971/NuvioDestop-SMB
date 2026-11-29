@@ -17,20 +17,24 @@ internal object DesktopTailscaleBinary {
             DesktopTailscaleBinary::class.java.getResource("/native/$directory/$name") != null
     }
 
-    private val resolvedLazy = lazy {
-        val platform = DesktopHostOs.current
-        if (!isSupportedArch(platform)) return@lazy null
-        val directory = directoryName(platform)
-        val name = binaryName(platform)
-        packagedBinary(directory, name)
-            ?: sourceBinary(directory, name)
-            ?: extractedBinary(directory, name)
-    }
+    @Volatile
+    private var cachedResolved: File? = null
 
     /** Cheap, non-extracting check safe to call on the UI thread. */
     fun isAvailable(): Boolean = availabilityLazy.value
 
-    fun resolveOrNull(): File? = resolvedLazy.value
+    fun resolveOrNull(): File? {
+        cachedResolved?.takeIf(File::isFile)?.let { return it }
+        val platform = DesktopHostOs.current
+        if (!isSupportedArch(platform)) return null
+        val directory = directoryName(platform)
+        val name = binaryName(platform)
+        val resolved = packagedBinary(directory, name)
+            ?: sourceBinary(directory, name)
+            ?: extractedBinary(directory, name)
+        cachedResolved = resolved
+        return resolved
+    }
 
     private fun binaryName(platform: DesktopHostOs): String = when (platform) {
         DesktopHostOs.WINDOWS -> "nuvio-tsbridge.exe"

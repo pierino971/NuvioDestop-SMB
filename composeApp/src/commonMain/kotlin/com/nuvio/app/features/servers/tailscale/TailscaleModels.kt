@@ -19,6 +19,7 @@ data class TailscalePeer(
     @SerialName("tailscaleIp") val tailscaleIp: String = "",
     @SerialName("online") val online: Boolean = false,
     @SerialName("os") val os: String = "",
+    @SerialName("routes") val routes: List<String> = emptyList(),
 ) {
     val displayName: String
         get() = hostName.trim().ifBlank {

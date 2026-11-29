@@ -386,6 +386,28 @@ object LibraryRepository {
     }
 
     /**
+     * Removes orphaned or stale device-local server items (`srv1:`) matching [shouldRemove]
+     * without touching manually saved titles or queuing cloud deletes.
+     */
+    internal fun pruneServerItems(shouldRemove: (ServerItemRef) -> Boolean): Int {
+        ensureLoaded()
+        val result = localState.pruneServerItems(shouldRemove)
+        if (result.affectedCount > 0) {
+            log.i {
+                "Pruned orphaned server library items count=${result.affectedCount} profile=${result.snapshot.token.profileId}"
+            }
+            persist(result.snapshot)
+            publish()
+        }
+        return result.affectedCount
+    }
+
+    internal fun serverItemCount(connectionId: String): Int {
+        ensureLoaded()
+        return localState.serverItemCount(connectionId)
+    }
+
+    /**
      * Removes all saved items from the local library state (including auto-added server titles),
      * persists, publishes, and schedules cloud deletes for non-server items.
      */

@@ -15,6 +15,7 @@ internal data class DiscoveredSmbServer(
     val port: Int = SMB_DEFAULT_PORT,
     val name: String,
     val sources: Set<SmbDiscoverySource> = emptySet(),
+    val subnetRoutes: List<String> = emptyList(),
 ) {
     val displayTitle: String
         get() = name.takeIf { it.isNotBlank() && !it.equals(host, ignoreCase = true) } ?: host

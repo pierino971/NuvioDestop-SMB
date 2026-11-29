@@ -43,6 +43,7 @@ const episodesLabel = document.getElementById("episodesLabel");
 const submitIntroButton = document.getElementById("submitIntroButton");
 const videoSettingsButton = document.getElementById("videoSettingsButton");
 const backButton = document.getElementById("backButton");
+const stopButton = document.getElementById("stopButton");
 const openingOverlay = document.getElementById("openingOverlay");
 const openingArtwork = document.getElementById("openingArtwork");
 const openingBackButton = document.getElementById("openingBackButton");
@@ -2885,6 +2886,11 @@ const renderChrome = () => {
   }
   syncFullscreenButtons();
   setAttr(backButton, "aria-label", state.closeLabel || "Close player");
+  if (stopButton) {
+    const stopText = state.closeLabel || "Stop";
+    setAttr(stopButton, "aria-label", stopText);
+    setAttr(stopButton, "title", stopText);
+  }
   setAttr(submitIntroButton, "aria-label", state.submitIntroLabel || "Submit Intro");
   setAttr(videoSettingsButton, "aria-label", state.videoSettingsLabel || "Video settings");
   setProgress(positionMs, durationMs, bufferedPositionMs);
