@@ -35,20 +35,35 @@ internal object PlayerControllerBridge {
     @Volatile
     private var controlsOrModalOpenProvider: (() -> Boolean)? = null
 
+    @Volatile
+    private var userInteractionHandler: (() -> Unit)? = null
+
     val isPlayerActive: Boolean
         get() = handler != null
 
     fun isControlsOrModalOpen(): Boolean =
         runCatching { controlsOrModalOpenProvider?.invoke() == true }.getOrDefault(false)
 
+    fun notifyInteraction() {
+        val callback = userInteractionHandler ?: return
+        val currentScope = scope
+        if (currentScope == null) {
+            runCatching { callback() }
+        } else {
+            currentScope.launch { runCatching { callback() } }
+        }
+    }
+
     fun register(
         scope: CoroutineScope?,
         handler: ((PlayerCommand) -> Boolean)?,
         isControlsOrModalOpen: (() -> Boolean)? = null,
+        onUserInteraction: (() -> Unit)? = null,
     ) {
         this.scope = scope
         this.handler = handler
         this.controlsOrModalOpenProvider = isControlsOrModalOpen
+        this.userInteractionHandler = onUserInteraction
     }
 
     /**

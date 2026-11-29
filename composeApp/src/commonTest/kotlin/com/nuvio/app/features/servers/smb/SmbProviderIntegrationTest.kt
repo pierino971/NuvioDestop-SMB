@@ -1112,6 +1112,60 @@ class SmbProviderIntegrationTest {
         LibraryRepository.remove("tt0816692")
     }
 
+    @Test
+    fun cachedIndexLoadFiltersSummaryToSelectedLibrariesOnly() = runTest {
+        val transport = FakeSmbTransport(
+            files = linkedMapOf(
+                "Movies/The Matrix (1999)/The.Matrix.1999.1080p.mkv" to FakeFile(size = 8_000_000_000L),
+                "Extras/Unused (2020)/Unused.2020.1080p.mkv" to FakeFile(size = 2_000_000_000L),
+            ),
+        )
+        val storage = mutableMapOf<String, String>()
+        val writerProvider = SmbProvider(
+            transport = transport,
+            enricher = SmbMetadataEnricher(apiKeyProvider = { "" }),
+            indexStorageRead = storage::get,
+            indexStorageWrite = { k, v -> if (v == null) storage.remove(k) else storage[k] = v },
+            indexStorageClear = storage::clear,
+        )
+        ServerProviders.registered.removeAll { it.id == SmbProvider.ID }
+        ServerProviders.registered += writerProvider
+
+        val conn = ServerRepository.connect(writerProvider) {
+            writerProvider.signIn(
+                address = "smb://nas.local/Media",
+                username = "",
+                password = "",
+                domain = "",
+                guest = true,
+                displayName = "NAS · Media",
+                customFolders = listOf(
+                    SmbFolderConfig("Movies", "Movies", ServerMediaKind.MOVIE, selected = true),
+                    SmbFolderConfig("Extras", "Extras", ServerMediaKind.MOVIE, selected = true),
+                ),
+            )
+        }
+        installedConnectionIds += conn.id
+        writerProvider.reindex(conn.id)
+        assertEquals(2, writerProvider.indexSummary(conn.id)?.fileCount)
+
+        // Deselect Extras in repository while persisted cache still contains both Movies and Extras
+        ServerRepository.setLibrarySelected(conn.id, "Extras", false)
+
+        // Fresh SmbProvider instance simulating app restart reads the cached index from storage
+        val restartedProvider = SmbProvider(
+            transport = transport,
+            enricher = SmbMetadataEnricher(apiKeyProvider = { "" }),
+            indexStorageRead = storage::get,
+            indexStorageWrite = { k, v -> if (v == null) storage.remove(k) else storage[k] = v },
+            indexStorageClear = storage::clear,
+        )
+        val summary = restartedProvider.indexSummary(conn.id)
+        assertEquals(1, summary?.movieCount)
+        assertEquals(1, summary?.fileCount)
+        assertEquals(1, restartedProvider.summaries.value[conn.id]?.fileCount)
+    }
+
     private data class FakeFile(
         val size: Long = 1024L,
         val modifiedMs: Long = 1_700_000_000_000L,

@@ -1,8 +1,215 @@
 package com.nuvio.app.core.ui
 
+import android.app.UiModeManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.view.KeyEvent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import com.nuvio.app.controller.ControllerDirection
+import com.nuvio.app.controller.ControllerFocusEngine
+import com.nuvio.app.controller.ControllerFocusZone
+import com.nuvio.app.controller.ControllerManager
+import com.nuvio.app.controller.XboxButton
+import kotlinx.coroutines.delay
+
+/**
+ * Bridges Android TV / HDMI-CEC remote D-pad, OK/Enter, and remote shortcut key events from
+ * [com.nuvio.app.MainActivity] into Nuvio's spatial focus engine ([ControllerFocusEngine]) and
+ * Compose's [FocusManager], so the entire app is usable with only a TV remote (no mouse or keyboard).
+ */
+internal object AndroidTvNavigationBridge {
+    @Volatile
+    private var rootFocusManager: FocusManager? = null
+
+    private var consumedKeyCode: Int? = null
+
+    internal fun registerFocusManager(focusManager: FocusManager?) {
+        rootFocusManager = focusManager
+    }
+
+    internal fun isAndroidTvDevice(context: Context): Boolean {
+        val uiMode = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        if (uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
+            return true
+        }
+        return runCatching {
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+        }.getOrDefault(false)
+    }
+
+    internal fun handleKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_UP && consumedKeyCode == event.keyCode) {
+            consumedKeyCode = null
+            return true
+        }
+        if (event.action != KeyEvent.ACTION_DOWN) {
+            return false
+        }
+
+        val isRepeat = event.repeatCount > 0
+        val activeFocusManager = ComposePopupFocus.active ?: rootFocusManager
+
+        // Select / OK / Enter activates the spatially focused node (Home, Library, Catalog, Top Nav,
+        // Overlays). When no spatial node is focused, return false so Compose natively clicks the
+        // Compose-focused button/switch/chip or opens the TV soft keyboard on an OutlinedTextField.
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_CENTER,
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_BUTTON_A,
+            -> {
+                if (isRepeat) return false
+                ControllerManager.notifyNavigationInput()
+                if (ControllerManager.dispatchKeyboardSelect()) {
+                    consumedKeyCode = event.keyCode
+                    return true
+                }
+                return false
+            }
+        }
+
+        // HDMI-CEC / TV remote shortcut keys (Menu -> Top Nav, Search, Channel/L1/R1 -> Tabs, Info -> Options).
+        if (!isRepeat) {
+            val shortcutButton = when (event.keyCode) {
+                KeyEvent.KEYCODE_MENU,
+                KeyEvent.KEYCODE_GUIDE,
+                -> XboxButton.Menu
+                KeyEvent.KEYCODE_SEARCH -> XboxButton.Y
+                KeyEvent.KEYCODE_CHANNEL_UP,
+                KeyEvent.KEYCODE_PAGE_UP,
+                KeyEvent.KEYCODE_BUTTON_L1,
+                -> XboxButton.LB
+                KeyEvent.KEYCODE_CHANNEL_DOWN,
+                KeyEvent.KEYCODE_PAGE_DOWN,
+                KeyEvent.KEYCODE_BUTTON_R1,
+                -> XboxButton.RB
+                KeyEvent.KEYCODE_INFO,
+                KeyEvent.KEYCODE_BUTTON_X,
+                -> XboxButton.X
+                KeyEvent.KEYCODE_ESCAPE,
+                KeyEvent.KEYCODE_BUTTON_B,
+                -> XboxButton.B
+                else -> null
+            }
+            if (shortcutButton != null) {
+                if (shortcutButton == XboxButton.Menu) {
+                    activeFocusManager?.clearFocus(force = true)
+                }
+                if (ControllerManager.dispatchKeyboardShortcut(shortcutButton)) {
+                    consumedKeyCode = event.keyCode
+                    return true
+                }
+            }
+        }
+
+        val direction = when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> ControllerDirection.Left
+            KeyEvent.KEYCODE_DPAD_RIGHT -> ControllerDirection.Right
+            KeyEvent.KEYCODE_DPAD_UP -> ControllerDirection.Up
+            KeyEvent.KEYCODE_DPAD_DOWN -> ControllerDirection.Down
+            else -> return false
+        }
+
+        ControllerManager.notifyNavigationInput()
+
+        val wasFocusedInNavBar =
+            ControllerFocusEngine.focusedNodeSnapshot.value?.zone == ControllerFocusZone.Navigation
+
+        // 1. Spatial focus engine owns Home shelves, Library toolbar/grid, Catalogs, Top Nav bar,
+        // and PosterZoomActionOverlay.
+        if (ControllerManager.dispatchKeyboardNavigation(direction)) {
+            consumedKeyCode = event.keyCode
+            return true
+        }
+
+        // 2. Pressing Down from Top Navigation Bar on a Compose-driven tab (e.g., Settings or Search)
+        // hands focus smoothly from the Top Nav pill down into Compose content.
+        if (wasFocusedInNavBar && direction == ControllerDirection.Down && activeFocusManager != null) {
+            ControllerFocusEngine.clearFocus()
+            activeFocusManager.clearFocus(force = true)
+            if (!ContentEntry.request()) {
+                activeFocusManager.moveFocus(FocusDirection.Next)
+            }
+            consumedKeyCode = event.keyCode
+            return true
+        }
+
+        // 3. On Compose-driven screens (Details, Streams, Settings, Search, Media Servers):
+        // if nothing holds Compose focus yet, seed focus immediately so the very first D-pad press works.
+        if (!FocusPresence.hasAnyFocus && activeFocusManager != null) {
+            activeFocusManager.clearFocus(force = true)
+            if (!ContentEntry.request()) {
+                activeFocusManager.moveFocus(FocusDirection.Next)
+            }
+            consumedKeyCode = event.keyCode
+            return true
+        }
+
+        // 4. Pressing Up at the very top of a Compose-driven tab (e.g. Settings/Search) returns focus
+        // to the Top Navigation Bar so even a minimal 5-button CEC remote can switch tabs.
+        if (direction == ControllerDirection.Up &&
+            !ControllerFocusEngine.hasInteractiveContent &&
+            activeFocusManager != null
+        ) {
+            if (activeFocusManager.moveFocus(FocusDirection.Up)) {
+                consumedKeyCode = event.keyCode
+                return true
+            }
+            if (ControllerManager.dispatchKeyboardShortcut(XboxButton.Menu)) {
+                activeFocusManager.clearFocus(force = true)
+                consumedKeyCode = event.keyCode
+                return true
+            }
+        }
+
+        // 5. Otherwise let Android Compose handle directional focus and text-field cursor movement natively.
+        return false
+    }
+}
 
 @Composable
 actual fun PlatformKeyboardNavigationHost() {
-    // No-op on Android — keyboard navigation is handled by the platform.
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+
+    DisposableEffect(focusManager) {
+        AndroidTvNavigationBridge.registerFocusManager(focusManager)
+        onDispose {
+            AndroidTvNavigationBridge.registerFocusManager(null)
+        }
+    }
+
+    // On Android TV / Leanback devices, activate TV remote navigation immediately at launch so
+    // focus rings and initial focus are ready without requiring a mouse or keyboard.
+    LaunchedEffect(context) {
+        if (AndroidTvNavigationBridge.isAndroidTvDevice(context)) {
+            ControllerManager.notifyNavigationInput()
+        }
+    }
+
+    // Re-seed focus after route/tab transitions while navigating with a TV remote / D-pad.
+    // Never interferes with touch-only phone/tablet users (isNavigationActive stays false).
+    LaunchedEffect(focusManager) {
+        ControllerFocusEngine.routeGeneration.collect {
+            delay(180)
+            if (!ControllerManager.isNavigationActive.value) return@collect
+            if (ControllerFocusEngine.hasInteractiveContent && !ControllerFocusEngine.deferNavigationToCompose) {
+                if (ControllerFocusEngine.focusedNodeId.value == null) {
+                    ControllerFocusEngine.ensureValidFocus()
+                }
+            } else if (!FocusPresence.hasAnyFocus) {
+                focusManager.clearFocus(force = true)
+                if (!ContentEntry.request()) {
+                    focusManager.moveFocus(FocusDirection.Next)
+                }
+            }
+        }
+    }
 }

@@ -145,7 +145,9 @@ fun DialogButton(
     val contentColor = if (style == DialogButtonStyle.Secondary) tokens.colors.textPrimary else tokens.colors.onAccent
     Button(
         onClick = onClick,
-        modifier = modifier.heightIn(min = NuvioTokens.Space.s48),
+        modifier = modifier
+            .heightIn(min = NuvioTokens.Space.s48)
+            .nuvioFocusBorder(tokens.shapes.button),
         enabled = enabled && !loading,
         elevation = ButtonDefaults.buttonElevation(
             hoveredElevation = 0.dp,
@@ -191,6 +193,7 @@ fun DialogOption(
         modifier = modifier
             .fillMaxWidth()
             .clip(tokens.shapes.compactCard)
+            .nuvioFocusBorder(tokens.shapes.compactCard)
             .background(
                 if (selected) {
                     tokens.colors.accent.copy(alpha = tokens.opacity.selected)

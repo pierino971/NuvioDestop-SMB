@@ -1,8 +1,13 @@
 package com.nuvio.app.features.servers
 
+import com.nuvio.app.core.build.AppFeaturePolicy
+import com.nuvio.app.features.addons.AddonRepository
+import com.nuvio.app.features.addons.enabledAddons
+import com.nuvio.app.features.plugins.PluginRepository
 import com.nuvio.app.features.streams.AddonStreamGroup
 import com.nuvio.app.features.streams.StreamBehaviorHints
 import com.nuvio.app.features.streams.StreamItem
+import com.nuvio.app.features.streams.supportsStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -33,6 +38,19 @@ internal class ServerStreamSource(
 
 internal object ServerStreams {
     fun isNativeRequest(videoId: String): Boolean = ServerItemRef.isServerId(videoId)
+
+    fun isDirectServerRequest(type: String, videoId: String): Boolean {
+        if (isNativeRequest(videoId)) return true
+        if (!canServe(type, videoId)) return false
+        val hasStreamAddon = AddonRepository.uiState.value.addons
+            .enabledAddons()
+            .any { it.manifest?.supportsStream(type, videoId) == true }
+        if (hasStreamAddon) return false
+        if (AppFeaturePolicy.pluginsEnabled && PluginRepository.getEnabledScrapersForType(type).isNotEmpty()) {
+            return false
+        }
+        return true
+    }
 
     fun canServe(type: String, videoId: String): Boolean {
         ServerItemRef.parse(videoId)?.let { ref -> return ServerRepository.connection(ref.connectionId)?.enabled == true }

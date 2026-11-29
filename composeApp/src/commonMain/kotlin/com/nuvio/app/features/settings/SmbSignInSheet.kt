@@ -55,6 +55,7 @@ import com.nuvio.app.core.ui.NuvioModalBottomSheet
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.dismissNuvioBottomSheet
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.features.servers.ServerConnection
 import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
@@ -969,6 +970,7 @@ private fun SmbDetectedNetworkSection(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(tokens.shapes.compactCard)
+                            .nuvioFocusBorder(tokens.shapes.compactCard)
                             .clickable(enabled = enabled) { onSelectServer(server) },
                         shape = tokens.shapes.compactCard,
                         color = tokens.colors.surface,
@@ -1070,6 +1072,7 @@ private fun SmbDiscoveredSharesSection(
                     FilterChip(
                         selected = false,
                         enabled = enabled,
+                        modifier = Modifier.nuvioFocusBorder(tokens.shapes.chip, borderWidth = 2.dp),
                         onClick = { onSelectShare(share) },
                         label = { Text(share.name, style = MaterialTheme.typography.labelMedium) },
                         colors = FilterChipDefaults.filterChipColors(
@@ -1132,7 +1135,11 @@ private fun SmbFolderConfigRow(
                 )
             }
             if (onBrowse != null) {
-                TextButton(enabled = enabled, onClick = onBrowse) {
+                TextButton(
+                    enabled = enabled,
+                    onClick = onBrowse,
+                    modifier = Modifier.nuvioFocusBorder(tokens.shapes.button, borderWidth = 2.dp),
+                ) {
                     Text(stringResource(Res.string.smb_browse_subfolders), style = MaterialTheme.typography.labelMedium)
                 }
             }
@@ -1155,6 +1162,7 @@ private fun SmbFolderConfigRow(
                     FilterChip(
                         selected = folder.kind == kind,
                         enabled = enabled,
+                        modifier = Modifier.nuvioFocusBorder(tokens.shapes.chip, borderWidth = 2.dp),
                         onClick = { onKindChange(kind) },
                         label = { Text(label, style = MaterialTheme.typography.labelMedium) },
                         colors = FilterChipDefaults.filterChipColors(

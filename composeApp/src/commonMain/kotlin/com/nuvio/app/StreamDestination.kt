@@ -414,7 +414,7 @@ internal fun StreamDestination(
         episode = launch.episodeNumber,
         manualSelection = launch.manualSelection,
     )
-    val isDirectServerRequest = ServerStreams.isNativeRequest(effectiveVideoId)
+    val isDirectServerRequest = ServerStreams.isDirectServerRequest(launch.type, effectiveVideoId)
     val showLoadingScreen = autoPlayNavigationStarted || resolvingDebridStream || resolvingYouTubeStream || preparingServerStream || streamsUiState.shouldShowAutoPlayLoading(
         expectedRequestToken = expectedStreamsRequestToken,
         settings = playerSettings,

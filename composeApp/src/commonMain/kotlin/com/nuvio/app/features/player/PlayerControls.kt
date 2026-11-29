@@ -45,16 +45,23 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import com.nuvio.app.isDesktop
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.material.icons.automirrored.rounded.Toc
@@ -184,6 +191,14 @@ internal fun PlayerControlsShell(
     }
     val density = LocalDensity.current
     var timelineHeight by remember { mutableStateOf(0.dp) }
+    val playPauseFocusRequester = remember { FocusRequester() }
+    val inputModeManager = LocalInputModeManager.current
+    LaunchedEffect(showPlaybackControls) {
+        if (showPlaybackControls && !isDesktop && inputModeManager.inputMode == InputMode.Keyboard) {
+            withFrameNanos { }
+            runCatching { playPauseFocusRequester.requestFocus() }
+        }
+    }
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val centerControlHeight = metrics.playIconSize + maxOf(metrics.playButtonPadding, metrics.sideButtonPadding) * 2
         val centerBottomPadding = if (useLegacyLayout) metrics.centerLift else maxOf(
@@ -299,6 +314,7 @@ internal fun PlayerControlsShell(
                             if (!useLegacyLayout) onInteraction()
                             onTogglePlayback()
                         },
+                        playPauseFocusRequester = playPauseFocusRequester,
                         modifier = Modifier
                             .align(Alignment.Center)
                             .padding(bottom = centerBottomPadding),
@@ -596,6 +612,7 @@ private fun CenterControls(
     onSeekBack: () -> Unit,
     onSeekForward: () -> Unit,
     onTogglePlayback: () -> Unit,
+    playPauseFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -614,6 +631,11 @@ private fun CenterControls(
             isBuffering = snapshot.isLoading,
             metrics = metrics,
             onClick = onTogglePlayback,
+            modifier = if (playPauseFocusRequester != null) {
+                Modifier.focusRequester(playPauseFocusRequester)
+            } else {
+                Modifier
+            },
         )
         SideControlButton(
             icon = Icons.Rounded.Forward10,
@@ -654,13 +676,14 @@ internal fun PlayPauseControlButton(
     isBuffering: Boolean,
     metrics: PlayerLayoutMetrics,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val playPausePainter = appIconPainter(
         if (isPlaying) AppIconResource.PlayerPause else AppIconResource.PlayerPlay,
     )
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(CircleShape)
             .nuvioFocusBorder(CircleShape, borderWidth = 2.5.dp)
             .clickable(onClick = onClick)

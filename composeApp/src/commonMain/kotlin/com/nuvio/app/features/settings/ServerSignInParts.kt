@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_back
 import nuvio.composeapp.generated.resources.servers_code_copied
@@ -167,7 +168,8 @@ internal fun SignInPrimaryButton(text: String, enabled: Boolean = true, loading:
         onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .height(NuvioTokens.Space.s56),
+            .height(NuvioTokens.Space.s56)
+            .nuvioFocusBorder(tokens.shapes.button),
         enabled = enabled,
         shape = tokens.shapes.button,
         colors = ButtonDefaults.buttonColors(
@@ -185,8 +187,15 @@ internal fun SignInPrimaryButton(text: String, enabled: Boolean = true, loading:
 
 @Composable
 internal fun SignInTextButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val tokens = MaterialTheme.nuvio
     Spacer(modifier = Modifier.height(NuvioTokens.Space.s8))
-    TextButton(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
-        Text(text = text, color = MaterialTheme.nuvio.colors.accent)
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier
+            .fillMaxWidth()
+            .nuvioFocusBorder(tokens.shapes.button),
+    ) {
+        Text(text = text, color = tokens.colors.accent)
     }
 }

@@ -216,7 +216,7 @@ object StreamsRepository {
                 (streamAddons.isEmpty() && pluginProviderGroups.isEmpty() && serverSources.isNotEmpty())
         )
         val isDirectAutoPlayFlow = isAutoPlayEnabled || bingeGroupDirectFlow || directServerAutoPlay
-        val effectiveAutoPlayMode = if (directServerAutoPlay && autoPlayMode == StreamAutoPlayMode.MANUAL) {
+        val effectiveAutoPlayMode = if (directServerAutoPlay) {
             StreamAutoPlayMode.FIRST_STREAM
         } else {
             autoPlayMode
@@ -397,6 +397,18 @@ object StreamsRepository {
                         isAnyLoading = anyLoading,
                         emptyStateReason = updated.toEmptyStateReason(anyLoading),
                     )
+                }
+                if (!manualSelection && !isDirectAutoPlayFlow && !autoSelectTriggered && group.addonId in preferredGroupIds) {
+                    val readyServerStreams = group.streams.filter { it.serverTarget != null }
+                    if (readyServerStreams.isNotEmpty()) {
+                        settleAutoPlay(
+                            StreamAutoPlayEvaluation(
+                                stream = readyServerStreams.first(),
+                                readyStreams = readyServerStreams,
+                            ),
+                        )
+                        return
+                    }
                 }
                 updateAutoPlayAfterStreamsChanged()
             }

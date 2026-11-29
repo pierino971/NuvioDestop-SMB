@@ -4,6 +4,9 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.MotionEvent
+import com.nuvio.app.controller.ControllerManager
+import com.nuvio.app.core.ui.AndroidTvNavigationBridge
 import com.nuvio.app.features.autosync.AutoSyncPreferencesAndroid
 import androidx.activity.compose.setContent
 
@@ -204,8 +207,18 @@ open class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (ev?.actionMasked == MotionEvent.ACTION_DOWN) {
+            ControllerManager.notifyMouseOrKeyboardInput()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (handleAndroidTvPlayerKeyEvent(event)) {
+            return true
+        }
+        if (!PlayerControllerBridge.isPlayerActive && AndroidTvNavigationBridge.handleKeyEvent(event)) {
             return true
         }
         return super.dispatchKeyEvent(event)
@@ -242,8 +255,19 @@ open class MainActivity : AppCompatActivity() {
         }
 
         // When player controls or a modal/panel are open, let Compose handle D-pad navigation
-        // so TV remote users can move focus between Stop, Play/Pause, Subtitles, Audio, etc.
+        // so TV remote users can move focus between Stop, Play/Pause, Subtitles, Audio, etc.,
+        // while keeping the controls auto-hide timer alive on every remote key press.
         if (PlayerControllerBridge.isControlsOrModalOpen()) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER,
+                -> PlayerControllerBridge.notifyInteraction()
+            }
             return false
         }
 

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"tailscale.com/ipn"
@@ -265,13 +266,20 @@ func (b *Bridge) monitorTailscale(ctx context.Context, srv *tsnet.Server) {
 
 	// Accept subnet routes advertised by peers on the same tailnet across all platforms
 	// (tsnet defaults RouteAll=false on macOS and Linux, which blocks reaching remote LAN IPs
-	// such as 192.168.x.y via a Tailscale subnet router).
-	prefsCtx, prefsCancel := context.WithTimeout(ctx, 4*time.Second)
-	_, _ = lc.EditPrefs(prefsCtx, &ipn.MaskedPrefs{
-		Prefs:       ipn.Prefs{RouteAll: true},
-		RouteAllSet: true,
-	})
-	prefsCancel()
+	// such as 192.168.x.y via a Tailscale subnet router). Retry once connected in case
+	// preferences were not persisted prior to initial login.
+	var routeAllApplied atomic.Bool
+	applyRouteAll := func() {
+		prefsCtx, prefsCancel := context.WithTimeout(ctx, 4*time.Second)
+		defer prefsCancel()
+		if _, err := lc.EditPrefs(prefsCtx, &ipn.MaskedPrefs{
+			Prefs:       ipn.Prefs{RouteAll: true},
+			RouteAllSet: true,
+		}); err == nil {
+			routeAllApplied.Store(true)
+		}
+	}
+	applyRouteAll()
 
 	refresh := func() {
 		statusCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -292,10 +300,15 @@ func (b *Bridge) monitorTailscale(ctx context.Context, srv *tsnet.Server) {
 		switch st.BackendState {
 		case "Running":
 			mappedState = "connected"
+			if !routeAllApplied.Load() {
+				applyRouteAll()
+			}
 		case "NeedsLogin", "NeedsMachineAuth":
 			mappedState = "needs_login"
+			routeAllApplied.Store(false)
 		case "Stopped", "NoState":
 			mappedState = "stopped"
+			routeAllApplied.Store(false)
 		}
 
 		var selfIP string

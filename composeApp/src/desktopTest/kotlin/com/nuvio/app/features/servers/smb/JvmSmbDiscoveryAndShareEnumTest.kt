@@ -1,5 +1,8 @@
 package com.nuvio.app.features.servers.smb
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -304,6 +307,39 @@ class JvmSmbDiscoveryAndShareEnumTest {
         assertEquals("fd00::10", bareIpv6Share.location.host)
         assertEquals(445, bareIpv6Share.location.port)
         assertEquals("Media", bareIpv6Share.location.share)
+    }
+
+    @Test
+    fun cancellingTestConnectionClosesIsolatedClientImmediately() {
+        val connectEntered = java.util.concurrent.CountDownLatch(1)
+        val clientClosed = java.util.concurrent.CountDownLatch(1)
+        val clientFactory: () -> com.hierynomus.smbj.SMBClient = {
+            object : com.hierynomus.smbj.SMBClient() {
+                override fun connect(hostname: String, port: Int): com.hierynomus.smbj.connection.Connection {
+                    connectEntered.countDown()
+                    clientClosed.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    throw java.io.IOException("Socket closed on cancel")
+                }
+
+                override fun close() {
+                    clientClosed.countDown()
+                    super.close()
+                }
+            }
+        }
+        val transport = JvmSmbTransport(clientFactory = clientFactory)
+        val location = SmbLocation.parse("smb://192.168.1.250/HungDisk").location
+        val creds = SmbCredentials.fromInputs("", "", "", guest = true)
+
+        runBlocking {
+            val job = launch(Dispatchers.Default) {
+                transport.testConnection(location, creds)
+            }
+            assertTrue(connectEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            job.cancel()
+            job.join()
+            assertTrue(clientClosed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        }
     }
 
     private fun writeDnsName(out: ByteArrayOutputStream, labels: List<String>) {

@@ -1047,7 +1047,10 @@ internal class SmbProvider(
         if (generationOf(connectionId) == startedGeneration) {
             ServerRepository.notifyIndexUpdated()
         }
-        return index.summary()
+        val selectedIds = session.connection.selectedLibraries
+            .mapTo(mutableSetOf()) { it.id }
+            .takeIf { it.isNotEmpty() }
+        return index.summary(selectedIds)
     }
 
     internal suspend fun ensureLibraryIndexed(
@@ -1424,7 +1427,11 @@ internal class SmbProvider(
             ?.takeIf { it.version == SMB_INDEX_VERSION }
             ?: return null
         synchronized(lock) { memoryIndexes[connectionId] = decoded }
-        _summaries.update { it + (connectionId to decoded.summary()) }
+        val selectedIds = ServerRepository.connection(connectionId)
+            ?.selectedLibraries
+            ?.mapTo(mutableSetOf()) { it.id }
+            ?.takeIf { it.isNotEmpty() }
+        _summaries.update { it + (connectionId to decoded.summary(selectedIds)) }
         return decoded
     }
 

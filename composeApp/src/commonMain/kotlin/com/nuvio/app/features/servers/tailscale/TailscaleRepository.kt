@@ -62,6 +62,9 @@ object TailscaleRepository {
             throw cancelled
         } catch (error: Throwable) {
             log.w(error) { "Failed to start built-in Tailscale" }
+            // Drop cached client so a subsequent retry can respawn the sidecar if it exited or was blocked.
+            client = null
+            activeEndpoint = null
             val next = TailscaleUiState(
                 isSupported = true,
                 state = TailscaleConnectionState.ERROR,
@@ -123,8 +126,11 @@ object TailscaleRepository {
         isTailscaleHost(host, _uiState.value.peers)
 
     private suspend fun ensureClient(): TailscaleBridgeClient {
-        client?.let { return it }
         val endpoint = TailscalePlatformBridge.ensureStarted()
+        val existing = client
+        if (existing != null && activeEndpoint == endpoint) {
+            return existing
+        }
         activeEndpoint = endpoint
         return TailscaleBridgeClient(endpoint).also { client = it }
     }

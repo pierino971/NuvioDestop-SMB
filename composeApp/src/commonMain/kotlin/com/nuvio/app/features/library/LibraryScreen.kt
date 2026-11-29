@@ -61,7 +61,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nuvio.app.controller.ControllerFocusZone
+import com.nuvio.app.controller.controllerFocusable
 import com.nuvio.app.core.ui.ScreenActivityEffect
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.i18n.localizedByteUnit
 import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
@@ -954,17 +957,20 @@ private fun LibrarySourceToolbar(
             LibraryChip(
                 label = stringResource(Res.string.library_source_saved),
                 selected = selectedMode == LibraryViewMode.Saved,
+                focusId = "library_tab_saved",
                 onClick = { onModeSelected(LibraryViewMode.Saved) },
             )
             LibraryChip(
                 label = stringResource(Res.string.library_source_cloud),
                 selected = selectedMode == LibraryViewMode.Cloud,
+                focusId = "library_tab_cloud",
                 onClick = { onModeSelected(LibraryViewMode.Cloud) },
             )
             if (showServers) {
                 LibraryChip(
                     label = stringResource(Res.string.library_source_servers),
                     selected = selectedMode == LibraryViewMode.Servers,
+                    focusId = "library_tab_servers",
                     onClick = { onModeSelected(LibraryViewMode.Servers) },
                 )
             }
@@ -975,6 +981,7 @@ private fun LibrarySourceToolbar(
                 icon = Icons.Rounded.Refresh,
                 loading = isUpdatingAll,
                 enabled = !isUpdatingAll && !isCleaningLibrary,
+                focusId = "library_action_update_all",
                 onClick = onUpdateAllClick,
             )
             LibraryActionChip(
@@ -982,6 +989,7 @@ private fun LibrarySourceToolbar(
                 icon = Icons.Rounded.DeleteSweep,
                 loading = isCleaningLibrary,
                 enabled = !isUpdatingAll && !isCleaningLibrary,
+                focusId = "library_action_clean",
                 onClick = onCleanClick,
             )
         }
@@ -1012,14 +1020,33 @@ private fun LibraryActionChip(
     icon: ImageVector,
     loading: Boolean = false,
     enabled: Boolean = true,
+    focusId: String? = null,
     onClick: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(18.dp)
     Surface(
         modifier = Modifier
-            .clip(RoundedCornerShape(18.dp))
+            .clip(shape)
+            .nuvioFocusBorder(shape, borderWidth = 2.dp)
+            .then(
+                if (focusId != null) {
+                    Modifier.controllerFocusable(
+                        id = focusId,
+                        zone = ControllerFocusZone.Content,
+                        groupKey = "library_toolbar",
+                        enabled = enabled,
+                        shape = shape,
+                        cornerRadius = 18.dp,
+                        selectLabel = label,
+                        onSelect = onClick,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .clickable(enabled = enabled, onClick = onClick),
-        shape = RoundedCornerShape(18.dp),
+        shape = shape,
         color = colorScheme.surfaceContainerLow,
     ) {
         Row(
@@ -1145,14 +1172,32 @@ private fun LibraryChip(
     selected: Boolean,
     loading: Boolean = false,
     error: Boolean = false,
+    focusId: String? = null,
     onClick: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(18.dp)
     Surface(
         modifier = Modifier
-            .clip(RoundedCornerShape(18.dp))
+            .clip(shape)
+            .nuvioFocusBorder(shape, borderWidth = 2.dp)
+            .then(
+                if (focusId != null) {
+                    Modifier.controllerFocusable(
+                        id = focusId,
+                        zone = ControllerFocusZone.Content,
+                        groupKey = "library_toolbar",
+                        shape = shape,
+                        cornerRadius = 18.dp,
+                        selectLabel = label,
+                        onSelect = onClick,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(18.dp),
+        shape = shape,
         color = if (selected) colorScheme.primaryContainer else colorScheme.surfaceContainerLow,
         border = if (selected) BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.45f)) else null,
     ) {
@@ -1185,6 +1230,16 @@ private fun CloudLibraryRow(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
+            .nuvioFocusBorder(MaterialTheme.shapes.medium)
+            .controllerFocusable(
+                id = "cloud_library_${item.stableKey}",
+                zone = ControllerFocusZone.Content,
+                groupKey = "cloud_library_list",
+                enabled = playableCount > 0,
+                shape = MaterialTheme.shapes.medium,
+                selectLabel = item.name,
+                onSelect = onClick,
+            )
             .clickable(enabled = playableCount > 0, onClick = onClick),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLow,

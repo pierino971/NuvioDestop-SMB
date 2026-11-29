@@ -112,6 +112,9 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
                     runtime.showNextEpisodeCard ||
                     runtime.errorMessage != null
             },
+            onUserInteraction = {
+                runtime.controlsActivityTick += 1
+            },
         )
         ControllerFocusEngine.setPlayerEventHandler { event ->
             when (event) {

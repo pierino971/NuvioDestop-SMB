@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.controller.rememberIsControllerNavigationActive
 import com.nuvio.app.isDesktop
 import com.nuvio.app.isIos
@@ -65,7 +66,7 @@ fun Modifier.nuvioFocusBorder(
 fun Modifier.nuvioAutoFocusFirst(): Modifier = composed {
     val focusManager = LocalFocusManager.current
     LaunchedEffect(Unit) {
-        if (isDesktop) {
+        if (isDesktop || ControllerManager.isNavigationActive.value) {
             focusManager.clearFocus()
             // Screens that open with a hero or a header should still start on content, so prefer
             // the first shelf item over whatever happens to be focusable first in the tree.

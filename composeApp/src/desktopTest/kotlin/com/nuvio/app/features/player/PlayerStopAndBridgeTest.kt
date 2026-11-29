@@ -32,6 +32,7 @@ class PlayerStopAndBridgeTest {
         assertFalse(PlayerControllerBridge.isControlsOrModalOpen())
 
         var controlsOpen = false
+        var interactions = 0
         val received = mutableListOf<PlayerCommand>()
         PlayerControllerBridge.register(
             scope = null,
@@ -40,6 +41,7 @@ class PlayerStopAndBridgeTest {
                 true
             },
             isControlsOrModalOpen = { controlsOpen },
+            onUserInteraction = { interactions += 1 },
         )
 
         assertTrue(PlayerControllerBridge.isPlayerActive)
@@ -48,6 +50,8 @@ class PlayerStopAndBridgeTest {
         assertTrue(PlayerControllerBridge.dispatch(PlayerCommand.ToggleChrome))
         controlsOpen = true
         assertTrue(PlayerControllerBridge.isControlsOrModalOpen())
+        PlayerControllerBridge.notifyInteraction()
+        assertEquals(1, interactions)
         assertTrue(PlayerControllerBridge.dispatch(PlayerCommand.Back))
 
         assertEquals(listOf(PlayerCommand.ToggleChrome, PlayerCommand.Back), received)
@@ -55,5 +59,7 @@ class PlayerStopAndBridgeTest {
         PlayerControllerBridge.register(null, null, null)
         assertFalse(PlayerControllerBridge.isPlayerActive)
         assertFalse(PlayerControllerBridge.isControlsOrModalOpen())
+        PlayerControllerBridge.notifyInteraction()
+        assertEquals(1, interactions)
     }
 }

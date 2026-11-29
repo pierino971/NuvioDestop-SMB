@@ -41,6 +41,7 @@ import com.nuvio.app.controller.ControllerFocusZone
 import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.controller.RegisterControllerHandler
 import com.nuvio.app.controller.controllerFocusable
+import com.nuvio.app.isDesktop
 import com.nuvio.app.isWindows
 import kotlinx.coroutines.delay
 
@@ -71,7 +72,9 @@ fun NuvioModalBottomSheet(
     }
     DisposableEffect(Unit) {
         val previousDefer = ControllerFocusEngine.deferNavigationToCompose
-        ControllerFocusEngine.deferNavigationToCompose = false
+        // On Desktop, AWT intercepts keys globally so ControllerFocusEngine can drive action sheets.
+        // On Android, ModalBottomSheet runs in a separate Dialog window driven by Compose focus.
+        ControllerFocusEngine.deferNavigationToCompose = !isDesktop
         ControllerFocusEngine.clearFocus()
         onDispose { ControllerFocusEngine.deferNavigationToCompose = previousDefer }
     }
@@ -90,9 +93,9 @@ fun NuvioModalBottomSheet(
     LaunchedEffect(Unit) {
         if (!ControllerManager.isNavigationActive.value) return@LaunchedEffect
         delay(220)
-        // Sheets made of action rows are driven by the spatial engine (white ring + bring-into-view);
-        // forms without rows fall back to Compose focus.
-        if (!ControllerFocusEngine.focusFirstInGroup("bottom_sheet_actions")) {
+        // On Desktop, sheets made of action rows are driven by the spatial engine; on Android
+        // (and form sheets like SmbSignInSheet), seed Compose focus directly inside the Dialog window.
+        if (!isDesktop || !ControllerFocusEngine.focusFirstInGroup("bottom_sheet_actions")) {
             focusManager.clearFocus(force = true)
             focusManager.moveFocus(FocusDirection.Next)
         }

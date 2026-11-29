@@ -80,7 +80,7 @@ internal class JvmSmbTransport(
 
     override suspend fun testConnection(location: SmbLocation, credentials: SmbCredentials): SmbConnectionCheck =
         withContext(Dispatchers.IO) {
-            withShare(location, credentials) { share ->
+            withShare(location, credentials, job = currentCoroutineContext()[Job]) { share ->
                 val basePath = toSmbPath(location.basePath)
                 if (basePath.isNotEmpty() && !share.folderExists(basePath)) {
                     throw ServerException(ServerFailure.NOT_FOUND, "Folder '${location.basePath}' does not exist on share '${location.share}'")
@@ -100,7 +100,7 @@ internal class JvmSmbTransport(
         val fullShareRel = location.resolveSharePath(normalizedRel)
         val smbDirPath = toSmbPath(fullShareRel)
 
-        withShare(location, credentials) { share ->
+        withShare(location, credentials, job = currentCoroutineContext()[Job]) { share ->
             share.list(smbDirPath).mapNotNull { info ->
                 val name = info.fileName ?: return@mapNotNull null
                 if (name == "." || name == "..") return@mapNotNull null
@@ -126,7 +126,7 @@ internal class JvmSmbTransport(
         val fullShareRel = location.resolveSharePath(relativePath)
         val smbPath = toSmbPath(fullShareRel)
         try {
-            withShare(location, credentials) { share ->
+            withShare(location, credentials, job = currentCoroutineContext()[Job]) { share ->
                 if (!share.fileExists(smbPath)) return@withShare null
                 share.openFile(
                     smbPath,
@@ -343,15 +343,21 @@ internal class JvmSmbTransport(
     private fun <T> withShare(
         location: SmbLocation,
         credentials: SmbCredentials,
+        job: Job? = null,
         block: (DiskShare) -> T,
     ): T {
         val key = poolKey(location, credentials)
         var attempt = 0
         while (true) {
-            val (pooled, reused) = leasePooledShare(key, location, credentials)
+            if (job?.isCancelled == true) throw CancellationException("SMB operation cancelled")
+            val (pooled, reused) = leasePooledShare(key, location, credentials, job)
             try {
                 return block(pooled.handle.share)
             } catch (error: Throwable) {
+                if (error is CancellationException || job?.isCancelled == true) {
+                    evictPooledShare(key, pooled)
+                    throw (error as? CancellationException ?: CancellationException("SMB operation cancelled"))
+                }
                 val mapped = mapSmbException(error)
                 if (attempt == 0 && (reused && (mapped.failure == ServerFailure.UNREACHABLE || isStaleSessionError(error)) || isStaleSessionError(error))) {
                     evictPooledShare(key, pooled)
@@ -382,6 +388,7 @@ internal class JvmSmbTransport(
         key: PoolKey,
         location: SmbLocation,
         credentials: SmbCredentials,
+        job: Job? = null,
     ): Pair<PooledShare, Boolean> {
         val staleToClose = mutableListOf<ShareHandle>()
         val existingLease: PooledShare? = synchronized(poolLock) {
@@ -428,7 +435,7 @@ internal class JvmSmbTransport(
             }
             if (rechecked != null) return rechecked to true
 
-            val created = openShareHandle(location, credentials)
+            val created = openShareHandle(location, credentials, job)
             val pooled = PooledShare(
                 handle = created,
                 lastUsedMs = System.currentTimeMillis(),
@@ -487,18 +494,24 @@ internal class JvmSmbTransport(
             }
         }
 
-    private fun openShareHandle(location: SmbLocation, credentials: SmbCredentials): ShareHandle {
+    private fun openShareHandle(
+        location: SmbLocation,
+        credentials: SmbCredentials,
+        job: Job? = null,
+    ): ShareHandle {
+        if (job?.isCancelled == true) throw CancellationException("SMB connection cancelled")
         if (credentials.isGuest) {
             return try {
-                openShareHandleWithAuth(location, AuthenticationContext.guest())
+                openShareHandleWithAuth(location, AuthenticationContext.guest(), job)
             } catch (guestError: Throwable) {
                 if (guestError is Error || guestError is CancellationException || guestError is InterruptedException) {
                     throw guestError
                 }
+                if (job?.isCancelled == true) throw CancellationException("SMB connection cancelled")
                 val mapped = mapSmbException(guestError)
                 if (mapped.failure == ServerFailure.UNREACHABLE) throw mapped
                 log.d { "Guest SMB connect failed (${mapped.failure}), trying anonymous auth on fresh connection" }
-                openShareHandleWithAuth(location, AuthenticationContext.anonymous())
+                openShareHandleWithAuth(location, AuthenticationContext.anonymous(), job)
             }
         }
         val auth = AuthenticationContext(
@@ -506,40 +519,81 @@ internal class JvmSmbTransport(
             credentials.password.toCharArray(),
             credentials.domain.ifBlank { null },
         )
-        return openShareHandleWithAuth(location, auth)
+        return openShareHandleWithAuth(location, auth, job)
     }
 
-    private fun openShareHandleWithAuth(location: SmbLocation, auth: AuthenticationContext): ShareHandle {
+    private fun openShareHandleWithAuth(
+        location: SmbLocation,
+        auth: AuthenticationContext,
+        job: Job? = null,
+    ): ShareHandle {
+        if (job?.isCancelled == true) throw CancellationException("SMB connection cancelled")
         val isolatedClient = newPooledClient()
-        val connection: Connection = try {
-            isolatedClient.connect(location.host, location.port)
-        } catch (error: Throwable) {
-            closeClientAsync(isolatedClient)
-            throw mapSmbException(error)
-        }
-
-        val session: Session = try {
-            connection.authenticate(auth)
-        } catch (error: Throwable) {
-            runCatching { connection.close() }
-            closeClientAsync(isolatedClient)
-            throw mapSmbException(error)
-        }
-
-        val share: DiskShare = try {
-            val rawShare = session.connectShare(location.share)
-            rawShare as? DiskShare ?: run {
-                runCatching { rawShare.close() }
-                throw ServerException(ServerFailure.UNSUPPORTED, "Share '${location.share}' is not a disk share")
+        val cancelled = AtomicBoolean(false)
+        val cancelHandle = job?.invokeOnCompletion { cause ->
+            if (cause != null && cancelled.compareAndSet(false, true)) {
+                closeClientAsync(isolatedClient)
             }
-        } catch (error: Throwable) {
-            runCatching { session.close() }
-            runCatching { connection.close() }
-            closeClientAsync(isolatedClient)
-            throw mapSmbException(error)
         }
+        var connection: Connection? = null
+        var session: Session? = null
+        try {
+            connection = try {
+                isolatedClient.connect(location.host, location.port)
+            } catch (error: Throwable) {
+                if (cancelled.get() || job?.isCancelled == true) {
+                    throw CancellationException("SMB connection cancelled")
+                }
+                throw mapSmbException(error)
+            }
 
-        return ShareHandle(isolatedClient, connection, session, share)
+            session = try {
+                connection.authenticate(auth)
+            } catch (error: Throwable) {
+                if (cancelled.get() || job?.isCancelled == true) {
+                    throw CancellationException("SMB authentication cancelled")
+                }
+                throw mapSmbException(error)
+            }
+
+            val share: DiskShare = try {
+                val rawShare = session.connectShare(location.share)
+                rawShare as? DiskShare ?: run {
+                    runCatching { rawShare.close() }
+                    throw ServerException(ServerFailure.UNSUPPORTED, "Share '${location.share}' is not a disk share")
+                }
+            } catch (error: Throwable) {
+                if (cancelled.get() || job?.isCancelled == true) {
+                    throw CancellationException("SMB share connect cancelled")
+                }
+                throw mapSmbException(error)
+            }
+
+            if (cancelled.get() || job?.isCancelled == true) {
+                val handle = ShareHandle(isolatedClient, connection, session, share)
+                closeHandleAsync(handle)
+                throw CancellationException("SMB connection cancelled")
+            }
+
+            return ShareHandle(isolatedClient, connection, session, share)
+        } catch (error: Throwable) {
+            val s = session
+            val c = connection
+            runCatching {
+                closeExecutor.execute {
+                    runCatching { s?.close() }
+                    runCatching { c?.close() }
+                    runCatching { isolatedClient.close() }
+                }
+            }.onFailure {
+                runCatching { s?.close() }
+                runCatching { c?.close() }
+                runCatching { isolatedClient.close() }
+            }
+            throw error
+        } finally {
+            cancelHandle?.dispose()
+        }
     }
 
     private inner class SmbjRandomAccessSource(

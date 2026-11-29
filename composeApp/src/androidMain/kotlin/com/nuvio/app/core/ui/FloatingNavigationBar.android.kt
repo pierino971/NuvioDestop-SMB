@@ -48,6 +48,7 @@ internal actual fun FloatingNavigationBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .nuvioTrackTopBarFocus()
             .padding(contentPadding)
             .padding(horizontal = horizontalPadding),
         contentAlignment = Alignment.BottomCenter,
@@ -58,6 +59,15 @@ internal actual fun FloatingNavigationBar(
             compactSize = compactSize,
             glowStrength = glowStrength,
             modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth().height(trackHeight),
+            focusIdForIndex = { index ->
+                "top_nav_" + when (index) {
+                    0 -> "home"
+                    1 -> "search"
+                    2 -> "library"
+                    3 -> "settings"
+                    else -> "item_$index"
+                }
+            },
         ) {
             GlassBarSurface(hazeState, Modifier.matchParentSize(), glowStrength)
         }
