@@ -52,13 +52,12 @@ notes_file="${work_dir}/release-notes.md"
 printf '%s\n' \
   "Installers for Nuvio with native SMB2/SMB3 indexing, automatic LAN/share detection, and client-only Built-in Tailscale remote access." \
   "" \
-  "Assets are uploaded as each platform finishes building (Windows first, then Android, macOS and iOS)." \
+  "Assets are uploaded as each platform finishes building (Windows first, then Android and macOS)." \
   "" \
   "### Install" \
   "- **Windows:** Download \`Nuvio-Windows-x64-*.msi\` and run it." \
   "- **Android / Android TV:** Download the matching \`*.apk\` (\`arm64-v8a\` for most devices) and install it." \
   "- **macOS (Apple Silicon, unsigned):** Download \`Nuvio-macOS-arm64-*.dmg\`, drag Nuvio to Applications, then open via Right-click → Open (or \`xattr -cr /Applications/Nuvio.app\`)." \
-  "- **iOS / iPadOS (unsigned IPA, free sideload):** Download the \`*.ipa\` (if present) and sideload with AltStore, SideStore, or Sideloadly." \
   "" \
   "### Setup SMB & Built-in Tailscale" \
   "1. Local network: **Settings → Media servers → Add Server → SMB** auto-detects LAN servers and shares." \

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: Publish Windows MSI, macOS DMG, Android APKs, and iOS IPA to GitHub Releases
+        description: Publish Windows MSI, macOS DMG, and Android APKs to GitHub Releases
         required: true
         type: boolean
         default: true
@@ -461,12 +461,50 @@ jobs:
 
       - name: Build Android full release APKs
         run: |
-          ./gradlew :androidApp:assembleFullRelease \
-            "-Dorg.gradle.jvmargs=-Xmx7g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8" \
-            "-Pkotlin.daemon.jvmargs=-Xmx3g" \
-            --max-workers=2 \
-            --no-daemon \
+          set -o pipefail
+          log="${RUNNER_TEMP}/android-build.log"
+          gradle_cmd=(
+            ./gradlew :androidApp:assembleFullRelease
+            "-Dorg.gradle.jvmargs=-Xmx7g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8"
+            "-Pkotlin.daemon.jvmargs=-Xmx3g"
+            --max-workers=2
+            --no-configuration-cache
+            --no-daemon
             --stacktrace
+          )
+          if ! "${gradle_cmd[@]}" 2>&1 | tee "${log}"; then
+            if grep -Eq 'Plugin \[id: .*was not found|Could not resolve|Could not GET|Connection reset|Read timed out|502 |503 |504 ' "${log}"; then
+              echo "Transient Gradle repository error detected; retrying with --refresh-dependencies in 15s..."
+              sleep 15
+              "${gradle_cmd[@]}" --refresh-dependencies 2>&1 | tee "${log}"
+            else
+              exit 1
+            fi
+          fi
+
+      - name: Report Android build errors
+        if: failure()
+        run: |
+          log="${RUNNER_TEMP}/android-build.log"
+          [[ -f "${log}" ]] || exit 0
+          grep -E '^e: |error:|What went wrong|Plugin \[id:|Execution failed for task|OutOfMemory|Compilation error' "${log}" \
+            | awk '!seen[$0]++' \
+            | head -n 9 \
+            | while IFS= read -r line; do
+                echo "::error title=Android build::${line:0:900}"
+              done
+          echo "::group::Last 200 lines of Android build log"
+          tail -n 200 "${log}"
+          echo "::endgroup::"
+
+      - name: Upload Android build log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-build-log
+          path: ${{ runner.temp }}/android-build.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Collect Android APKs
         shell: bash
@@ -497,129 +535,12 @@ jobs:
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: ./scripts/publish-release-asset.sh release-android/*.apk
 
-  ios:
-    name: iOS & iPadOS IPA (Unsigned)
-    runs-on: xcode-27
-    continue-on-error: true
-    timeout-minutes: 75
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
-      GRADLE_OPTS: -Dfile.encoding=UTF-8
-      IOS_CONFIGURATION: Release
-      KOTLIN_DAEMON_JVMARGS: -Xmx2048M
-      NUVIO_GRADLE_JVMARGS: -Xmx4608M -Dfile.encoding=UTF-8 -XX:MaxMetaspaceSize=768M
-      NUVIO_KOTLIN_NATIVE_JVMARGS: -Xmx4608M
-
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v6
-        with:
-          lfs: false
-          persist-credentials: false
-
-      - name: Read iOS version
-        run: |
-          set -euo pipefail
-          version="$(grep -E '^MARKETING_VERSION=' iosApp/Configuration/Version.xcconfig | head -n 1 | cut -d= -f2- | tr -d '\r' | xargs)"
-          echo "IOS_VERSION=${version}" >> "${GITHUB_ENV}"
-
-      - name: Set up Go
-        uses: actions/setup-go@v6
-        with:
-          go-version: '1.27.4'
-          cache: false
-
-      - name: Build iOS Tailscale + SMB bridge archive
-        run: ./scripts/build-tailscale-bridge.sh ios
-
-      - name: Set up Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
-
-      - name: Cache Kotlin Native
-        uses: actions/cache@v5
-        with:
-          path: ~/.konan
-          key: konan-smb-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}
-          restore-keys: |
-            konan-smb-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Configure optional runtime properties
-        env:
-          LOCAL_PROPERTIES_BASE64: ${{ secrets.NUVIO_LOCAL_PROPERTIES_BASE64 }}
-          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-        run: |
-          set -euo pipefail
-          if [[ -n "${LOCAL_PROPERTIES_BASE64}" ]]; then
-            printf '%s' "${LOCAL_PROPERTIES_BASE64}" | base64 --decode > local.properties
-            sed -i '' -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_STORE_FILE)[[:space:]]*=/d' local.properties
-          elif [[ -n "${TMDB_API_KEY}" ]]; then
-            printf 'TMDB_API_KEY=%s\n' "${TMDB_API_KEY}" > local.properties
-          else
-            : > local.properties
-          fi
-
-      - name: Prepare iOS dependencies
-        run: ./scripts/prepare-ios-dependencies.sh
-
-      - name: Build unsigned full Release IPA
-        run: |
-          set -o pipefail
-          ./scripts/build-ios-ipa.sh 2>&1 | tee "${RUNNER_TEMP}/ios-build.log"
-
-      - name: Report iOS build errors
-        if: failure()
-        run: |
-          log="${RUNNER_TEMP}/ios-build.log"
-          [[ -f "${log}" ]] || exit 0
-          # Surface the real compiler/linker errors as annotations (readable without log access).
-          grep -E '^e: |error:|What went wrong|Undefined symbols|ld: |OutOfMemory|Execution failed for task|Compilation finished with errors' "${log}" \
-            | grep -v '^note:' \
-            | awk '!seen[$0]++' \
-            | head -n 9 \
-            | while IFS= read -r line; do
-                echo "::error title=iOS build::${line:0:900}"
-              done
-          echo "::group::Last 200 lines of iOS build log"
-          tail -n 200 "${log}"
-          echo "::endgroup::"
-
-      - name: Upload iOS build log
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: ios-build-log
-          path: ${{ runner.temp }}/ios-build.log
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Upload unsigned IPA artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: nuvio-smb-ios-${{ env.IOS_VERSION }}
-          path: build/ios-ipa/*.ipa
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Publish iOS IPA to GitHub Release
-        if: github.ref_type == 'tag' || inputs.publish_release == true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
-        run: ./scripts/publish-release-asset.sh build/ios-ipa/*.ipa
-
   release:
     name: Finalize GitHub Release
     needs:
       - windows
       - macos
       - android
-      - ios
     # Each platform publishes its own installer as soon as it is built; this only adds a combined
     # checksum file for whatever platforms succeeded.
     if: always() && (github.ref_type == 'tag' || inputs.publish_release == true) && (needs.windows.result == 'success' || needs.android.result == 'success')
@@ -650,7 +571,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          files=(release-assets/*.msi release-assets/*.apk release-assets/*.dmg release-assets/*.ipa)
+          files=(release-assets/*.msi release-assets/*.apk release-assets/*.dmg)
           if (( ${#files[@]} == 0 )); then
             echo "No release assets were built."
             exit 0
