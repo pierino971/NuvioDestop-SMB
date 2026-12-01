@@ -45,6 +45,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
@@ -732,6 +733,37 @@ class SmbSignInSheetTest {
             operationCancelled && compose.onAllNodesWithText("Continue").fetchSemanticsNodes().isNotEmpty()
         }
         assertTrue(operationCancelled)
+    }
+
+    @Test
+    fun shareableSmbConfigRoundTripsAndParsesSmbUrlsWithoutLeakingPasswordOnExport() {
+        val original = SmbShareableConfig(
+            address = "smb://100.77.0.10/Media",
+            displayName = "Home NAS",
+            username = "alice",
+            password = "secret-password",
+            domain = "WORKGROUP",
+            autoAddToSaved = true,
+            folders = listOf(SmbFolderConfig("TV Shows", "TV Shows", ServerMediaKind.SERIES, selected = true)),
+        )
+        val encoded = encodeSmbShareableConfig(original)
+        assertFalse(encoded.contains("secret-password"))
+
+        val decoded = assertNotNull(decodeSmbShareableConfig(encoded))
+        assertEquals("smb://100.77.0.10/Media", decoded.address)
+        assertEquals("Home NAS", decoded.displayName)
+        assertEquals("alice", decoded.username)
+        assertEquals("", decoded.password)
+        assertEquals("WORKGROUP", decoded.domain)
+        assertEquals(1, decoded.folders.size)
+
+        val fromUrl = assertNotNull(decodeSmbShareableConfig("smb://WORKGROUP\\bob:pass@192.168.1.50/Movies"))
+        assertEquals("smb://192.168.1.50/Movies", fromUrl.address)
+        assertEquals("bob", fromUrl.username)
+        assertEquals("pass", fromUrl.password)
+        assertEquals("WORKGROUP", fromUrl.domain)
+
+        assertNull(decodeSmbShareableConfig("not a valid smb config"))
     }
 
     private fun fakeSmbProvider(

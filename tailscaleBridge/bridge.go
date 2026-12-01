@@ -42,7 +42,10 @@ type StatusSnapshot struct {
 	SocksPort   int        `json:"socksPort"`
 	Peers       []PeerInfo `json:"peers"`
 	Error       string     `json:"error,omitempty"`
+	RecentLogs  []string   `json:"recentLogs,omitempty"`
 }
+
+const maxRecentLogs = 120
 
 type Bridge struct {
 	token           string
@@ -66,8 +69,46 @@ type Bridge struct {
 	peers       []PeerInfo
 	closed      bool
 
+	logMu      sync.Mutex
+	recentLogs []string
+
 	streamsMu sync.RWMutex
 	streams   map[string]smbStreamEntry
+
+	listenerOpMu      sync.Mutex
+	relayMu           sync.RWMutex
+	listenerSrv       *tsnet.Server
+	libraryListener   net.Listener
+	smbListener       net.Listener
+	libraryHostTarget string
+	smbRelayTarget    string
+}
+
+func (b *Bridge) appendLog(format string, args ...any) {
+	msg := strings.TrimSpace(fmt.Sprintf(format, args...))
+	if msg == "" {
+		return
+	}
+	entry := time.Now().Format("15:04:05") + " " + msg
+	b.logMu.Lock()
+	b.recentLogs = append(b.recentLogs, entry)
+	if len(b.recentLogs) > maxRecentLogs {
+		trim := len(b.recentLogs) - maxRecentLogs
+		copy(b.recentLogs, b.recentLogs[trim:])
+		b.recentLogs = b.recentLogs[:maxRecentLogs]
+	}
+	b.logMu.Unlock()
+}
+
+func (b *Bridge) snapshotLogs() []string {
+	b.logMu.Lock()
+	defer b.logMu.Unlock()
+	if len(b.recentLogs) == 0 {
+		return nil
+	}
+	out := make([]string, len(b.recentLogs))
+	copy(out, b.recentLogs)
+	return out
 }
 
 func StartBridge(defaultStateDir string) (*Bridge, error) {
@@ -110,6 +151,7 @@ func StartBridge(defaultStateDir string) (*Bridge, error) {
 	mux.HandleFunc("/v1/smb/release-stream", b.requireAuth(b.handleSmbReleaseStream))
 	mux.HandleFunc("/v1/smb/release-connection", b.requireAuth(b.handleSmbReleaseConnection))
 	mux.HandleFunc("/v1/smb/stream/", b.handleSmbStream)
+	mux.HandleFunc("/v1/tailnet-host/register", b.requireAuth(b.handleTailnetHostRegister))
 
 	b.httpServer = &http.Server{
 		Handler:           mux,
@@ -176,7 +218,7 @@ func (b *Bridge) StartTailscale(stateDir, hostname string) error {
 	srv := &tsnet.Server{
 		Hostname: resolvedHost,
 		Dir:      resolvedDir,
-		Logf:     func(string, ...any) {},
+		Logf:     b.appendLog,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -224,6 +266,7 @@ func (b *Bridge) StopTailscale() error {
 	if cancel != nil {
 		cancel()
 	}
+	b.stopTailnetListeners()
 	if srv != nil {
 		return srv.Close()
 	}
@@ -303,12 +346,15 @@ func (b *Bridge) monitorTailscale(ctx context.Context, srv *tsnet.Server) {
 			if !routeAllApplied.Load() {
 				applyRouteAll()
 			}
+			go b.ensureTailnetListeners(srv)
 		case "NeedsLogin", "NeedsMachineAuth":
 			mappedState = "needs_login"
 			routeAllApplied.Store(false)
+			b.stopTailnetListeners()
 		case "Stopped", "NoState":
 			mappedState = "stopped"
 			routeAllApplied.Store(false)
+			b.stopTailnetListeners()
 		}
 
 		var selfIP string
@@ -325,7 +371,7 @@ func (b *Bridge) monitorTailscale(ctx context.Context, srv *tsnet.Server) {
 
 		peers := make([]PeerInfo, 0, len(st.Peer))
 		for _, p := range st.Peer {
-			if p == nil || p.ShareeNode || len(p.TailscaleIPs) == 0 {
+			if p == nil || len(p.TailscaleIPs) == 0 {
 				continue
 			}
 			var ip string
@@ -430,10 +476,9 @@ func (b *Bridge) monitorTailscale(ctx context.Context, srv *tsnet.Server) {
 
 func (b *Bridge) Snapshot() StatusSnapshot {
 	b.mu.RLock()
-	defer b.mu.RUnlock()
 	peersCopy := make([]PeerInfo, len(b.peers))
 	copy(peersCopy, b.peers)
-	return StatusSnapshot{
+	snap := StatusSnapshot{
 		State:       b.state,
 		AuthURL:     b.authURL,
 		SelfIP:      b.selfIP,
@@ -443,6 +488,9 @@ func (b *Bridge) Snapshot() StatusSnapshot {
 		Peers:       peersCopy,
 		Error:       b.lastError,
 	}
+	b.mu.RUnlock()
+	snap.RecentLogs = b.snapshotLogs()
+	return snap
 }
 
 func (b *Bridge) DialTailscaleOnly(ctx context.Context, network, address string) (net.Conn, error) {
@@ -492,10 +540,11 @@ func (b *Bridge) isTailscaleTarget(host string, peers []PeerInfo) bool {
 	if strings.HasSuffix(trimmed, ".ts.net") {
 		return true
 	}
-	if addr, err := netip.ParseAddr(trimmed); err == nil {
+	parsedAddr, addrErr := netip.ParseAddr(trimmed)
+	if addrErr == nil {
 		tsV4Range := netip.MustParsePrefix("100.64.0.0/10")
 		tsV6Range := netip.MustParsePrefix("fd7a:115c:a1e0::/48")
-		if tsV4Range.Contains(addr) || tsV6Range.Contains(addr) {
+		if tsV4Range.Contains(parsedAddr) || tsV6Range.Contains(parsedAddr) {
 			return true
 		}
 	}
@@ -504,6 +553,13 @@ func (b *Bridge) isTailscaleTarget(host string, peers []PeerInfo) bool {
 			strings.EqualFold(p.HostName, trimmed) ||
 			strings.EqualFold(strings.TrimSuffix(p.DNSName, "."), trimmed) {
 			return true
+		}
+		if addrErr == nil {
+			for _, route := range p.Routes {
+				if pfx, err := netip.ParsePrefix(strings.TrimSpace(route)); err == nil && pfx.Bits() > 0 && pfx.Contains(parsedAddr) {
+					return true
+				}
+			}
 		}
 	}
 	return false

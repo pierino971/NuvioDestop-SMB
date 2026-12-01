@@ -50,8 +50,11 @@ internal actual object TailscalePlatformBridge {
             } finally {
                 nuvio_tsbridge_free_string(ptr)
             }
+            if (raw.startsWith("ERR|")) {
+                error("Tailscale bridge start failed: ${raw.removePrefix("ERR|")}")
+            }
             val parts = raw.split('|', limit = 3)
-            check(parts.size == 3) { "Unexpected Tailscale bridge launch output." }
+            check(parts.size == 3) { "Unexpected Tailscale bridge launch output: '$raw'" }
             TailscaleBridgeEndpoint(
                 controlBaseUrl = "http://127.0.0.1:${parts[0].toInt()}",
                 socksPort = parts[1].toInt(),

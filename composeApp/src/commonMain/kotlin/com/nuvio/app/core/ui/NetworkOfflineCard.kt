@@ -6,6 +6,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import com.nuvio.app.controller.ControllerFocusZone
+import com.nuvio.app.controller.controllerFocusable
 import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.messageForEmptyState
 import com.nuvio.app.core.network.titleForEmptyState
@@ -34,8 +36,17 @@ fun NuvioNetworkOfflineCard(
         )
         if (onRetry != null) {
             Spacer(modifier = Modifier.height(tokens.spacing.screenHorizontal))
+            val retryLabel = stringResource(Res.string.action_retry)
             NuvioPrimaryButton(
-                text = stringResource(Res.string.action_retry),
+                text = retryLabel,
+                modifier = Modifier.controllerFocusable(
+                    id = "offline_card_retry:${condition.name}",
+                    zone = ControllerFocusZone.Content,
+                    groupKey = "empty_state_actions",
+                    shape = tokens.shapes.button,
+                    selectLabel = retryLabel,
+                    onSelect = onRetry,
+                ),
                 onClick = onRetry,
             )
         }

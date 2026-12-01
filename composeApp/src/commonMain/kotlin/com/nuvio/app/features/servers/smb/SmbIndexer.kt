@@ -23,7 +23,9 @@ internal class SmbIndexer(
         credentials: SmbCredentials,
         library: ServerLibrary,
         previous: SmbIndexedLibrary?,
+        forceRefresh: Boolean = false,
         onProgress: (SmbIndexProgress) -> Unit = {},
+        onScanComplete: suspend (SmbIndexedLibrary) -> Unit = {},
     ): SmbIndexedLibrary {
         val libraryRoot = normalizeSmbRelativePath(library.id)
         val scannedVideos = mutableListOf<ScannedVideo>()
@@ -151,7 +153,8 @@ internal class SmbIndexer(
         }
 
         // Fast path: if fingerprints are identical and previous index already has TMDB enrichment (or TMDB isn't configured), reuse!
-        if (previous != null &&
+        if (!forceRefresh &&
+            previous != null &&
             previous.kind == library.kind &&
             previous.fileFingerprints == currentFingerprints &&
             (!enricher.isConfigured() || allEnriched(previous))
@@ -204,7 +207,10 @@ internal class SmbIndexer(
                     parentDir
                 }
                 val showNfo = directoryNfoCache["show:$showDir"] ?: directoryNfoCache["show:$parentDir"]
-                val effectiveTitle = showNfo?.title ?: SmbFilenameParser.stripSeasonMarkersFromShowTitle(parsed.title)
+                val effectiveTitle = showNfo?.title
+                    ?.let(SmbFilenameParser::stripSeasonMarkersFromShowTitle)
+                    ?.ifBlank { null }
+                    ?: SmbFilenameParser.stripSeasonMarkersFromShowTitle(parsed.title)
                 val effectiveYear = showNfo?.year ?: parsed.year
                 val effectiveIds = (showNfo?.externalIds ?: SmbExternalIds()).mergeMissing(parsed.externalIds)
                 val seriesKey = buildSeriesGroupKey(effectiveIds, effectiveTitle, effectiveYear)
@@ -346,6 +352,17 @@ internal class SmbIndexer(
         val enrichedDone = atomic(0)
 
         if (totalToEnrich > 0) {
+            onScanComplete(
+                SmbIndexedLibrary(
+                    libraryId = library.id,
+                    name = library.name,
+                    kind = library.kind,
+                    movies = mergeEnrichedMovies(baseMovies).sortedBy { it.displayTitle.lowercase() },
+                    series = mergeEnrichedSeries(baseSeries).sortedBy { it.displayTitle.lowercase() },
+                    fileFingerprints = currentFingerprints,
+                    indexedAtEpochMs = nowMs(),
+                ),
+            )
             onProgress(
                 SmbIndexProgress(
                     connectionId = connectionId,
@@ -495,7 +512,7 @@ internal class SmbIndexer(
         ids.tmdb != null -> "tmdb:${ids.tmdb}"
         ids.tvdb != null -> "tvdb:${ids.tvdb}"
         ids.imdb != null -> "imdb:${ids.imdb}"
-        else -> "${SmbFilenameParser.normalizeTitleKey(title)}|${year ?: ""}"
+        else -> "${SmbFilenameParser.normalizeSeriesTitleKey(title)}|${year ?: ""}"
     }
 
     private fun ParsedNfoMetadata.toRichMetadata(): SmbRichMetadata = SmbRichMetadata(
@@ -590,18 +607,32 @@ internal class SmbIndexer(
         val merged = mutableListOf<SmbIndexedSeries>()
         for (incoming in series) {
             val incSeasons = incoming.episodes.mapTo(mutableSetOf()) { it.season }
+            val incomingTitles = listOfNotNull(
+                incoming.displayTitle,
+                incoming.parsedTitle,
+                incoming.metadata.originalTitle,
+            ).distinct()
             val matchIndex = merged.indexOfFirst { existing ->
                 val exSeasons = existing.episodes.mapTo(mutableSetOf()) { it.season }
-                smbSeriesCanMerge(
-                    aIds = existing.externalIds,
-                    aTitle = existing.displayTitle,
-                    aYear = existing.displayYear,
-                    aSeasons = exSeasons,
-                    bIds = incoming.externalIds,
-                    bTitle = incoming.displayTitle,
-                    bYear = incoming.displayYear,
-                    bSeasons = incSeasons,
-                )
+                val existingTitles = listOfNotNull(
+                    existing.displayTitle,
+                    existing.parsedTitle,
+                    existing.metadata.originalTitle,
+                ).distinct()
+                existingTitles.any { exTitle ->
+                    incomingTitles.any { incTitle ->
+                        smbSeriesCanMerge(
+                            aIds = existing.externalIds,
+                            aTitle = exTitle,
+                            aYear = existing.displayYear,
+                            aSeasons = exSeasons,
+                            bIds = incoming.externalIds,
+                            bTitle = incTitle,
+                            bYear = incoming.displayYear,
+                            bSeasons = incSeasons,
+                        )
+                    }
+                }
             }
             if (matchIndex < 0) {
                 merged += incoming

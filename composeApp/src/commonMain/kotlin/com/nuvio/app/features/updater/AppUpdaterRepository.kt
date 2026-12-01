@@ -38,6 +38,37 @@ internal data class AppUpdateAssetCandidate(
     val contentType: String? = null,
 )
 
+private val ARCH_GROUPS: List<Set<String>> = listOf(
+    setOf("arm64", "aarch64", "arm64-v8a"),
+    setOf("armeabi-v7a", "armeabi", "armv7", "armv7l", "armhf"),
+    setOf("x64", "x86_64", "amd64", "win64"),
+    setOf("x86", "i386", "i686", "win32"),
+)
+
+private fun containsFragmentToken(assetName: String, fragment: String): Boolean {
+    val trimmed = fragment.trim()
+    if (trimmed.isEmpty()) return false
+    return Regex("""(?i)(?:^|[^a-z0-9_])${Regex.escape(trimmed)}(?=$|[^a-z0-9_])""")
+        .containsMatchIn(assetName)
+}
+
+private fun archGroupsForFragments(fragments: List<String>): Set<Int> = buildSet {
+    for (fragment in fragments) {
+        val lower = fragment.trim().lowercase()
+        ARCH_GROUPS.forEachIndexed { idx, tokens ->
+            if (lower in tokens) add(idx)
+        }
+    }
+}
+
+private fun archGroupsInAssetName(assetName: String): Set<Int> = buildSet {
+    ARCH_GROUPS.forEachIndexed { idx, tokens ->
+        if (tokens.any { token -> containsFragmentToken(assetName, token) }) {
+            add(idx)
+        }
+    }
+}
+
 internal fun selectBestUpdateAsset(
     assets: List<AppUpdateAssetCandidate>,
     selector: AppUpdateAssetSelector,
@@ -47,14 +78,25 @@ internal fun selectBestUpdateAsset(
             selector.contentTypes.any { it.equals(asset.contentType, ignoreCase = true) }
     }
     if (updateAssets.isEmpty()) return null
-    if (updateAssets.size == 1) return updateAssets.first()
+
+    val preferredArchGroups = archGroupsForFragments(selector.preferredNameFragments)
+    val compatibleAssets = if (preferredArchGroups.isEmpty()) {
+        updateAssets
+    } else {
+        updateAssets.filter { asset ->
+            val assetArchGroups = archGroupsInAssetName(asset.name)
+            assetArchGroups.isEmpty() || assetArchGroups.any { it in preferredArchGroups }
+        }
+    }
+    if (compatibleAssets.isEmpty()) return null
+    if (compatibleAssets.size == 1) return compatibleAssets.first()
 
     for (fragment in selector.preferredNameFragments) {
-        updateAssets.firstOrNull { it.name.contains(fragment, ignoreCase = true) }?.let { return it }
+        compatibleAssets.firstOrNull { containsFragmentToken(it.name, fragment) }?.let { return it }
     }
-    return updateAssets.firstOrNull { asset ->
-        selector.fallbackNameFragments.any { asset.name.contains(it, ignoreCase = true) }
-    } ?: updateAssets.first()
+    return compatibleAssets.firstOrNull { asset ->
+        selector.fallbackNameFragments.any { containsFragmentToken(asset.name, it) }
+    } ?: compatibleAssets.first()
 }
 
 internal object AppUpdaterRepository {
@@ -111,12 +153,7 @@ internal object AppUpdaterRepository {
                 json.decodeFromString<List<GitHubReleaseDto>>(responseBody)
         }
         val eligibleReleases = ReleaseSelector.eligibleReleases(releases, channel)
-        val releasesToCheck = if (channel == UpdateChannel.ALL_RELEASES) {
-            eligibleReleases.take(1)
-        } else {
-            eligibleReleases
-        }
-        return releasesToCheck.firstNotNullOfOrNull { release ->
+        return eligibleReleases.firstNotNullOfOrNull { release ->
             val asset = selectBestUpdateAsset(
                 assets = release.assets.map { candidate ->
                     AppUpdateAssetCandidate(

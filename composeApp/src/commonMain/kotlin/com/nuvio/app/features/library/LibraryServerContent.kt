@@ -62,6 +62,18 @@ internal fun LazyListScope.serverLibraryContent(
                 modifier = Modifier.padding(horizontal = 16.dp),
                 title = stringResource(Res.string.library_servers_empty_title),
                 message = stringResource(Res.string.library_servers_empty_message),
+                actionLabel = stringResource(Res.string.action_retry),
+                onActionClick = onRetry,
+            )
+        }
+
+        shelves.all { it.section?.items.isNullOrEmpty() && it.failure == null } -> item {
+            HomeEmptyStateCard(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                title = stringResource(Res.string.library_servers_empty_title),
+                message = stringResource(Res.string.library_servers_empty_message),
+                actionLabel = stringResource(Res.string.action_retry),
+                onActionClick = onRetry,
             )
         }
 

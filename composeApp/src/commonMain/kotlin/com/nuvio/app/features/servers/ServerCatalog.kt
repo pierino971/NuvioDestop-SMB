@@ -183,6 +183,7 @@ internal object ServerCatalog {
             items = page.items.map(connection.presenter()),
             rawItemCount = page.items.size,
             nextSkip = loaded.takeIf { hasMore },
+            totalCount = page.totalCount,
         )
     }
 
@@ -196,7 +197,7 @@ internal object ServerCatalog {
             addonName = label,
             target = ref.target,
             items = page.items,
-            availableItemCount = page.rawItemCount,
+            availableItemCount = page.totalCount ?: page.rawItemCount,
             hasMore = page.nextSkip != null,
         )
     }

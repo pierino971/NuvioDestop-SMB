@@ -1321,6 +1321,107 @@ class SmbProviderIntegrationTest {
         assertEquals(conn2.id, ServerItemRef.parse(unitedDetails.meta.videos[1].id)?.connectionId)
     }
 
+    @Test
+    fun autoDiscoversSeasonHintFoldersAsOneSeriesLibraryReindexesWhenForcedAndFindsMergedEpisodes() = runTest {
+        val transport = FakeSmbTransport(
+            files = linkedMapOf(
+                "TV-Series Season 1/01.mkv" to FakeFile(size = 1_000_000_000L),
+                "TV-Series Season 2/01.mkv" to FakeFile(size = 1_000_000_000L),
+            ),
+        )
+        val enricher = SmbMetadataEnricher(
+            httpGet = { url ->
+                when {
+                    "search/tv" in url -> """{"results": [{"id": 999, "name": "TV-Series", "first_air_date": "2020-01-01", "popularity": 50.0}]}"""
+                    "tv/999/season/" in url -> """{"episodes": []}"""
+                    "tv/999" in url -> """{"id": 999, "name": "Initial Show Name", "first_air_date": "2020-01-01", "status": "Ended"}"""
+                    else -> """{"results": []}"""
+                }
+            },
+            apiKeyProvider = { "test-key" },
+            languageProvider = { "en" },
+        )
+        val storage = mutableMapOf<String, String>()
+        val provider = SmbProvider(
+            transport = transport,
+            enricher = enricher,
+            indexStorageRead = storage::get,
+            indexStorageWrite = { k, v -> if (v == null) storage.remove(k) else storage[k] = v },
+            indexStorageClear = storage::clear,
+        )
+        ServerProviders.registered.removeAll { it.id == SmbProvider.ID }
+        ServerProviders.registered += provider
+
+        val conn = ServerRepository.connect(provider) {
+            provider.signIn("smb://nas.local/Media", "", "", "", guest = true, displayName = "NAS", customFolders = emptyList())
+        }
+        installedConnectionIds += conn.id
+
+        // Share root with "TV-Series Season 1" and "TV-Series Season 2" must NOT split into 2 libraries!
+        assertEquals(1, conn.libraries.size)
+        assertEquals("", conn.libraries.single().id)
+        assertEquals(ServerMediaKind.SERIES, conn.libraries.single().kind)
+
+        val session = ServerRepository.session(conn.id)!!
+        val page = provider.libraryPage(session, conn.libraries.single(), start = 0, limit = 20)
+        assertEquals(1, page.items.size)
+        assertEquals("Initial Show Name", page.items.single().preview.name)
+
+        // Forced reindex() must bypass fingerprint fast-path even when fileFingerprints match and allEnriched == true
+        val persistedJson = storage[conn.id]!!
+        assertTrue("\"parsedTitle\":\"TV-Series\"" in persistedJson)
+        storage[conn.id] = persistedJson.replace("\"parsedTitle\":\"TV-Series\"", "\"parsedTitle\":\"Stale Legacy Title\"")
+        val reloadedProvider = SmbProvider(
+            transport = transport,
+            enricher = enricher,
+            indexStorageRead = storage::get,
+            indexStorageWrite = { k, v -> if (v == null) storage.remove(k) else storage[k] = v },
+            indexStorageClear = storage::clear,
+        )
+        val listCallsBeforeReindex = transport.listCalls
+        reloadedProvider.reindex(conn.id)
+        assertTrue(transport.listCalls > listCallsBeforeReindex)
+        assertTrue("\"parsedTitle\":\"TV-Series\"" in storage[conn.id]!!)
+
+        // Multi-library series on the same connection: findEpisode locates episodes in Season 2 library too
+        val multiTransport = FakeSmbTransport(
+            files = linkedMapOf(
+                "Part1/Severance/Season 01/S01E01.mkv" to FakeFile(size = 1_000_000_000L),
+                "Part2/Severance/Season 02/S02E01.mkv" to FakeFile(size = 1_000_000_000L),
+            ),
+        )
+        val multiStorage = mutableMapOf<String, String>()
+        val multiProvider = SmbProvider(
+            transport = multiTransport,
+            enricher = SmbMetadataEnricher(apiKeyProvider = { "" }),
+            indexStorageRead = multiStorage::get,
+            indexStorageWrite = { k, v -> if (v == null) multiStorage.remove(k) else multiStorage[k] = v },
+            indexStorageClear = multiStorage::clear,
+        )
+        ServerProviders.registered.removeAll { it.id == SmbProvider.ID }
+        ServerProviders.registered += multiProvider
+        val multiConn = ServerRepository.connect(multiProvider) {
+            multiProvider.signIn(
+                address = "smb://nas.local/Media",
+                username = "",
+                password = "",
+                domain = "",
+                guest = true,
+                displayName = "Multi",
+                customFolders = listOf(
+                    SmbFolderConfig("Part1", "Part1", ServerMediaKind.SERIES, selected = true),
+                    SmbFolderConfig("Part2", "Part2", ServerMediaKind.SERIES, selected = true),
+                ),
+            )
+        }
+        installedConnectionIds += multiConn.id
+        val multiSession = ServerRepository.session(multiConn.id)!!
+        val p1 = multiProvider.libraryPage(multiSession, multiConn.libraries[0], start = 0, limit = 10)
+        val sevId1 = ServerItemRef.parse(p1.items.single().preview.id)!!.itemId
+        val foundS2E1 = multiProvider.findEpisode(multiSession, sevId1, season = 2, episode = 1)
+        assertNotNull(foundS2E1)
+    }
+
     private data class FakeFile(
         val size: Long = 1024L,
         val modifiedMs: Long = 1_700_000_000_000L,

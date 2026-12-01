@@ -8,7 +8,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 internal const val SMB_DEFAULT_PORT = 445
-internal const val SMB_INDEX_VERSION = 2
+internal const val SMB_INDEX_VERSION = 3
 
 @Serializable
 internal data class SmbLocation(
@@ -434,10 +434,7 @@ internal fun smbSeriesDedupKey(
     ids.tmdb != null -> "tmdb:${ids.tmdb}"
     ids.tvdb != null -> "tvdb:${ids.tvdb}"
     ids.imdb != null -> "imdb:${ids.imdb.lowercase()}"
-    else -> {
-        val clean = SmbFilenameParser.stripSeasonMarkersFromShowTitle(title)
-        "title:${SmbFilenameParser.normalizeTitleKey(clean)}"
-    }
+    else -> "title:${SmbFilenameParser.normalizeSeriesTitleKey(title)}"
 }
 
 internal fun smbSeriesCanMerge(
@@ -461,8 +458,8 @@ internal fun smbSeriesCanMerge(
         return true
     }
 
-    val normA = SmbFilenameParser.normalizeTitleKey(SmbFilenameParser.stripSeasonMarkersFromShowTitle(aTitle))
-    val normB = SmbFilenameParser.normalizeTitleKey(SmbFilenameParser.stripSeasonMarkersFromShowTitle(bTitle))
+    val normA = SmbFilenameParser.normalizeSeriesTitleKey(aTitle)
+    val normB = SmbFilenameParser.normalizeSeriesTitleKey(bTitle)
     if (normA.isEmpty() || normA != normB) return false
     if (aYear == null || bYear == null || aYear == bYear) return true
     // Same show title with disjoint seasons (e.g. Season 1 (2020) + Season 2 (2022)) belongs to the same series;

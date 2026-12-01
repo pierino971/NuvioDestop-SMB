@@ -262,20 +262,6 @@ internal fun MainTabsDestination(
                     )
                 }
 
-                if (useFloatingTopBar) {
-                    TabletFloatingTopBar(
-                        selectedTab = selectedTab,
-                        onTabSelected = onTabSelected,
-                        onProfileSelected = onProfileSelected,
-                        onAddProfileRequested = onAddProfileRequested,
-                        navBarStyleSetting = navBarStyleSetting,
-                        isHeroEnabled = homeCatalogSettingsUiState.heroEnabled,
-                        hazeState = navBarHazeState,
-                        scrollState = navBarScrollState,
-                        windowWidth = screenWidth,
-                    )
-                }
-
                 if (isTabletLayout && !useNativeBottomTabs && !isDesktop) {
                     val tabletNavBarScrollState = remember { NuvioNavBarScrollState().apply { collapse() } }
                     FloatingNavigationBar(

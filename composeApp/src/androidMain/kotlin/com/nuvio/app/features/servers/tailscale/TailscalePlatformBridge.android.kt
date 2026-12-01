@@ -29,13 +29,21 @@ internal actual object TailscalePlatformBridge {
         endpoint?.let { return@withLock it }
         withContext(Dispatchers.IO) {
             check(AndroidTailscaleNativeBridge.isAvailable) {
-                "Built-in Tailscale native library is not bundled in this build."
+                val detail = AndroidTailscaleNativeBridge.loadError?.takeIf { it.isNotBlank() }
+                if (detail != null) {
+                    "Built-in Tailscale native library could not be loaded: $detail"
+                } else {
+                    "Built-in Tailscale native library is not bundled in this build."
+                }
             }
             val ctx = checkNotNull(appContext) { "TailscalePlatformBridge not initialized." }
             val stateDir = File(ctx.filesDir, "tailscale").apply { mkdirs() }.absolutePath
             val raw = AndroidTailscaleNativeBridge.nativeStart(stateDir)
+            if (raw.startsWith("ERR|")) {
+                error("Tailscale bridge start failed: ${raw.removePrefix("ERR|")}")
+            }
             val parts = raw.split('|', limit = 3)
-            check(parts.size == 3) { "Unexpected Tailscale bridge launch output." }
+            check(parts.size == 3) { "Unexpected Tailscale bridge launch output: '$raw'" }
             val controlPort = parts[0].toInt()
             val socksPort = parts[1].toInt()
             val token = parts[2]

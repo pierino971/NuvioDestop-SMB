@@ -42,6 +42,7 @@ class ServerCatalogTest {
         assertEquals("Box · Movies", section.title)
         assertEquals(CatalogTarget.Server(connection.id, "10", "movie"), section.target)
         assertEquals(18, section.items.size)
+        assertEquals(120, section.availableItemCount)
         assertTrue(section.hasMore)
         assertEquals(ServerItemRef(connection.id, "0"), ServerItemRef.parse(section.items.first().id))
     }

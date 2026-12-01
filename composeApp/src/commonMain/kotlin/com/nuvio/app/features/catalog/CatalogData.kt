@@ -21,6 +21,7 @@ data class CatalogPage(
     val items: List<MetaPreview>,
     val rawItemCount: Int,
     val nextSkip: Int?,
+    val totalCount: Int? = null,
 )
 
 data class CatalogPaginationState(

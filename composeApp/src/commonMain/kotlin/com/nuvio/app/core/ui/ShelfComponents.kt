@@ -364,7 +364,6 @@ internal fun Modifier.nuvioDesktopDragScroll(
     state: ScrollableState,
     orientation: Orientation = Orientation.Horizontal,
 ): Modifier {
-    if (!isDesktop) return this
     val flingBehavior = ScrollableDefaults.flingBehavior()
     val nestedScrollDispatcher = remember { NestedScrollDispatcher() }
     val density = LocalDensity.current

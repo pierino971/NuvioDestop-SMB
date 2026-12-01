@@ -347,7 +347,8 @@ internal fun TabletFloatingTopBar(
     val isNarrowWindow = windowWidth != null && windowWidth < 800.dp
     val isLargeWindow = windowWidth != null && windowWidth > 1600.dp
 
-    val hasSettingsDrawer = selectedTab == AppScreenTab.Settings && (windowWidth == null || windowWidth >= 960.dp)
+    val twoPaneThreshold = if (isDesktop) 960.dp else 768.dp
+    val hasSettingsDrawer = selectedTab == AppScreenTab.Settings && (windowWidth == null || windowWidth >= twoPaneThreshold)
     val supportsScrollFrostedHaze = selectedTab == AppScreenTab.Home || hasSettingsDrawer
     val scrollThreshold = if (selectedTab == AppScreenTab.Settings) 70f else 35f
     val isScrolledAwayFromTop by remember(scrollState, scrollThreshold) {

@@ -13,6 +13,8 @@ import java.io.BufferedReader
 import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 @Serializable
 private data class DesktopLaunchInfo(
@@ -43,7 +45,6 @@ internal actual object TailscalePlatformBridge {
             val stateDir = DesktopStorage.rootDir.resolve("tailscale").toAbsolutePath().toString()
             val started = try {
                 ProcessBuilder(binary.absolutePath, "--state-dir", stateDir)
-                    .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start()
             } catch (err: IOException) {
                 if (DesktopHostOs.current == DesktopHostOs.WINDOWS) {
@@ -55,16 +56,37 @@ internal actual object TailscalePlatformBridge {
                 }
                 throw err
             }
+            val stderrLines = ArrayDeque<String>(32)
+            val stderrReader = thread(name = "nuvio-tsbridge-stderr", isDaemon = true) {
+                runCatching {
+                    BufferedReader(InputStreamReader(started.errorStream, Charsets.UTF_8)).useLines { lines ->
+                        lines.forEach { line ->
+                            val trimmed = line.trim()
+                            if (trimmed.isNotEmpty()) {
+                                synchronized(stderrLines) {
+                                    if (stderrLines.size >= 30) stderrLines.removeFirst()
+                                    stderrLines.addLast(trimmed)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             val line = BufferedReader(InputStreamReader(started.inputStream, Charsets.UTF_8)).readLine()
                 ?: run {
+                    runCatching { started.waitFor(500, TimeUnit.MILLISECONDS) }
+                    runCatching { stderrReader.join(300) }
+                    val recentStderr = synchronized(stderrLines) { stderrLines.joinToString(" | ") }
                     started.destroyForcibly()
                     if (DesktopHostOs.current == DesktopHostOs.WINDOWS) {
+                        val suffix = if (recentStderr.isNotBlank()) " ($recentStderr)" else ""
                         error(
                             "Tailscale helper exited immediately. If Windows Defender or Firewall blocked " +
-                                "${binary.name}, allow it in Windows Security and retry.",
+                                "${binary.name}, allow it in Windows Security and retry.$suffix",
                         )
                     }
-                    error("Tailscale bridge exited before advertising local loopback ports.")
+                    val detail = if (recentStderr.isNotBlank()) ": $recentStderr" else ""
+                    error("Tailscale bridge exited before advertising local loopback ports$detail")
                 }
             val info = json.decodeFromString<DesktopLaunchInfo>(line)
             val resolved = TailscaleBridgeEndpoint(
@@ -90,6 +112,11 @@ internal actual object TailscalePlatformBridge {
         if (running != null) {
             runCatching { running.outputStream.close() }
             runCatching { running.destroy() }
+            runCatching {
+                if (!running.waitFor(2, TimeUnit.SECONDS)) {
+                    running.destroyForcibly()
+                }
+            }
         }
     }
 

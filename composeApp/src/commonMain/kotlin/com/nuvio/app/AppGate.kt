@@ -62,6 +62,8 @@ import com.nuvio.app.features.profiles.ProfileEditScreen
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.profiles.ProfileSelectionScreen
 import com.nuvio.app.features.profiles.profileAvatarImageUrl
+import com.nuvio.app.features.servers.ServerRepository
+import com.nuvio.app.features.servers.tailscale.TailnetPlatformService
 import com.nuvio.app.features.trakt.TraktAuthRepository
 import com.nuvio.app.features.trakt.TraktSettingsRepository
 import com.nuvio.app.features.watched.WatchedRepository
@@ -91,6 +93,8 @@ internal suspend fun warmProfileBoundRepositories() {
         WatchedRepository.ensureLoaded()
         WatchProgressRepository.ensureLoaded()
         ContinueWatchingEnrichmentCache.warm(ProfileRepository.activeProfileId)
+        ServerRepository.ensureLoaded()
+        TailnetPlatformService.onProfileLoaded()
         CollectionSyncService.startObserving()
         ProfileSettingsSync.startObserving()
     }

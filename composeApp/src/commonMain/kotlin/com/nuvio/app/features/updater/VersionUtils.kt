@@ -39,7 +39,51 @@ internal data class SemanticVersion(
         }
         if (leftNumeric) return -1
         if (rightNumeric) return 1
-        return left.compareTo(right)
+
+        val leftParts = tokenizeAlphanumeric(left)
+        val rightParts = tokenizeAlphanumeric(right)
+        val shared = minOf(leftParts.size, rightParts.size)
+        for (i in 0 until shared) {
+            val lp = leftParts[i]
+            val rp = rightParts[i]
+            if (lp == rp) continue
+            val lpNum = lp.all(Char::isDigit)
+            val rpNum = rp.all(Char::isDigit)
+            if (lpNum && rpNum) {
+                val nl = lp.trimStart('0').ifEmpty { "0" }
+                val nr = rp.trimStart('0').ifEmpty { "0" }
+                compareValues(nl.length, nr.length).takeIf { it != 0 }?.let { return it }
+                return nl.compareTo(nr)
+            }
+            return lp.compareTo(rp)
+        }
+        return compareValues(leftParts.size, rightParts.size)
+    }
+
+    private fun tokenizeAlphanumeric(value: String): List<String> {
+        if (value.isEmpty()) return emptyList()
+        val tokens = mutableListOf<String>()
+        val current = StringBuilder()
+        var currentIsDigit: Boolean? = null
+        for (ch in value) {
+            if (ch == '-' || ch == '_') {
+                if (current.isNotEmpty()) {
+                    tokens += current.toString()
+                    current.clear()
+                    currentIsDigit = null
+                }
+                continue
+            }
+            val isDigit = ch.isDigit()
+            if (currentIsDigit != null && currentIsDigit != isDigit) {
+                tokens += current.toString()
+                current.clear()
+            }
+            current.append(ch)
+            currentIsDigit = isDigit
+        }
+        if (current.isNotEmpty()) tokens += current.toString()
+        return tokens
     }
 }
 
@@ -79,6 +123,12 @@ internal object VersionUtils {
     // Desktop historically compares numeric version components and falls back to
     // treating a changed, non-empty release label as a new release.
     fun isRemoteNewerLegacy(remote: String?, local: String?): Boolean {
+        val remoteSemver = parse(remote)
+        val localSemver = parse(local)
+        if (remoteSemver != null && localSemver != null) {
+            return remoteSemver > localSemver
+        }
+
         val remoteParts = parseLegacyVersionParts(remote)
         val localParts = parseLegacyVersionParts(local)
 

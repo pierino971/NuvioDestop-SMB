@@ -1634,10 +1634,40 @@ object ControllerFocusEngine {
                 focusNodeInternal(target, triggerScroll = true, direction = direction)
                 return true
             }
+            if (direction == ControllerDirection.Up) {
+                val topNavNodes = nodes.values.filter {
+                    it.zone == ControllerFocusZone.Navigation &&
+                        it.isVisibleAndValid &&
+                        it.id.startsWith("top_nav_")
+                }
+                if (topNavNodes.isNotEmpty()) {
+                    val navTarget = topNavNodes.firstOrNull { it.isDefaultFocus }
+                        ?: lastFocusedByZone[ControllerFocusZone.Navigation]?.let { id -> topNavNodes.firstOrNull { it.id == id } }
+                        ?: topNavNodes.minByOrNull { abs(it.boundsInRoot.center.x - current.boundsInRoot.center.x) }
+                    if (navTarget != null) {
+                        focusNodeInternal(navTarget, triggerScroll = false, direction = direction)
+                        return true
+                    }
+                }
+            }
             return true
         }
 
         if (direction == ControllerDirection.Up && current.groupKey == "folder_tabs") {
+            val topNavNodes = nodes.values.filter {
+                it.zone == ControllerFocusZone.Navigation &&
+                    it.isVisibleAndValid &&
+                    (it.groupKey == "top_nav" || it.id.startsWith("top_nav_"))
+            }
+            if (topNavNodes.isNotEmpty()) {
+                val navTarget = topNavNodes.firstOrNull { it.isDefaultFocus }
+                    ?: lastFocusedByZone[ControllerFocusZone.Navigation]?.let { id -> topNavNodes.firstOrNull { it.id == id } }
+                    ?: topNavNodes.minByOrNull { abs(it.boundsInRoot.center.x - current.boundsInRoot.center.x) }
+                if (navTarget != null) {
+                    focusNodeInternal(navTarget, triggerScroll = false, direction = direction)
+                    return true
+                }
+            }
             // Category tabs sit at the very top of a catalog; Up must not scroll the grid below.
             return true
         }
@@ -1672,6 +1702,22 @@ object ControllerFocusEngine {
                     }
                 }
             }
+        }
+
+        if (composedRows.isEmpty()) {
+            if (direction == ControllerDirection.Up) {
+                val navNodes = nodes.values.filter { it.zone == ControllerFocusZone.Navigation && it.isVisibleAndValid }
+                if (navNodes.isNotEmpty()) {
+                    val target = navNodes.firstOrNull { it.isDefaultFocus }
+                        ?: lastFocusedByZone[ControllerFocusZone.Navigation]?.let { id -> navNodes.firstOrNull { it.id == id } }
+                        ?: navNodes.minByOrNull { abs(it.boundsInRoot.center.x - current.boundsInRoot.center.x) }
+                    if (target != null) {
+                        focusNodeInternal(target, triggerScroll = false, direction = direction)
+                        return true
+                    }
+                }
+            }
+            return false
         }
 
         val rawRowIndex = composedRows.indexOfFirst { row -> row.nodes.any { it.id == current.id } }
@@ -2074,11 +2120,12 @@ object ControllerFocusEngine {
         // Zone transitions between Navigation (Sidebar / TopBar) and Content
         if (activeZone == ControllerFocusZone.Content) {
             if (direction == ControllerDirection.Left) {
-                // At the left edge of the content, hand focus back to the navigation rail. This is
-                // the desktop counterpart of a sidebar: Left leaves a poster row and selects the
-                // rail item closest to the current card.
+                // At the left edge of the content, hand focus back to a left navigation rail (sidebar).
+                // Top bars (top_nav_*) are entered via Up from the top row, not Left.
                 val navigationNodes = nodes.values.filter {
-                    it.zone == ControllerFocusZone.Navigation && it.isVisibleAndValid
+                    it.zone == ControllerFocusZone.Navigation &&
+                        it.isVisibleAndValid &&
+                        !(it.groupKey == "top_nav" || it.id.startsWith("top_nav_"))
                 }
                 if (navigationNodes.isNotEmpty()) {
                     val target = navigationNodes.firstOrNull { it.isDefaultFocus }
@@ -2120,7 +2167,21 @@ object ControllerFocusEngine {
                         return true
                     }
                 }
-                // At the very top of Content: clamp and remain in Content zone
+                // At the very top of Content: if a top navigation bar exists, hand focus up to it.
+                val topNavNodes = nodes.values.filter {
+                    it.zone == ControllerFocusZone.Navigation &&
+                        it.isVisibleAndValid &&
+                        (it.groupKey == "top_nav" || it.id.startsWith("top_nav_"))
+                }
+                if (topNavNodes.isNotEmpty()) {
+                    val target = topNavNodes.firstOrNull { it.isDefaultFocus }
+                        ?: lastFocusedByZone[ControllerFocusZone.Navigation]?.let { id -> topNavNodes.firstOrNull { it.id == id } }
+                        ?: topNavNodes.minByOrNull { abs(it.boundsInRoot.center.x - current.boundsInRoot.center.x) }
+                    if (target != null) {
+                        focusNodeInternal(target, triggerScroll = false, direction = direction)
+                        return true
+                    }
+                }
                 return true
             } else if (direction == ControllerDirection.Down) {
                 // Scroll vertical container down to compose the next shelf/row

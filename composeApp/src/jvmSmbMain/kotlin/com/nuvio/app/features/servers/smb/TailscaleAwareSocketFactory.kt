@@ -1,6 +1,7 @@
 package com.nuvio.app.features.servers.smb
 
 import com.nuvio.app.features.servers.tailscale.TailscaleRepository
+import kotlinx.coroutines.runBlocking
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
@@ -19,6 +20,12 @@ internal class TailscaleAwareSocketFactory(
     private val isTailscaleHost: (String) -> Boolean = { TailscaleRepository.isTailscaleHost(it) },
     private val directConnectTimeoutMs: Int = 4_000,
     private val socksConnectTimeoutMs: Int = 10_000,
+    private val awaitSocksEndpoint: ((String, Long) -> Pair<Int, String>?)? = { host, timeoutMs ->
+        runBlocking { TailscaleRepository.awaitSocksEndpoint(host, timeoutMs) }
+    },
+    private val peerIpResolver: (String) -> String? = { TailscaleRepository.resolvePeerIp(it) },
+    private val startupWaitTimeoutMs: Long = 8_000L,
+    private val isOverlayHost: (String) -> Boolean = { TailscaleRepository.isTailscaleOverlayHost(it) },
 ) : SocketFactory() {
 
     override fun createSocket(): Socket = Socket()
@@ -39,16 +46,42 @@ internal class TailscaleAwareSocketFactory(
         localPort: Int,
     ): Socket = connectWithRouting(address.hostAddress ?: address.hostName, port)
 
+    internal fun connectSocket(host: String, port: Int): Socket = connectWithRouting(host, port)
+
     private fun connectWithRouting(host: String, port: Int): Socket {
-        val socks = socksEndpointProvider()
-        if (isTailscaleHost(host) && socks != null) {
-            return connectViaSocks5(socks.first, socks.second, host, port, socksConnectTimeoutMs)
+        var socks = socksEndpointProvider()
+        if (socks == null && awaitSocksEndpoint != null) {
+            socks = awaitSocksEndpoint.invoke(host, startupWaitTimeoutMs)
+        }
+        val tailscaleTarget = isTailscaleHost(host)
+        val effectiveHost = if (tailscaleTarget) peerIpResolver(host) ?: host else host
+        if (tailscaleTarget && socks != null) {
+            val socksErr: IOException = try {
+                return connectViaSocks5(socks.first, socks.second, effectiveHost, port, socksConnectTimeoutMs)
+            } catch (err: IOException) {
+                err
+            }
+            // If the target matched via an advertised subnet route CIDR (not a 100.x / .ts.net overlay target),
+            // allow direct LAN fallback in case the user is locally on that subnet while the subnet router is offline.
+            if (isOverlayHost(host)) {
+                throw socksErr
+            }
+            val directSocket = Socket().apply { tcpNoDelay = true }
+            return try {
+                directSocket.connect(InetSocketAddress(effectiveHost, port), minOf(directConnectTimeoutMs, 2_000))
+                directSocket
+            } catch (directErr: IOException) {
+                runCatching { directSocket.close() }
+                socksErr.addSuppressed(directErr)
+                throw socksErr
+            }
         }
 
+        val probeTimeoutMs = if (socks != null) minOf(directConnectTimeoutMs, 1_500) else directConnectTimeoutMs
         var directSocket: Socket? = null
         val directErr: IOException = try {
             directSocket = Socket().apply { tcpNoDelay = true }
-            directSocket.connect(InetSocketAddress(host, port), directConnectTimeoutMs)
+            directSocket.connect(InetSocketAddress(effectiveHost, port), probeTimeoutMs)
             return directSocket
         } catch (err: IOException) {
             runCatching { directSocket?.close() }
@@ -57,9 +90,10 @@ internal class TailscaleAwareSocketFactory(
 
         if (socks != null) {
             return try {
-                connectViaSocks5(socks.first, socks.second, host, port, socksConnectTimeoutMs)
-            } catch (_: IOException) {
-                throw directErr
+                connectViaSocks5(socks.first, socks.second, effectiveHost, port, socksConnectTimeoutMs)
+            } catch (socksErr: IOException) {
+                socksErr.addSuppressed(directErr)
+                throw socksErr
             }
         }
         throw directErr

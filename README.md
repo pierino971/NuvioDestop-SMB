@@ -8,7 +8,7 @@
     Bring your own sources. Nuvio turns them into a library with artwork, ratings, subtitles, and your place saved on every screen.
   </p>
 
-  [Website](https://nuvio.tv) · [GitHub releases](https://github.com/NuvioMedia/NuvioDesktop/releases/latest) · [Support Nuvio](https://nuvio.tv/support)
+  [Website](https://nuvio.tv) · [GitHub releases](https://github.com/pierino971/NuvioDestop-SMB/releases/latest) · [Support Nuvio](https://nuvio.tv/support)
 
 </div>
 
@@ -18,9 +18,9 @@ Nuvio Desktop is currently in alpha and is intended only for testers. It is unde
 
 Expect breaking changes with every update. Features, settings, stored data, and compatibility may change or stop working without notice. Do not rely on this build as your primary media app, and report any issues you encounter during testing.
 
-## Get Nuvio Desktop
+## Get Nuvio (SMB Fork)
 
-Download the latest build from [GitHub Releases](https://github.com/NuvioMedia/NuvioDesktop/releases/latest).
+Download the latest build from [GitHub Releases](https://github.com/pierino971/NuvioDestop-SMB/releases/latest).
 
 - Windows: MSI installer
 - macOS: DMG installer
@@ -65,8 +65,8 @@ Media/
 ## Build from source
 
 ```bash
-git clone https://github.com/NuvioMedia/NuvioDesktop.git
-cd NuvioDesktop
+git clone https://github.com/pierino971/NuvioDestop-SMB.git
+cd NuvioDestop-SMB
 ```
 
 ### Run the app

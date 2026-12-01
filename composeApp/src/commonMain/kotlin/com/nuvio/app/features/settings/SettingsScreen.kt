@@ -416,7 +416,8 @@ fun SettingsScreen(
 
         if (isSelectedTab || page == SettingsPage.Root) {
             pageStateHolder.SaveableStateProvider("content") {
-                if (maxWidth >= 960.dp) {
+                val twoPaneThreshold = if (isDesktop) 960.dp else 768.dp
+                if (maxWidth >= twoPaneThreshold) {
                     TabletSettingsScreen(
                         page = page,
                         topChromePadding = topChromePadding,
@@ -1051,11 +1052,13 @@ private fun TabletSettingsScreen(
                 }
             }
             val watchPartyRowClick = watchPartyRow(onWatchPartyClick)
+            val scrollViewportModifier = com.nuvio.app.controller.RegisterControllerVerticalScroll(lazyListState = listState)
             Box(modifier = Modifier.fillMaxSize().nuvioContentEntry()) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
+                        .then(scrollViewportModifier)
                         .nestedScroll(rootSearchRevealConnection)
                         .nuvioDesktopDragScroll(listState, Orientation.Vertical),
                     contentPadding = PaddingValues(

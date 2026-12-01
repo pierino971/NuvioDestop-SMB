@@ -939,7 +939,7 @@ jobs:
           update_information="gh-releases-zsync|${repo_owner}|${repo_name}|latest|Nuvio-Linux-x86_64-*.AppImage.zsync"
 
           export APPIMAGETOOL="${appimagetool_path}"
-          export APPIMAGE_WEBSITE_URL="https://github.com/NuvioMedia/NuvioDesktop"
+          export APPIMAGE_WEBSITE_URL="https://github.com/pierino971/NuvioDestop-SMB"
 
           if [[ "${{ inputs.mode }}" == "publish" ]]; then
             export UPDATE_INFORMATION="${update_information}"

@@ -20,18 +20,18 @@ var (
 
 func main() {}
 
-func startBridgeGo(stateDir string) (string, bool) {
+func startBridgeGo(stateDir string) (string, error) {
 	cBridgeMu.Lock()
 	defer cBridgeMu.Unlock()
 
 	if cBridge == nil {
 		bridge, err := tsbridge.StartBridge(stateDir)
 		if err != nil {
-			return "", false
+			return "", err
 		}
 		cBridge = bridge
 	}
-	return fmt.Sprintf("%d|%d|%s", cBridge.ControlPort(), cBridge.SocksPort(), cBridge.Token()), true
+	return fmt.Sprintf("%d|%d|%s", cBridge.ControlPort(), cBridge.SocksPort(), cBridge.Token()), nil
 }
 
 func stopBridgeGo() {
@@ -50,9 +50,9 @@ func nuvio_tsbridge_start(stateDir *C.char) *C.char {
 	if stateDir != nil {
 		dir = C.GoString(stateDir)
 	}
-	result, ok := startBridgeGo(dir)
-	if !ok {
-		return nil
+	result, err := startBridgeGo(dir)
+	if err != nil {
+		return C.CString("ERR|" + err.Error())
 	}
 	return C.CString(result)
 }

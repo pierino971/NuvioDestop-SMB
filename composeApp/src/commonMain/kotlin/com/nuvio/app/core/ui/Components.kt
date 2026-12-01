@@ -87,11 +87,7 @@ fun NuvioScreen(
 ) {
     val tokens = MaterialTheme.nuvio
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val scrollViewportModifier = if (isDesktop) {
-        com.nuvio.app.controller.RegisterControllerVerticalScroll(lazyListState = listState)
-    } else {
-        Modifier
-    }
+    val scrollViewportModifier = com.nuvio.app.controller.RegisterControllerVerticalScroll(lazyListState = listState)
     Box(
         modifier = modifier
             .fillMaxSize()

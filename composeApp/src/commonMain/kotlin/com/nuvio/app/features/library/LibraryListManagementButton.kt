@@ -10,7 +10,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nuvio.app.controller.ControllerFocusZone
+import com.nuvio.app.controller.controllerFocusable
 import com.nuvio.app.features.mdblist.mdbListMessageResource
 import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.profiles.ProfileRepository
@@ -34,10 +38,21 @@ internal fun LibraryListManagementButton() {
     if (context == null) return
     val provider = context.source.providerId?.let(TrackingProviderRegistry::libraryProvider) ?: return
     val manager = provider.listManager ?: return
-    IconButton(onClick = controller::create) {
+    val createLabel = stringResource(Res.string.library_create_list)
+    IconButton(
+        modifier = Modifier.controllerFocusable(
+            id = "library_header_create_list",
+            zone = ControllerFocusZone.Content,
+            groupKey = "library_header_actions",
+            cornerRadius = 20.dp,
+            selectLabel = createLabel,
+            onSelect = controller::create,
+        ),
+        onClick = controller::create,
+    ) {
         Icon(
             imageVector = Icons.Rounded.Add,
-            contentDescription = stringResource(Res.string.library_create_list),
+            contentDescription = createLabel,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }

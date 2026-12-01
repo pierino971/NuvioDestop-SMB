@@ -37,7 +37,10 @@ func Java_com_nuvio_app_features_servers_tailscale_AndroidTailscaleNativeBridge_
 		dir = C.GoString(cDir)
 		C.nuvio_jni_release_utf(env, stateDir, cDir)
 	}
-	result, _ := startBridgeGo(dir)
+	result, err := startBridgeGo(dir)
+	if err != nil {
+		result = "ERR|" + err.Error()
+	}
 	cResult := C.CString(result)
 	defer C.free(unsafe.Pointer(cResult))
 	return C.nuvio_jni_new_string(env, cResult)

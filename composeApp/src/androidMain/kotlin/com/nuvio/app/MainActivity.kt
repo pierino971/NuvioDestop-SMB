@@ -3,6 +3,7 @@ package com.nuvio.app
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import com.nuvio.app.controller.ControllerManager
@@ -212,6 +213,23 @@ open class MainActivity : AppCompatActivity() {
             ControllerManager.notifyMouseOrKeyboardInput()
         }
         return super.dispatchTouchEvent(ev)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent?): Boolean {
+        if (ev != null) {
+            val isMouseSource = (ev.source and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
+                (ev.source and InputDevice.SOURCE_CLASS_POINTER) == InputDevice.SOURCE_CLASS_POINTER
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_HOVER_ENTER,
+                MotionEvent.ACTION_HOVER_MOVE,
+                MotionEvent.ACTION_BUTTON_PRESS,
+                MotionEvent.ACTION_SCROLL,
+                -> if (isMouseSource || ev.actionMasked == MotionEvent.ACTION_BUTTON_PRESS) {
+                    ControllerManager.notifyMouseOrKeyboardInput()
+                }
+            }
+        }
+        return super.dispatchGenericMotionEvent(ev)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

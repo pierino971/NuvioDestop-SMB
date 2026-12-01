@@ -3,6 +3,8 @@ package com.nuvio.app.features.servers
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.servers.smb.SmbProvider
+import com.nuvio.app.features.servers.tailscale.TAILNET_PEER_PROVIDER_ID
+import com.nuvio.app.features.servers.tailscale.TailnetPlatformService
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
@@ -271,6 +273,9 @@ object ServerRepository {
             invalidate = true,
         )
         setFailure(connection.id, null)
+        if (connection.providerId == SmbProvider.ID) {
+            TailnetPlatformService.onLocalSmbChanged()
+        }
     }
 
     suspend fun refreshLibraries(connectionId: String) {
@@ -279,18 +284,21 @@ object ServerRepository {
     }
 
     fun setLibrarySelected(connectionId: String, libraryId: String, selected: Boolean) {
-        var isSmb = false
+        var providerId = ""
         updateConnection(connectionId) { connection ->
-            isSmb = connection.providerId == SmbProvider.ID
+            providerId = connection.providerId
             val updated = provider(connection)?.updateLibrarySelection(connection.libraries, libraryId, selected)
                 ?: connection.libraries.map {
                     if (it.id == libraryId) it.copy(selected = selected) else it
                 }
             connection.copy(libraries = updated)
         }
-        if (isSmb) {
+        if (providerId == SmbProvider.ID) {
             val smbProvider = (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
             scope.launch { runCatching { smbProvider.onConnectionStateChanged(connectionId) } }
+            TailnetPlatformService.onLocalSmbChanged()
+        } else if (providerId == TAILNET_PEER_PROVIDER_ID) {
+            TailnetPlatformService.onServerConnectionStateChanged(connectionId)
         }
     }
 
@@ -303,14 +311,17 @@ object ServerRepository {
     }
 
     fun setEnabled(connectionId: String, enabled: Boolean) {
-        var isSmb = false
+        var providerId = ""
         updateConnection(connectionId) { connection ->
-            isSmb = connection.providerId == SmbProvider.ID
+            providerId = connection.providerId
             connection.copy(enabled = enabled)
         }
-        if (isSmb) {
+        if (providerId == SmbProvider.ID) {
             val smbProvider = (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
             scope.launch { runCatching { smbProvider.onConnectionStateChanged(connectionId) } }
+            TailnetPlatformService.onLocalSmbChanged()
+        } else if (providerId == TAILNET_PEER_PROVIDER_ID) {
+            TailnetPlatformService.onServerConnectionStateChanged(connectionId)
         }
     }
 
@@ -323,6 +334,9 @@ object ServerRepository {
         if (connection.providerId == SmbProvider.ID) {
             val smbProvider = (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
             smbProvider.clearConnectionLocalState(connection.id)
+            TailnetPlatformService.onLocalSmbChanged()
+        } else if (connection.providerId == TAILNET_PEER_PROVIDER_ID) {
+            TailnetPlatformService.onServerConnectionStateChanged(connection.id)
         } else if (session != null) {
             scope.launch {
                 withContext(NonCancellable) {

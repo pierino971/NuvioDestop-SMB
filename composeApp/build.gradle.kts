@@ -391,7 +391,17 @@ fun newestDirectory(root: File): File? =
         ?.maxByOrNull { semanticVersionSortKey(it.name) }
 
 fun jpackageCompatibleVersion(version: String): String {
-    val versionCore = version.substringBefore('-').substringBefore('+').trim()
+    val trimmed = version.trim()
+    val dashIndex = trimmed.indexOf('-')
+    val plusIndex = trimmed.indexOf('+')
+    val splitIndex = listOf(dashIndex, plusIndex).filter { it >= 0 }.minOrNull()
+    val versionCore = if (splitIndex != null) trimmed.substring(0, splitIndex).trim() else trimmed
+    val prereleaseSuffix = if (dashIndex >= 0) {
+        val afterDash = trimmed.substring(dashIndex + 1)
+        if (plusIndex > dashIndex) afterDash.substringBefore('+') else afterDash
+    } else {
+        ""
+    }
     val parts = versionCore.split('.').filter { it.isNotBlank() }
     require(parts.isNotEmpty() && parts.size <= 3) {
         "Desktop package version must use one to three numeric components: $version"
@@ -406,6 +416,14 @@ fun jpackageCompatibleVersion(version: String): String {
         numbers += 0
     }
     numbers[0] = numbers[0].coerceAtLeast(1)
+    if (numbers[2] <= 654) {
+        val patchOffset = if (prereleaseSuffix.isNotEmpty()) {
+            Regex("""(\d+)\s*$""").find(prereleaseSuffix)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 98) ?: 1
+        } else {
+            99
+        }
+        numbers[2] = numbers[2] * 100 + patchOffset
+    }
     return numbers.joinToString(".")
 }
 
@@ -449,8 +467,11 @@ val appVersionConfigFile = rootProject.file("iosApp/Configuration/Version.xcconf
 val releaseAppVersionName = providers.gradleProperty("nuvio.app.versionName").orNull
     ?: readXcconfigValue(appVersionConfigFile, "MARKETING_VERSION")
     ?: error("MARKETING_VERSION is missing from ${appVersionConfigFile.path}")
-val releaseAppVersionCode = readXcconfigValue(appVersionConfigFile, "CURRENT_PROJECT_VERSION")
+val releaseAppVersionCode = providers.gradleProperty("nuvio.app.versionCode").orNull
+    ?.trim()
     ?.toIntOrNull()
+    ?: readXcconfigValue(appVersionConfigFile, "CURRENT_PROJECT_VERSION")
+        ?.toIntOrNull()
     ?: error("CURRENT_PROJECT_VERSION is missing or invalid in ${appVersionConfigFile.path}")
 val desktopVersionConfigFile = rootProject.file("composeApp/Configuration/DesktopVersion.properties")
 val desktopVersionProps = Properties().apply {

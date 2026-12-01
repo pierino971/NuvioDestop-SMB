@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +45,8 @@ import com.nuvio.app.features.servers.plex.PlexProvider
 import com.nuvio.app.features.servers.silo.SiloProvider
 import com.nuvio.app.features.servers.smb.SmbLocation
 import com.nuvio.app.features.servers.smb.SmbProvider
+import com.nuvio.app.features.servers.tailscale.TAILNET_PEER_PROVIDER_ID
+import com.nuvio.app.features.servers.tailscale.TailnetPlatformService
 import com.nuvio.app.features.servers.tailscale.TailscaleConnectionState
 import com.nuvio.app.features.servers.tailscale.TailscaleRepository
 import kotlinx.coroutines.launch
@@ -89,10 +92,30 @@ internal fun LazyListScope.mediaServersSettingsContent(
             ServerRepository.uiState
         }.collectAsStateWithLifecycle()
         val tailscaleState by TailscaleRepository.uiState.collectAsStateWithLifecycle()
+        LaunchedEffect(tailscaleState.state) {
+            if (tailscaleState.state == TailscaleConnectionState.CONNECTED) {
+                TailnetPlatformService.refreshPeers()
+            }
+        }
         val scope = rememberCoroutineScope()
         val uriHandler = LocalUriHandler.current
         @Suppress("DEPRECATION")
         val clipboardManager = LocalClipboardManager.current
+        var lastAutoOpenedAuthUrl by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(tailscaleState.state, tailscaleState.authUrl) {
+            val url = tailscaleState.authUrl
+            if (tailscaleState.state == TailscaleConnectionState.NEEDS_LOGIN &&
+                !url.isNullOrBlank() &&
+                url != lastAutoOpenedAuthUrl
+            ) {
+                lastAutoOpenedAuthUrl = url
+                runCatching { uriHandler.openUri(url) }
+            } else if (tailscaleState.state == TailscaleConnectionState.CONNECTED ||
+                tailscaleState.state == TailscaleConnectionState.STOPPED
+            ) {
+                lastAutoOpenedAuthUrl = null
+            }
+        }
         var confirmTailscaleLogout by remember { mutableStateOf(false) }
         var signIn by remember { mutableStateOf<ServerSignInRequest?>(null) }
         fun open(connection: ServerConnection) {
@@ -118,7 +141,11 @@ internal fun LazyListScope.mediaServersSettingsContent(
                     SettingsNavigationRow(
                         title = connection.name,
                         description = connection.statusText(uiState.failures[connection.id]),
-                        icon = if (connection.providerId == SmbProvider.ID) Icons.Rounded.FolderShared else Icons.Rounded.Dns,
+                        icon = when (connection.providerId) {
+                            SmbProvider.ID -> Icons.Rounded.FolderShared
+                            TAILNET_PEER_PROVIDER_ID -> Icons.Rounded.VpnLock
+                            else -> Icons.Rounded.Dns
+                        },
                         isTablet = isTablet,
                         onClick = { open(connection) },
                     )
@@ -132,17 +159,19 @@ internal fun LazyListScope.mediaServersSettingsContent(
             isTablet = isTablet,
         ) {
             SettingsGroup(isTablet = isTablet) {
-                ServerProviders.registered.forEachIndexed { index, provider ->
-                    if (index > 0) SettingsGroupDivider(isTablet = isTablet)
-                    SettingsNavigationRow(
-                        title = provider.displayName,
-                        description = provider.addDescription(),
-                        icon = if (provider.id == SmbProvider.ID) Icons.Rounded.FolderShared else Icons.Rounded.Add,
-                        iconPainter = provider.logo(),
-                        isTablet = isTablet,
-                        onClick = { signIn = ServerSignInRequest(provider) },
-                    )
-                }
+                ServerProviders.registered
+                    .filter { it.supportsManualAdd }
+                    .forEachIndexed { index, provider ->
+                        if (index > 0) SettingsGroupDivider(isTablet = isTablet)
+                        SettingsNavigationRow(
+                            title = provider.displayName,
+                            description = provider.addDescription(),
+                            icon = if (provider.id == SmbProvider.ID) Icons.Rounded.FolderShared else Icons.Rounded.Add,
+                            iconPainter = provider.logo(),
+                            isTablet = isTablet,
+                            onClick = { signIn = ServerSignInRequest(provider) },
+                        )
+                    }
             }
         }
 
@@ -167,9 +196,16 @@ internal fun LazyListScope.mediaServersSettingsContent(
                     TailscaleConnectionState.STOPPED,
                     TailscaleConnectionState.ERROR,
                     -> {
+                        val errorWithDiagnostics = if (tailscaleState.state == TailscaleConnectionState.ERROR) {
+                            val errText = tailscaleState.errorMessage?.takeIf { it.isNotBlank() }
+                            val tailLog = tailscaleState.recentLogs.lastOrNull()?.takeIf { it.isNotBlank() }
+                            listOfNotNull(errText, tailLog).distinct().joinToString(" · ").takeIf { it.isNotBlank() }
+                        } else {
+                            tailscaleState.errorMessage?.takeIf { it.isNotBlank() }
+                        }
                         SettingsNavigationRow(
                             title = stringResource(Res.string.tailscale_connect),
-                            description = tailscaleState.errorMessage?.takeIf { it.isNotBlank() }
+                            description = errorWithDiagnostics
                                 ?: stringResource(Res.string.tailscale_description_disconnected),
                             icon = Icons.Rounded.VpnLock,
                             isTablet = isTablet,
@@ -177,6 +213,7 @@ internal fun LazyListScope.mediaServersSettingsContent(
                                 scope.launch {
                                     val updated = TailscaleRepository.connect()
                                     updated.authUrl?.let { url ->
+                                        lastAutoOpenedAuthUrl = url
                                         runCatching { uriHandler.openUri(url) }
                                     }
                                 }

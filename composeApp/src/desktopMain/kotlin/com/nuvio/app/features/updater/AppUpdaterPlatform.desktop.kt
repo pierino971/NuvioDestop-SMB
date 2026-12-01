@@ -2,6 +2,8 @@ package com.nuvio.app.features.updater
 
 import com.nuvio.app.core.build.AppVersionConfig
 import com.nuvio.app.core.storage.DesktopStorage
+import com.nuvio.app.features.servers.smb.SmbPlatformBackend
+import com.nuvio.app.features.servers.tailscale.TailscaleRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -53,11 +55,11 @@ actual object AppUpdaterPlatform {
         get() = currentOs != DesktopUpdaterOs.UNKNOWN && linuxInstallMethod != LinuxInstallMethod.FLATPAK
 
     actual val releaseSource: AppUpdateReleaseSource = AppUpdateReleaseSource(
-        owner = "NuvioMedia",
-        repo = "NuvioDesktop",
+        owner = "pierino971",
+        repo = "NuvioDestop-SMB",
         channelBranch = null,
         includePrereleases = true,
-        userAgent = "NuvioDesktop",
+        userAgent = "NuvioDesktop-SMB",
     )
 
     actual val assetSelector: AppUpdateAssetSelector
@@ -146,6 +148,8 @@ actual object AppUpdaterPlatform {
         val updateFile = File(path)
         check(updateFile.exists()) { runBlocking { getString(Res.string.updates_downloaded_file_missing) } }
 
+        runCatching { TailscaleRepository.shutdown() }
+        runCatching { SmbPlatformBackend.shutdown() }
         launchInstaller(updateFile)
         scheduleAppExit()
     }

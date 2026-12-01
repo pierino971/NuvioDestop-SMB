@@ -170,5 +170,13 @@
     <string name="tailscale_logout_confirm_title">Sign out of Tailscale?</string>
     <string name="tailscale_logout_confirm_message">This disconnects Nuvio from your Tailscale account on this device. You can sign back in anytime.</string>
     <string name="tailscale_peer_badge">Tailscale</string>
+    <string name="tailscale_peer_offline_badge">Offline / idle</string>
+    <string name="tailscale_offline_peers_hint">Offline or idle Tailscale peers (%1$s): open Tailscale on that device or reach its LAN via an advertised subnet route.</string>
+    <string name="tailscale_subnet_route_hint">Subnet routes available (%1$s): you can also enter your NAS LAN IP directly.</string>
+    <string name="smb_export_config">Copy config</string>
+    <string name="smb_import_config">Paste config</string>
+    <string name="smb_config_copied">SMB configuration copied to clipboard.</string>
+    <string name="smb_config_imported">SMB configuration loaded.</string>
+    <string name="smb_config_invalid">Clipboard does not contain a valid SMB configuration or smb:// URL.</string>
     <string name="smb_error_address">Enter a valid SMB address including host and share name (e.g. smb://192.168.1.10/Media).</string>
 </resources>

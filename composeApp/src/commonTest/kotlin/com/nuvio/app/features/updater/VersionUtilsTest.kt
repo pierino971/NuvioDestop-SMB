@@ -45,5 +45,17 @@ class VersionUtilsTest {
     @Test
     fun `current beta naming is recognized as prerelease`() {
         assertTrue(VersionUtils.isPrerelease("0.8.12-beta"))
+        assertTrue(VersionUtils.isPrerelease("0.1.40-smb-beta.1"))
+    }
+
+    @Test
+    fun `smb fork prerelease versions use natural alphanumeric ordering`() {
+        assertTrue(VersionUtils.isRemoteNewer("0.1.39-smb-beta10", "0.1.39-smb-beta5"))
+        assertTrue(VersionUtils.isRemoteNewerLegacy("v0.1.39-smb-beta10", "0.1.39-smb-beta5"))
+        assertFalse(VersionUtils.isRemoteNewerLegacy("v0.1.39-smb-beta5", "0.1.39-smb-beta10"))
+        assertTrue(VersionUtils.isRemoteNewer("0.1.40-smb-beta.1", "0.1.39-smb-beta5"))
+        assertTrue(VersionUtils.isRemoteNewerLegacy("0.1.40-smb-beta.1", "0.1.39-smb-beta5"))
+        assertTrue(VersionUtils.isRemoteNewer("0.1.40", "0.1.40-smb-beta.1"))
+        assertFalse(VersionUtils.isRemoteNewerLegacy("0.1.40-smb-beta.1", "0.1.40-smb-beta.1"))
     }
 }

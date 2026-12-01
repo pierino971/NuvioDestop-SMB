@@ -23,7 +23,11 @@ elif [[ -n "${INPUT_RELEASE_TAG:-}" ]]; then
   tag="${INPUT_RELEASE_TAG}"
 else
   version="$(grep -E '^VERSION_NAME=' "${repo_root}/composeApp/Configuration/DesktopVersion.properties" | head -n 1 | cut -d= -f2- | tr -d '\r' | xargs)"
-  tag="v${version}-smb-${GITHUB_RUN_NUMBER:?GITHUB_RUN_NUMBER is required}"
+  if [[ "${version}" == *-smb* ]]; then
+    tag="v${version}"
+  else
+    tag="v${version}-smb-${GITHUB_RUN_NUMBER:?GITHUB_RUN_NUMBER is required}"
+  fi
 fi
 
 sha256_of() {

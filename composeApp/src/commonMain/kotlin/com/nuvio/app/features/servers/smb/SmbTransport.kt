@@ -18,6 +18,13 @@ internal interface SmbTransport {
         maxBytes: Int = 256 * 1024,
     ): String?
 
+    suspend fun readBinaryFile(
+        location: SmbLocation,
+        credentials: SmbCredentials,
+        relativePath: String,
+        maxBytes: Int = 8 * 1024 * 1024,
+    ): ByteArray? = null
+
     suspend fun openStreamUrl(
         connectionId: String,
         location: SmbLocation,

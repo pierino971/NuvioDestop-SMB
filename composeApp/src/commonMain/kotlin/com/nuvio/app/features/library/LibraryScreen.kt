@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -100,9 +101,13 @@ import com.nuvio.app.features.home.components.HomeEmptyStateCard
 import com.nuvio.app.features.servers.ServerItemRef
 import com.nuvio.app.features.servers.ServerProviders
 import com.nuvio.app.features.servers.ServerRepository
+import com.nuvio.app.features.servers.message
 import com.nuvio.app.features.servers.smb.SmbIndexPhase
 import com.nuvio.app.features.servers.smb.SmbIndexProgress
 import com.nuvio.app.features.servers.smb.SmbProvider
+import com.nuvio.app.features.servers.tailscale.TailnetPlatformService
+import com.nuvio.app.features.servers.tailscale.TailscaleConnectionState
+import com.nuvio.app.features.servers.tailscale.TailscaleRepository
 import com.nuvio.app.features.home.components.HomePosterCard
 import com.nuvio.app.features.home.components.HomeSkeletonRow
 import com.nuvio.app.features.profiles.ProfileRepository
@@ -199,6 +204,8 @@ fun LibraryScreen(
     }
     val smbProgressMap by smbProvider.progress.collectAsStateWithLifecycle()
     val smbSummariesMap by smbProvider.summaries.collectAsStateWithLifecycle()
+    val smbIndexFailures by smbProvider.indexFailures.collectAsStateWithLifecycle()
+    val tailscaleUiState by TailscaleRepository.uiState.collectAsStateWithLifecycle()
     val activeSmbProgress = remember(smbProgressMap) { smbProgressMap.values.firstOrNull() }
     val unifiedSummaryStats = remember(uiState.items, serversUiState.connections, smbSummariesMap) {
         val enabledSmbIds = serversUiState.connections
@@ -345,9 +352,12 @@ fun LibraryScreen(
         }
     }
 
-    LaunchedEffect(serversUiState.revision) {
+    LaunchedEffect(serversUiState.revision, tailscaleUiState.state) {
         withContext(Dispatchers.Default) {
             runCatching { smbProvider.syncAllEnabledConnectionsToSaved() }
+        }
+        if (sourceMode == LibraryViewMode.Servers && tailscaleUiState.state == TailscaleConnectionState.CONNECTED) {
+            serverShelvesRequest++
         }
     }
 
@@ -393,7 +403,7 @@ fun LibraryScreen(
         NuvioScreen(
             modifier = Modifier.fillMaxSize(),
             horizontalPadding = 0.dp,
-            topPadding = if (topChromePadding != null) 0.dp else null,
+            topPadding = 0.dp,
             listState = listState,
         ) {
             stickyHeader {
@@ -434,7 +444,20 @@ fun LibraryScreen(
                                     } else {
                                         LibraryLayoutMode.HORIZONTAL
                                     }
+                                    val layoutActionLabel = if (targetLayout == LibraryLayoutMode.VERTICAL) {
+                                        stringResource(Res.string.library_layout_show_vertical)
+                                    } else {
+                                        stringResource(Res.string.library_layout_show_horizontal)
+                                    }
                                     IconButton(
+                                        modifier = Modifier.controllerFocusable(
+                                            id = "library_header_layout_toggle",
+                                            zone = ControllerFocusZone.Content,
+                                            groupKey = "library_header_actions",
+                                            cornerRadius = 20.dp,
+                                            selectLabel = layoutActionLabel,
+                                            onSelect = { LibraryDisplaySettingsRepository.setLayoutMode(targetLayout) },
+                                        ),
                                         onClick = {
                                             LibraryDisplaySettingsRepository.setLayoutMode(targetLayout)
                                         },
@@ -488,6 +511,7 @@ fun LibraryScreen(
                                 isUpdatingAll = true
                                 coroutineScope.launch {
                                     try {
+                                        TailnetPlatformService.refreshPeers()
                                         val result = withContext(Dispatchers.Default) {
                                             updateAllLibrarySources()
                                         }
@@ -575,7 +599,10 @@ fun LibraryScreen(
                     onCatalogClick = onCatalogClick,
                     onPosterClick = onPreviewClick,
                     onPosterLongClick = onPreviewLongClick,
-                    onRetry = { serverShelvesRequest++ },
+                    onRetry = {
+                        TailnetPlatformService.refreshPeers()
+                        serverShelvesRequest++
+                    },
                 )
             } else {
                 when {
@@ -617,22 +644,60 @@ fun LibraryScreen(
                     }
 
                     uiState.sections.isEmpty() -> {
-                        item {
-                            HomeEmptyStateCard(
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                                title = when (uiState.sourceMode) {
-                                    LibrarySourceMode.LOCAL -> stringResource(Res.string.library_empty_title)
-                                    LibrarySourceMode.TRAKT -> stringResource(Res.string.library_trakt_empty_title)
-                                    LibrarySourceMode.SIMKL -> stringResource(Res.string.library_simkl_empty_title)
-                                    LibrarySourceMode.MDBLIST -> stringResource(Res.string.library_mdblist_empty_title)
-                                },
-                                message = when (uiState.sourceMode) {
-                                    LibrarySourceMode.LOCAL -> stringResource(Res.string.library_empty_message)
-                                    LibrarySourceMode.TRAKT -> stringResource(Res.string.library_trakt_empty_message)
-                                    LibrarySourceMode.SIMKL -> stringResource(Res.string.library_simkl_empty_message)
-                                    LibrarySourceMode.MDBLIST -> stringResource(Res.string.library_mdblist_empty_message)
-                                },
-                            )
+                        val firstSmbFailure = serversUiState.connections
+                            .firstOrNull { it.enabled && it.id in smbIndexFailures }
+                            ?.let { it to smbIndexFailures[it.id] }
+                        when {
+                            activeSmbProgress != null && uiState.sourceMode == LibrarySourceMode.LOCAL -> {
+                                if (displaySettings.layoutMode == LibraryLayoutMode.VERTICAL) {
+                                    libraryVerticalSkeletonItems(gridColumns)
+                                } else {
+                                    items(3) { HomeSkeletonRow(horizontalPadding = 16.dp) }
+                                }
+                            }
+                            firstSmbFailure != null && uiState.sourceMode == LibrarySourceMode.LOCAL -> {
+                                val (failedConn, failure) = firstSmbFailure
+                                item {
+                                    HomeEmptyStateCard(
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                        title = stringResource(Res.string.library_server_load_failed, failedConn.name),
+                                        message = failure?.let { stringResource(it.message()) }.orEmpty(),
+                                        actionLabel = stringResource(Res.string.action_retry),
+                                        onActionClick = {
+                                            if (!isUpdatingAll && !isCleaningLibrary) {
+                                                isUpdatingAll = true
+                                                coroutineScope.launch {
+                                                    try {
+                                                        withContext(Dispatchers.Default) {
+                                                            updateAllLibrarySources()
+                                                        }
+                                                        serverShelvesRequest++
+                                                    } finally {
+                                                        isUpdatingAll = false
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            else -> item {
+                                HomeEmptyStateCard(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    title = when (uiState.sourceMode) {
+                                        LibrarySourceMode.LOCAL -> stringResource(Res.string.library_empty_title)
+                                        LibrarySourceMode.TRAKT -> stringResource(Res.string.library_trakt_empty_title)
+                                        LibrarySourceMode.SIMKL -> stringResource(Res.string.library_simkl_empty_title)
+                                        LibrarySourceMode.MDBLIST -> stringResource(Res.string.library_mdblist_empty_title)
+                                    },
+                                    message = when (uiState.sourceMode) {
+                                        LibrarySourceMode.LOCAL -> stringResource(Res.string.library_empty_message)
+                                        LibrarySourceMode.TRAKT -> stringResource(Res.string.library_trakt_empty_message)
+                                        LibrarySourceMode.SIMKL -> stringResource(Res.string.library_simkl_empty_message)
+                                        LibrarySourceMode.MDBLIST -> stringResource(Res.string.library_mdblist_empty_message)
+                                    },
+                                )
+                            }
                         }
                     }
 
@@ -940,20 +1005,35 @@ private fun LibrarySourceToolbar(
     onSortSelected: (LibrarySortOption) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tabsScrollState = rememberScrollState()
     val actionsScrollState = rememberScrollState()
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .nuvioDesktopDragScroll(actionsScrollState)
-                .horizontalScroll(actionsScrollState),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val isCompactWidth = maxWidth < 560.dp
+        val actionsGroupKey = if (isCompactWidth) "library_toolbar_actions" else "library_toolbar"
+        val sortDropdown: @Composable () -> Unit = {
+            NuvioDropdownChip(
+                title = stringResource(Res.string.library_filter_sort),
+                label = librarySortOptionLabel(selectedSortOption, isServerOrCloud = isServerOrCloudSort),
+                selectedKey = selectedSortOption.name,
+                options = sortOptions.map { option ->
+                    NuvioDropdownOption(
+                        key = option.name,
+                        label = librarySortOptionLabel(option, isServerOrCloud = isServerOrCloudSort),
+                    )
+                },
+                enabled = sortOptions.size > 1,
+                onSelected = { option ->
+                    LibrarySortOption.entries
+                        .firstOrNull { it.name == option.key }
+                        ?.let(onSortSelected)
+                },
+                focusId = "library_toolbar_sort",
+                groupKey = actionsGroupKey,
+                leadingIcon = Icons.AutoMirrored.Rounded.Sort,
+                modifier = Modifier.widthIn(max = 220.dp),
+            )
+        }
+        val modeChips: @Composable () -> Unit = {
             LibraryChip(
                 label = stringResource(Res.string.library_source_saved),
                 selected = selectedMode == LibraryViewMode.Saved,
@@ -974,6 +1054,8 @@ private fun LibrarySourceToolbar(
                     onClick = { onModeSelected(LibraryViewMode.Servers) },
                 )
             }
+        }
+        val actionChips: @Composable () -> Unit = {
             LibraryActionChip(
                 label = stringResource(
                     if (isUpdatingAll) Res.string.library_action_updating else Res.string.library_action_update_all,
@@ -982,6 +1064,7 @@ private fun LibrarySourceToolbar(
                 loading = isUpdatingAll,
                 enabled = !isUpdatingAll && !isCleaningLibrary,
                 focusId = "library_action_update_all",
+                groupKey = actionsGroupKey,
                 onClick = onUpdateAllClick,
             )
             LibraryActionChip(
@@ -990,27 +1073,62 @@ private fun LibrarySourceToolbar(
                 loading = isCleaningLibrary,
                 enabled = !isUpdatingAll && !isCleaningLibrary,
                 focusId = "library_action_clean",
+                groupKey = actionsGroupKey,
                 onClick = onCleanClick,
             )
         }
-        NuvioDropdownChip(
-            title = stringResource(Res.string.library_filter_sort),
-            label = librarySortOptionLabel(selectedSortOption, isServerOrCloud = isServerOrCloudSort),
-            selectedKey = selectedSortOption.name,
-            options = sortOptions.map { option ->
-                NuvioDropdownOption(
-                    key = option.name,
-                    label = librarySortOptionLabel(option, isServerOrCloud = isServerOrCloudSort),
-                )
-            },
-            enabled = sortOptions.size > 1,
-            onSelected = { option ->
-                LibrarySortOption.entries
-                    .firstOrNull { it.name == option.key }
-                    ?.let(onSortSelected)
-            },
-            leadingIcon = Icons.AutoMirrored.Rounded.Sort,
-        )
+
+        if (isCompactWidth) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(tabsScrollState),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    modeChips()
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(actionsScrollState),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        actionChips()
+                    }
+                    sortDropdown()
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .nuvioDesktopDragScroll(actionsScrollState)
+                        .horizontalScroll(actionsScrollState),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    modeChips()
+                    actionChips()
+                }
+                sortDropdown()
+            }
+        }
     }
 }
 
@@ -1021,6 +1139,7 @@ private fun LibraryActionChip(
     loading: Boolean = false,
     enabled: Boolean = true,
     focusId: String? = null,
+    groupKey: String = "library_toolbar",
     onClick: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -1034,7 +1153,7 @@ private fun LibraryActionChip(
                     Modifier.controllerFocusable(
                         id = focusId,
                         zone = ControllerFocusZone.Content,
-                        groupKey = "library_toolbar",
+                        groupKey = groupKey,
                         enabled = enabled,
                         shape = shape,
                         cornerRadius = 18.dp,

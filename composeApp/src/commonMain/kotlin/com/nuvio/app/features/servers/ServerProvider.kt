@@ -6,6 +6,7 @@ import com.nuvio.app.features.servers.plex.PlexProvider
 import com.nuvio.app.features.servers.silo.SiloProvider
 import com.nuvio.app.features.servers.smb.SmbPlatformBackend
 import com.nuvio.app.features.servers.smb.SmbProvider
+import com.nuvio.app.features.servers.tailscale.TailnetPlatformService
 import com.nuvio.app.features.tracking.TrackingExternalIds
 
 enum class ServerCapability {
@@ -54,6 +55,10 @@ interface ServerProvider {
 
     /** False when this provider holds device-local LAN connections that must not be uploaded to cloud sync. */
     val syncsWithAccount: Boolean
+        get() = true
+
+    /** False when connections for this provider are auto-discovered (e.g. Tailscale peers) rather than manually added. */
+    val supportsManualAdd: Boolean
         get() = true
 
     /** False when signing in again already supplies the complete user-chosen library selection. */
@@ -151,6 +156,7 @@ internal object ServerProviders {
         SiloProvider(),
     ).apply {
         if (SmbPlatformBackend.isSupported) add(SmbProvider.shared)
+        addAll(TailnetPlatformService.extraProviders())
     }
 
     fun forId(id: String?): ServerProvider? = registered.firstOrNull { it.id == id }

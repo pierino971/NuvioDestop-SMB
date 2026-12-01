@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.features.collection.CollectionEditorPage
 import com.nuvio.app.features.collection.CollectionEditorScreen
 import com.nuvio.app.features.collection.CollectionManagementScreen
@@ -13,15 +14,31 @@ import com.nuvio.app.features.collection.FolderDetailRepository
 import com.nuvio.app.features.collection.FolderDetailScreen
 import com.nuvio.app.features.home.HomeCatalogSection
 import com.nuvio.app.features.settings.SettingsScreen
+import com.nuvio.app.navigation.AccountSettingsRoute
+import com.nuvio.app.navigation.AddonsSettingsRoute
 import com.nuvio.app.navigation.AppRoute
 import com.nuvio.app.navigation.CollectionEditorPageRoute
 import com.nuvio.app.navigation.CollectionEditorRoute
 import com.nuvio.app.navigation.CollectionsRoute
+import com.nuvio.app.navigation.ContinueWatchingSettingsRoute
 import com.nuvio.app.navigation.FolderDetailRoute
+import com.nuvio.app.navigation.HomescreenSettingsRoute
+import com.nuvio.app.navigation.LicensesAttributionsSettingsRoute
+import com.nuvio.app.navigation.MetaScreenSettingsRoute
 import com.nuvio.app.navigation.NuvioNavigator
 import com.nuvio.app.navigation.PartyRoute
+import com.nuvio.app.navigation.PluginsSettingsRoute
 import com.nuvio.app.navigation.SettingsPageRoute
+import com.nuvio.app.navigation.SupportersContributorsSettingsRoute
 import nuvio.composeapp.generated.resources.Res
+import nuvio.composeapp.generated.resources.compose_settings_page_account
+import nuvio.composeapp.generated.resources.compose_settings_page_addons
+import nuvio.composeapp.generated.resources.compose_settings_page_continue_watching
+import nuvio.composeapp.generated.resources.compose_settings_page_homescreen
+import nuvio.composeapp.generated.resources.compose_settings_page_licenses_attributions
+import nuvio.composeapp.generated.resources.compose_settings_page_meta_screen
+import nuvio.composeapp.generated.resources.compose_settings_page_plugins
+import nuvio.composeapp.generated.resources.compose_settings_page_supporters_contributors
 import nuvio.composeapp.generated.resources.party_title
 import org.jetbrains.compose.resources.stringResource
 
@@ -46,12 +63,51 @@ internal fun SettingsRootDestination(
 ) {
     val onBack = rememberGuardedPopBackStack(navController, route)
     val watchPartyTitle = stringResource(Res.string.party_title)
+    val homescreenTitle = stringResource(Res.string.compose_settings_page_homescreen)
+    val metaScreenTitle = stringResource(Res.string.compose_settings_page_meta_screen)
+    val continueWatchingTitle = stringResource(Res.string.compose_settings_page_continue_watching)
+    val addonsTitle = stringResource(Res.string.compose_settings_page_addons)
+    val pluginsTitle = stringResource(Res.string.compose_settings_page_plugins)
+    val accountTitle = stringResource(Res.string.compose_settings_page_account)
+    val supportersTitle = stringResource(Res.string.compose_settings_page_supporters_contributors)
+    val licensesTitle = stringResource(Res.string.compose_settings_page_licenses_attributions)
     SettingsScreen(
         modifier = Modifier.fillMaxSize(),
         initialPageName = route.pageName,
-        requestedPageName = route.pageName,
-        onRequestedPageConsumed = {},
         rootActionsEnabled = false,
+        onNavigatePage = { pageName, title ->
+            navController.navigate(SettingsPageRoute(pageName, title))
+        },
+        onExternalBack = onBack,
+        showInternalHeader = !useNativeNavigation,
+        onHomescreenClick = {
+            navController.navigate(HomescreenSettingsRoute(homescreenTitle))
+        },
+        onMetaScreenClick = {
+            navController.navigate(MetaScreenSettingsRoute(metaScreenTitle))
+        },
+        onContinueWatchingClick = {
+            navController.navigate(ContinueWatchingSettingsRoute(continueWatchingTitle))
+        },
+        onAddonsClick = {
+            navController.navigate(AddonsSettingsRoute(addonsTitle))
+        },
+        onPluginsClick = {
+            if (AppFeaturePolicy.pluginsEnabled) {
+                navController.navigate(PluginsSettingsRoute(pluginsTitle))
+            }
+        },
+        onAccountClick = {
+            navController.navigate(AccountSettingsRoute(accountTitle))
+        },
+        onSupportersContributorsClick = {
+            if (AppFeaturePolicy.supportersContributorsPageEnabled) {
+                navController.navigate(SupportersContributorsSettingsRoute(supportersTitle))
+            }
+        },
+        onLicensesAttributionsClick = {
+            navController.navigate(LicensesAttributionsSettingsRoute(licensesTitle))
+        },
         onCollectionsClick = {
             navController.navigate(CollectionsRoute(collectionsTitle))
         },

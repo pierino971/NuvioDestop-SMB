@@ -9,13 +9,14 @@ import org.jetbrains.compose.resources.getString
 actual object AppUpdaterPlatform {
     actual val isSupported: Boolean = false
     actual val isDebugBuild: Boolean = false
-    actual val hasSingleUpdateChannel: Boolean = false
+    actual val hasSingleUpdateChannel: Boolean = true
 
     actual val releaseSource: AppUpdateReleaseSource = AppUpdateReleaseSource(
-        owner = "NuvioMedia",
-        repo = "NuvioMobile",
-        channelBranch = "cmp-rewrite",
-        userAgent = "NuvioMobile",
+        owner = "pierino971",
+        repo = "NuvioDestop-SMB",
+        channelBranch = null,
+        includePrereleases = true,
+        userAgent = "NuvioMobile-SMB",
     )
 
     actual val assetSelector: AppUpdateAssetSelector = AppUpdateAssetSelector(

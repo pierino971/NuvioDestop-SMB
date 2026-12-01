@@ -143,7 +143,7 @@ internal object AndroidTvNavigationBridge {
 
         // 3. On Compose-driven screens (Details, Streams, Settings, Search, Media Servers):
         // if nothing holds Compose focus yet, seed focus immediately so the very first D-pad press works.
-        if (!FocusPresence.hasAnyFocus && activeFocusManager != null) {
+        if (ComposePopupFocus.active == null && !FocusPresence.hasAnyFocus && activeFocusManager != null) {
             activeFocusManager.clearFocus(force = true)
             if (!ContentEntry.request()) {
                 activeFocusManager.moveFocus(FocusDirection.Next)
@@ -156,6 +156,7 @@ internal object AndroidTvNavigationBridge {
         // to the Top Navigation Bar so even a minimal 5-button CEC remote can switch tabs.
         if (direction == ControllerDirection.Up &&
             !ControllerFocusEngine.hasInteractiveContent &&
+            ComposePopupFocus.active == null &&
             activeFocusManager != null
         ) {
             if (activeFocusManager.moveFocus(FocusDirection.Up)) {

@@ -323,4 +323,183 @@ class SmbFilenameParserTest {
         assertEquals("Mob Psycho 100", mob.title)
         assertEquals("3 Body Problem", threeBody.title)
     }
+
+    @Test
+    fun bundlesSeriesAcrossYearsSeriesKeywordAndBareEpisodes() {
+        val s1 = SmbFilenameParser.parseMediaFile(
+            relativePath = "TV-Series Season 1/01.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        val s2 = SmbFilenameParser.parseMediaFile(
+            relativePath = "TV-Series (2022) Season 2/02 - Second.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        val s3 = SmbFilenameParser.parseMediaFile(
+            relativePath = "TV-Series Series 3/Episode 01.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+
+        assertTrue(s1.isEpisode)
+        assertTrue(s2.isEpisode)
+        assertTrue(s3.isEpisode)
+        assertEquals(1, s1.season)
+        assertEquals(1, s1.episode)
+        assertEquals(2, s2.season)
+        assertEquals(2, s2.episode)
+        assertEquals(3, s3.season)
+        assertEquals(1, s3.episode)
+
+        val key1 = SmbFilenameParser.normalizeSeriesTitleKey(s1.title)
+        val key2 = SmbFilenameParser.normalizeSeriesTitleKey(s2.title)
+        val key3 = SmbFilenameParser.normalizeSeriesTitleKey(s3.title)
+        assertEquals(key1, key2)
+        assertEquals(key1, key3)
+        assertEquals("tv series", key1)
+    }
+
+    @Test
+    fun parsesSeasonDelimitersLocalizedEpisodesFlatFilesMovieKindOverridesAndFallback() {
+        // Season immediately followed by '(' or '['
+        val parenTight = SmbFilenameParser.parseMediaFile(
+            relativePath = "Show Season 1(2020)/01.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertTrue(parenTight.isEpisode)
+        assertEquals("Show", parenTight.title)
+        assertEquals(1, parenTight.season)
+        assertNull(parenTight.year)
+
+        val bracketTight = SmbFilenameParser.parseMediaFile(
+            relativePath = "Show Season 2[1080p]/02.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertTrue(bracketTight.isEpisode)
+        assertEquals("Show", bracketTight.title)
+        assertEquals(2, bracketTight.season)
+
+        // Stag., St., Vol., Cour, Roman numerals
+        val stagDot = SmbFilenameParser.parseMediaFile(
+            relativePath = "Gomorra Stag. 2/Puntata 03.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertTrue(stagDot.isEpisode)
+        assertEquals("Gomorra", stagDot.title)
+        assertEquals(2, stagDot.season)
+        assertEquals(3, stagDot.episode)
+
+        val stDot = SmbFilenameParser.parseMediaFile(
+            relativePath = "Gomorra St. 3/Episodio 04.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertTrue(stDot.isEpisode)
+        assertEquals("Gomorra", stDot.title)
+        assertEquals(3, stDot.season)
+        assertEquals(4, stDot.episode)
+
+        val volDot = SmbFilenameParser.parseMediaFile(
+            relativePath = "Attack on Titan Vol. 2/Folge 05.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertTrue(volDot.isEpisode)
+        assertEquals("Attack on Titan", volDot.title)
+        assertEquals(2, volDot.season)
+        assertEquals(5, volDot.episode)
+
+        val cour = SmbFilenameParser.parseMediaFile(
+            relativePath = "DanMachi Cour 2/Capitulo 06.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertTrue(cour.isEpisode)
+        assertEquals("DanMachi", cour.title)
+        assertEquals(2, cour.season)
+        assertEquals(6, cour.episode)
+
+        val roman = SmbFilenameParser.parseMediaFile(
+            relativePath = "The Crown Season III/Cap. 07.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertTrue(roman.isEpisode)
+        assertEquals("The Crown", roman.title)
+        assertEquals(3, roman.season)
+        assertEquals(7, roman.episode)
+
+        val romanKapitel = SmbFilenameParser.parseMediaFile(
+            relativePath = "Dark Season II/Kapitel 08.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertTrue(romanKapitel.isEpisode)
+        assertEquals("Dark", romanKapitel.title)
+        assertEquals(2, romanKapitel.season)
+        assertEquals(8, romanKapitel.episode)
+
+        // Flat file without season directory
+        val flatEp = SmbFilenameParser.parseMediaFile(
+            relativePath = "TV-Series Season 1 Episode 1.mkv",
+            libraryKind = ServerMediaKind.MIXED,
+        )
+        assertTrue(flatEp.isEpisode)
+        assertEquals("TV-Series", flatEp.title)
+        assertEquals(1, flatEp.season)
+        assertEquals(1, flatEp.episode)
+
+        // Explicit episode markers inside MOVIE-inferred folders still parse as episodes
+        val sxxInMovie = SmbFilenameParser.parseMediaFile(
+            relativePath = "Breaking.Bad.S01E02.mkv",
+            libraryKind = ServerMediaKind.MOVIE,
+        )
+        assertTrue(sxxInMovie.isEpisode)
+        assertEquals("Breaking Bad", sxxInMovie.title)
+        assertEquals(1, sxxInMovie.season)
+        assertEquals(2, sxxInMovie.episode)
+
+        val nxnnInMovie = SmbFilenameParser.parseMediaFile(
+            relativePath = "The.Office.2x05.mkv",
+            libraryKind = ServerMediaKind.MOVIE,
+        )
+        assertTrue(nxnnInMovie.isEpisode)
+        assertEquals(2, nxnnInMovie.season)
+        assertEquals(5, nxnnInMovie.episode)
+
+        val inlineInMovie = SmbFilenameParser.parseMediaFile(
+            relativePath = "TV-Series Season 2 Episode 3.mkv",
+            libraryKind = ServerMediaKind.MOVIE,
+        )
+        assertTrue(inlineInMovie.isEpisode)
+        assertEquals("TV-Series", inlineInMovie.title)
+        assertEquals(2, inlineInMovie.season)
+        assertEquals(3, inlineInMovie.episode)
+
+        // Season folder release year must NOT become the show's premiere year
+        val seasonYearNotShowYear = SmbFilenameParser.parseMediaFile(
+            relativePath = "Show Season 5 (2023)/S05E01.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertTrue(seasonYearNotShowYear.isEpisode)
+        assertEquals("Show", seasonYearNotShowYear.title)
+        assertNull(seasonYearNotShowYear.year)
+
+        val premiereYearBeforeSeason = SmbFilenameParser.parseMediaFile(
+            relativePath = "Show (2018) Season 5 (2023)/S05E01.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertTrue(premiereYearBeforeSeason.isEpisode)
+        assertEquals("Show", premiereYearBeforeSeason.title)
+        assertEquals(2018, premiereYearBeforeSeason.year)
+
+        // Step 5 Movie fallback must not emit "TV-Series Season 1"
+        val movieFallback = SmbFilenameParser.parseMediaFile(
+            relativePath = "TV-Series Season 1/Bonus.mkv",
+            libraryKind = ServerMediaKind.MOVIE,
+        )
+        assertFalse(movieFallback.isEpisode)
+        assertEquals("Bonus", movieFallback.title)
+
+        val moviePartPreserved = SmbFilenameParser.parseMediaFile(
+            relativePath = "Dune Part 1 (2021).mkv",
+            libraryKind = ServerMediaKind.MOVIE,
+        )
+        assertFalse(moviePartPreserved.isEpisode)
+        assertEquals("Dune Part 1", moviePartPreserved.title)
+        assertEquals(2021, moviePartPreserved.year)
+    }
 }

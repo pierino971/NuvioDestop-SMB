@@ -17,11 +17,13 @@ import com.hierynomus.smbj.share.DiskShare
 import com.hierynomus.smbj.share.File as SmbFile
 import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
+import com.nuvio.app.features.servers.tailscale.TailscaleRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -122,7 +124,14 @@ internal class JvmSmbTransport(
         credentials: SmbCredentials,
         relativePath: String,
         maxBytes: Int,
-    ): String? = withContext(Dispatchers.IO) {
+    ): String? = readBinaryFile(location, credentials, relativePath, maxBytes)?.decodeToString()
+
+    override suspend fun readBinaryFile(
+        location: SmbLocation,
+        credentials: SmbCredentials,
+        relativePath: String,
+        maxBytes: Int,
+    ): ByteArray? = withContext(Dispatchers.IO) {
         val fullShareRel = location.resolveSharePath(relativePath)
         val smbPath = toSmbPath(fullShareRel)
         try {
@@ -146,12 +155,28 @@ internal class JvmSmbTransport(
                         out.write(buf, 0, read)
                         offset += read
                     }
-                    out.toByteArray().decodeToString()
+                    out.toByteArray()
                 }
             }
         } catch (error: ServerException) {
             if (error.failure == ServerFailure.NOT_FOUND) null else throw error
         }
+    }
+
+    internal fun openRandomAccessSource(
+        location: SmbLocation,
+        credentials: SmbCredentials,
+        relativePath: String,
+        sizeBytes: Long?,
+    ): SmbRandomAccessSource {
+        val fullShareRel = location.resolveSharePath(relativePath)
+        val smbPath = toSmbPath(fullShareRel)
+        return SmbjRandomAccessSource(
+            location = location,
+            credentials = credentials,
+            smbPath = smbPath,
+            knownSizeBytes = sizeBytes,
+        )
     }
 
     override suspend fun openStreamUrl(
@@ -162,14 +187,7 @@ internal class JvmSmbTransport(
         fileName: String,
         sizeBytes: Long?,
     ): SmbStreamHandle {
-        val fullShareRel = location.resolveSharePath(relativePath)
-        val smbPath = toSmbPath(fullShareRel)
-        val source = SmbjRandomAccessSource(
-            location = location,
-            credentials = credentials,
-            smbPath = smbPath,
-            knownSizeBytes = sizeBytes,
-        )
+        val source = openRandomAccessSource(location, credentials, relativePath, sizeBytes)
         return httpServer.register(
             connectionId = connectionId,
             fileName = fileName,
@@ -277,8 +295,9 @@ internal class JvmSmbTransport(
         var connection: Connection? = null
         var session: Session? = null
         try {
+            val connectHost = resolveConnectHostAsync(host)
             connection = try {
-                ephemeralClient.connect(host, port)
+                ephemeralClient.connect(connectHost, port)
             } catch (error: Throwable) {
                 if (cancelled.get()) throw CancellationException("SMB share enumeration cancelled")
                 throw mapSmbException(error)
@@ -538,8 +557,9 @@ internal class JvmSmbTransport(
         var connection: Connection? = null
         var session: Session? = null
         try {
+            val connectHost = resolveConnectHostBlocking(location.host)
             connection = try {
-                isolatedClient.connect(location.host, location.port)
+                isolatedClient.connect(connectHost, location.port)
             } catch (error: Throwable) {
                 if (cancelled.get() || job?.isCancelled == true) {
                     throw CancellationException("SMB connection cancelled")
@@ -742,6 +762,20 @@ internal class JvmSmbTransport(
         )
         internal fun toSmbPath(relativePath: String): String =
             normalizeSmbRelativePath(relativePath).replace('/', '\\')
+
+        private suspend fun resolveConnectHostAsync(host: String): String {
+            if (TailscaleRepository.activeSocksEndpoint() == null && TailscaleRepository.isTailscaleHost(host)) {
+                TailscaleRepository.awaitSocksEndpoint(host, 8_000L)
+            }
+            return TailscaleRepository.resolvePeerIp(host) ?: host
+        }
+
+        private fun resolveConnectHostBlocking(host: String): String {
+            if (TailscaleRepository.activeSocksEndpoint() == null && TailscaleRepository.isTailscaleHost(host)) {
+                runBlocking { TailscaleRepository.awaitSocksEndpoint(host, 8_000L) }
+            }
+            return TailscaleRepository.resolvePeerIp(host) ?: host
+        }
 
         private fun createDefaultSmbClient(): SMBClient {
             val config = SmbConfig.builder()

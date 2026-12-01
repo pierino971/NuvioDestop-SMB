@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Downloads / Releases
-    url: https://github.com/NuvioMedia/NuvioDesktop/releases
-    about: Grab the latest desktop release here.
+    url: https://github.com/pierino971/NuvioDestop-SMB/releases
+    about: Grab the latest desktop & Android SMB release here.
   - name: Documentation
-    url: https://github.com/NuvioMedia/NuvioDesktop/blob/main/README.md
+    url: https://github.com/pierino971/NuvioDestop-SMB/blob/Dev/README.md
     about: Read the desktop README for setup and usage details.

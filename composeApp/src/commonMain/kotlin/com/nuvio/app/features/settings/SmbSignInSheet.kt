@@ -43,15 +43,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.jetbrains.compose.resources.getString
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import com.nuvio.app.core.ui.NuvioModalBottomSheet
+import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.dismissNuvioBottomSheet
 import com.nuvio.app.core.ui.nuvio
@@ -104,6 +111,9 @@ import nuvio.composeapp.generated.resources.smb_auto_add_saved_description
 import nuvio.composeapp.generated.resources.smb_browse_empty
 import nuvio.composeapp.generated.resources.smb_browse_subfolders
 import nuvio.composeapp.generated.resources.smb_browse_up
+import nuvio.composeapp.generated.resources.smb_config_copied
+import nuvio.composeapp.generated.resources.smb_config_imported
+import nuvio.composeapp.generated.resources.smb_config_invalid
 import nuvio.composeapp.generated.resources.smb_content_mixed
 import nuvio.composeapp.generated.resources.smb_content_movies
 import nuvio.composeapp.generated.resources.smb_content_series
@@ -119,17 +129,21 @@ import nuvio.composeapp.generated.resources.smb_display_name
 import nuvio.composeapp.generated.resources.smb_display_name_hint
 import nuvio.composeapp.generated.resources.smb_domain_optional
 import nuvio.composeapp.generated.resources.smb_error_address
+import nuvio.composeapp.generated.resources.smb_export_config
 import nuvio.composeapp.generated.resources.smb_find_shares
 import nuvio.composeapp.generated.resources.smb_folder_root
 import nuvio.composeapp.generated.resources.smb_folders_subtitle
 import nuvio.composeapp.generated.resources.smb_folders_title
+import nuvio.composeapp.generated.resources.smb_import_config
 import nuvio.composeapp.generated.resources.smb_indexing
 import nuvio.composeapp.generated.resources.smb_password_optional
 import nuvio.composeapp.generated.resources.smb_save_and_index
 import nuvio.composeapp.generated.resources.smb_sign_in_subtitle
 import nuvio.composeapp.generated.resources.smb_sign_in_title
 import nuvio.composeapp.generated.resources.smb_username_optional
+import nuvio.composeapp.generated.resources.tailscale_offline_peers_hint
 import nuvio.composeapp.generated.resources.tailscale_peer_badge
+import nuvio.composeapp.generated.resources.tailscale_subnet_route_hint
 import org.jetbrains.compose.resources.stringResource
 
 private val smbSignInLog = Logger.withTag("SmbSignInSheet")
@@ -203,12 +217,16 @@ internal fun SmbSignInSheet(
     var shareFetchJob by remember { mutableStateOf<Job?>(null) }
     var shareFetchToken by remember { mutableStateOf(0L) }
     val tailscaleState by tailscaleUiState.collectAsStateWithLifecycle()
-    val tailscaleServers = remember(tailscaleState.state, tailscaleState.peers) {
+    val tailscaleServers = remember(tailscaleState.state, tailscaleState.peers, tailscaleState.selfIp) {
         if (tailscaleState.state != TailscaleConnectionState.CONNECTED) {
             emptyList()
         } else {
             tailscaleState.peers
-                .filter { it.online && it.tailscaleIp.isNotBlank() }
+                .filter {
+                    it.online &&
+                        it.tailscaleIp.isNotBlank() &&
+                        !it.tailscaleIp.equals(tailscaleState.selfIp, ignoreCase = true)
+                }
                 .map { peer ->
                     DiscoveredSmbServer(
                         host = peer.tailscaleIp,
@@ -220,6 +238,29 @@ internal fun SmbSignInSheet(
                 }
         }
     }
+    val offlineTailscalePeers = remember(tailscaleState.state, tailscaleState.peers, tailscaleState.selfIp) {
+        if (tailscaleState.state != TailscaleConnectionState.CONNECTED) {
+            emptyList()
+        } else {
+            tailscaleState.peers.filter {
+                !it.online &&
+                    it.tailscaleIp.isNotBlank() &&
+                    !it.tailscaleIp.equals(tailscaleState.selfIp, ignoreCase = true)
+            }
+        }
+    }
+    val advertisedSubnetRoutes = remember(tailscaleState.state, tailscaleState.peers) {
+        if (tailscaleState.state != TailscaleConnectionState.CONNECTED) {
+            emptyList()
+        } else {
+            tailscaleState.peers
+                .filter { it.online }
+                .flatMap { it.routes }
+                .distinct()
+        }
+    }
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
     val allDetectedServers = remember(discoveredServers, tailscaleServers) {
         val merged = linkedMapOf<String, DiscoveredSmbServer>()
         (discoveredServers + tailscaleServers).forEach { entry ->
@@ -525,6 +566,9 @@ internal fun SmbSignInSheet(
                         .onFailure { err ->
                             if (err is CancellationException) throw err
                             smbSignInLog.w(err) { "Initial SMB indexing failed for ${connection.id}" }
+                            val msg = err.message?.takeIf { it.isNotBlank() }
+                                ?: "SMB indexing failed for ${connection.name}"
+                            NuvioToastController.show(msg)
                         }
                 }
                 dismissNuvioBottomSheet(sheetState) { onConnected(connection) }
@@ -579,7 +623,7 @@ internal fun SmbSignInSheet(
                             trackColor = tokens.colors.surface,
                         )
                     }
-                    if (provider.supportsNetworkDiscovery || allDetectedServers.isNotEmpty()) {
+                    if (provider.supportsNetworkDiscovery || allDetectedServers.isNotEmpty() || offlineTailscalePeers.isNotEmpty() || advertisedSubnetRoutes.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(NuvioTokens.Space.s16))
                         SmbDetectedNetworkSection(
                             servers = allDetectedServers,
@@ -602,6 +646,28 @@ internal fun SmbSignInSheet(
                                 fetchSharesForHost(server.baseAddress, server.displayTitle)
                             },
                         )
+                        if (advertisedSubnetRoutes.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(NuvioTokens.Space.s6))
+                            Text(
+                                text = stringResource(
+                                    Res.string.tailscale_subnet_route_hint,
+                                    advertisedSubnetRoutes.joinToString(", "),
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.colors.textMuted,
+                            )
+                        }
+                        if (offlineTailscalePeers.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(NuvioTokens.Space.s6))
+                            Text(
+                                text = stringResource(
+                                    Res.string.tailscale_offline_peers_hint,
+                                    offlineTailscalePeers.joinToString(", ") { "${it.displayName} (${it.tailscaleIp})" },
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.colors.textMuted,
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(NuvioTokens.Space.s16))
                     Column(verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s12)) {
@@ -769,7 +835,7 @@ internal fun SmbSignInSheet(
                         )
                     }
                     SignInErrorText(error?.smbSignInMessage(provider))
-                    Spacer(modifier = Modifier.height(NuvioTokens.Space.s20))
+                    Spacer(modifier = Modifier.height(NuvioTokens.Space.s16))
                     SignInPrimaryButton(
                         text = stringResource(if (busy) Res.string.servers_connecting else Res.string.action_continue),
                         enabled = !busy && address.isNotBlank(),
@@ -786,6 +852,64 @@ internal fun SmbSignInSheet(
                                 busy = false
                             },
                         )
+                    }
+                    Spacer(modifier = Modifier.height(NuvioTokens.Space.s8))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
+                    ) {
+                        TextButton(
+                            enabled = !busy && address.isNotBlank(),
+                            modifier = Modifier.nuvioFocusBorder(tokens.shapes.button, borderWidth = 2.dp),
+                            onClick = {
+                                val exported = encodeSmbShareableConfig(
+                                    SmbShareableConfig(
+                                        address = address.trim(),
+                                        displayName = displayName.trim(),
+                                        username = username.trim(),
+                                        domain = domain.trim(),
+                                        autoAddToSaved = autoAddToSaved,
+                                        folders = folders,
+                                    ),
+                                )
+                                clipboardManager.setText(AnnotatedString(exported))
+                                scope.launch {
+                                    NuvioToastController.show(getString(Res.string.smb_config_copied))
+                                }
+                            },
+                        ) {
+                            Text(stringResource(Res.string.smb_export_config))
+                        }
+                        TextButton(
+                            enabled = !busy,
+                            modifier = Modifier.nuvioFocusBorder(tokens.shapes.button, borderWidth = 2.dp),
+                            onClick = {
+                                val clipText = clipboardManager.getText()?.text.orEmpty()
+                                val imported = decodeSmbShareableConfig(clipText)
+                                if (imported == null) {
+                                    scope.launch {
+                                        NuvioToastController.show(getString(Res.string.smb_config_invalid))
+                                    }
+                                } else {
+                                    address = imported.address
+                                    if (imported.displayName.isNotBlank()) {
+                                        displayName = imported.displayName
+                                        lastAutoDisplayName = null
+                                    }
+                                    if (imported.username.isNotBlank()) username = imported.username
+                                    if (imported.password.isNotEmpty()) password = imported.password
+                                    if (imported.domain.isNotBlank()) domain = imported.domain
+                                    autoAddToSaved = imported.autoAddToSaved
+                                    if (imported.folders.isNotEmpty()) folders = imported.folders
+                                    error = null
+                                    scope.launch {
+                                        NuvioToastController.show(getString(Res.string.smb_config_imported))
+                                    }
+                                }
+                            },
+                        ) {
+                            Text(stringResource(Res.string.smb_import_config))
+                        }
                     }
                 }
 
@@ -1218,4 +1342,49 @@ private fun ServerFailure.smbSignInMessage(provider: SmbProvider): String = when
     ServerFailure.UNSUPPORTED -> stringResource(Res.string.servers_error_unsupported, provider.displayName, provider.minimumVersion)
     ServerFailure.FORBIDDEN -> stringResource(Res.string.servers_error_forbidden)
     else -> stringResource(Res.string.servers_error_failed)
+}
+
+@Serializable
+internal data class SmbShareableConfig(
+    val address: String,
+    val displayName: String = "",
+    val username: String = "",
+    val password: String = "",
+    val domain: String = "",
+    val autoAddToSaved: Boolean = true,
+    val folders: List<SmbFolderConfig> = emptyList(),
+)
+
+private val smbShareableJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = false
+}
+
+internal fun encodeSmbShareableConfig(config: SmbShareableConfig): String =
+    smbShareableJson.encodeToString(config.copy(password = ""))
+
+internal fun decodeSmbShareableConfig(raw: String): SmbShareableConfig? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith("{")) {
+        return runCatching { smbShareableJson.decodeFromString<SmbShareableConfig>(trimmed) }
+            .getOrNull()
+            ?.takeIf { it.address.isNotBlank() }
+    }
+    val parsedShare = runCatching { SmbLocation.parse(trimmed) }.getOrNull()
+    if (parsedShare != null) {
+        return SmbShareableConfig(
+            address = parsedShare.location.canonicalUrl,
+            username = parsedShare.embeddedUsername,
+            password = parsedShare.embeddedPassword,
+            domain = parsedShare.embeddedDomain,
+        )
+    }
+    val parsedHost = SmbLocation.parseHostOnly(trimmed) ?: return null
+    return SmbShareableConfig(
+        address = parsedHost.baseAddress,
+        username = parsedHost.embeddedUsername,
+        password = parsedHost.embeddedPassword,
+        domain = parsedHost.embeddedDomain,
+    )
 }

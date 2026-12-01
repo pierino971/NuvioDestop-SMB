@@ -64,6 +64,7 @@ fun NuvioDropdownChip(
     onSelected: (NuvioDropdownOption) -> Unit,
     modifier: Modifier = Modifier,
     focusId: String? = null,
+    groupKey: String = "discover_filters",
     fillWidth: Boolean = false,
     leadingIcon: ImageVector? = null,
 ) {
@@ -84,7 +85,7 @@ fun NuvioDropdownChip(
                             .controllerFocusable(
                                 id = focusId ?: "dropdown_chip_$title",
                                 zone = ControllerFocusZone.Content,
-                                groupKey = "discover_filters",
+                                groupKey = groupKey,
                                 enabled = enabled,
                                 selectLabel = label,
                                 onSelect = { isSheetVisible = true },
@@ -111,7 +112,7 @@ fun NuvioDropdownChip(
                 color = if (enabled) tokens.colors.textPrimary else tokens.colors.textDisabled,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = if (fillWidth) Modifier.weight(1f) else Modifier,
+                modifier = if (fillWidth) Modifier.weight(1f) else Modifier.weight(1f, fill = false),
             )
             Icon(
                 imageVector = Icons.Rounded.KeyboardArrowDown,

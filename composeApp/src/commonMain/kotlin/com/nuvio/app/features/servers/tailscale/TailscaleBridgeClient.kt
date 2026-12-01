@@ -33,6 +33,7 @@ internal data class BridgeStatusDto(
     @SerialName("socksPort") val socksPort: Int = 0,
     @SerialName("peers") val peers: List<TailscalePeer> = emptyList(),
     @SerialName("error") val error: String? = null,
+    @SerialName("recentLogs") val recentLogs: List<String> = emptyList(),
 )
 
 @Serializable
@@ -97,6 +98,19 @@ private data class BridgeReleaseStreamDto(
 @Serializable
 private data class BridgeReleaseConnectionDto(
     @SerialName("connectionId") val connectionId: String,
+)
+
+@Serializable
+internal data class BridgeTailnetHostRegisterRequestDto(
+    @SerialName("libraryPort") val libraryPort: Int,
+    @SerialName("smbTarget") val smbTarget: String = "",
+)
+
+@Serializable
+internal data class BridgeTailnetHostRegisterResponseDto(
+    @SerialName("ok") val ok: Boolean = false,
+    @SerialName("libraryServicePort") val libraryServicePort: Int = 7842,
+    @SerialName("smbRelayPort") val smbRelayPort: Int = 445,
 )
 
 @Serializable
@@ -217,6 +231,17 @@ internal class TailscaleBridgeClient(
             BridgeReleaseConnectionDto(connectionId),
         )
     }
+
+    suspend fun registerTailnetHost(
+        libraryPort: Int,
+        smbTarget: String? = null,
+    ): BridgeTailnetHostRegisterResponseDto = postJson(
+        "/v1/tailnet-host/register",
+        BridgeTailnetHostRegisterRequestDto(
+            libraryPort = libraryPort,
+            smbTarget = smbTarget.orEmpty(),
+        ),
+    )
 
     private fun targetRequest(
         location: SmbLocation,

@@ -1,6 +1,7 @@
 package com.nuvio.app.features.servers.tailscale
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.features.servers.ServerRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -10,9 +11,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 object TailscaleRepository {
     private val log = Logger.withTag("TailscaleRepository")
@@ -35,7 +38,11 @@ object TailscaleRepository {
     private var pollJob: Job? = null
 
     fun restoreIfEnabled() {
-        if (!TailscalePlatformBridge.isSupported) return
+        val supported = TailscalePlatformBridge.isSupported
+        if (_uiState.value.isSupported != supported) {
+            _uiState.value = stoppedState()
+        }
+        if (!supported) return
         if (!TailscaleStorage.readAutoConnect()) return
         scope.launch { connect() }
     }
@@ -78,6 +85,7 @@ object TailscaleRepository {
     suspend fun disconnect(): TailscaleUiState {
         TailscaleStorage.writeAutoConnect(false)
         stopPolling()
+        TailnetPlatformService.onTailscaleDisconnected()
         val bridgeClient = client ?: return stoppedState().also { _uiState.value = it }
         return try {
             val dto = bridgeClient.stop()
@@ -93,6 +101,7 @@ object TailscaleRepository {
     suspend fun logout(): TailscaleUiState {
         TailscaleStorage.writeAutoConnect(false)
         stopPolling()
+        TailnetPlatformService.onTailscaleDisconnected()
         val bridgeClient = ensureClientOrNull() ?: return stoppedState().also { _uiState.value = it }
         return try {
             val dto = bridgeClient.logout()
@@ -108,6 +117,7 @@ object TailscaleRepository {
 
     fun shutdown() {
         stopPolling()
+        TailnetPlatformService.onTailscaleDisconnected()
         client = null
         activeEndpoint = null
         TailscalePlatformBridge.shutdown()
@@ -122,8 +132,38 @@ object TailscaleRepository {
         return port to endpoint.authToken
     }
 
+    suspend fun awaitSocksEndpoint(host: String, timeoutMs: Long = 8_000L): Pair<Int, String>? {
+        activeSocksEndpoint()?.let { return it }
+        if (!TailscalePlatformBridge.isSupported) return null
+        val snapshot = _uiState.value
+        val autoConnectEnabled = runCatching { TailscaleStorage.readAutoConnect() }.getOrDefault(false)
+        if (snapshot.state == TailscaleConnectionState.STOPPED && autoConnectEnabled) {
+            restoreIfEnabled()
+        } else if (snapshot.state != TailscaleConnectionState.STARTING) {
+            return null
+        }
+        val shouldWait = isTailscaleHost(host) || autoConnectEnabled || snapshot.state == TailscaleConnectionState.STARTING
+        if (!shouldWait) return null
+        withTimeoutOrNull(timeoutMs) {
+            _uiState.first { state ->
+                state.state == TailscaleConnectionState.CONNECTED ||
+                    state.state == TailscaleConnectionState.NEEDS_LOGIN ||
+                    state.state == TailscaleConnectionState.ERROR ||
+                    state.state == TailscaleConnectionState.UNAVAILABLE ||
+                    (state.state == TailscaleConnectionState.STOPPED && !autoConnectEnabled)
+            }
+        }
+        return activeSocksEndpoint()
+    }
+
     fun isTailscaleHost(host: String): Boolean =
         isTailscaleHost(host, _uiState.value.peers)
+
+    fun isTailscaleOverlayHost(host: String): Boolean =
+        isTailscaleOverlayHost(host, _uiState.value.peers)
+
+    fun resolvePeerIp(host: String): String? =
+        resolveTailscalePeerIp(host, _uiState.value.peers)
 
     private suspend fun ensureClient(): TailscaleBridgeClient {
         val endpoint = TailscalePlatformBridge.ensureStarted()
@@ -156,6 +196,7 @@ object TailscaleRepository {
     }
 
     private fun applySnapshot(dto: BridgeStatusDto) {
+        val previous = _uiState.value
         val mappedState = when (dto.state) {
             "connected" -> TailscaleConnectionState.CONNECTED
             "needs_login" -> TailscaleConnectionState.NEEDS_LOGIN
@@ -163,7 +204,7 @@ object TailscaleRepository {
             "error" -> TailscaleConnectionState.ERROR
             else -> TailscaleConnectionState.STOPPED
         }
-        _uiState.value = TailscaleUiState(
+        val next = TailscaleUiState(
             isSupported = TailscalePlatformBridge.isSupported,
             state = mappedState,
             authUrl = dto.authUrl?.takeIf { it.isNotBlank() },
@@ -173,9 +214,22 @@ object TailscaleRepository {
             socksPort = dto.socksPort.takeIf { it > 0 },
             peers = dto.peers,
             errorMessage = dto.error?.takeIf { it.isNotBlank() },
+            recentLogs = dto.recentLogs,
         )
+        _uiState.value = next
         if (mappedState == TailscaleConnectionState.STOPPED) {
             stopPolling()
+        }
+        if (mappedState == TailscaleConnectionState.CONNECTED) {
+            TailnetPlatformService.onTailscaleConnected(next, client, activeSocksEndpoint())
+            if (previous.state != TailscaleConnectionState.CONNECTED || previous.peers != next.peers) {
+                ServerRepository.notifyIndexUpdated()
+            }
+        } else if (
+            previous.state == TailscaleConnectionState.CONNECTED &&
+            mappedState != TailscaleConnectionState.STARTING
+        ) {
+            TailnetPlatformService.onTailscaleDisconnected()
         }
     }
 

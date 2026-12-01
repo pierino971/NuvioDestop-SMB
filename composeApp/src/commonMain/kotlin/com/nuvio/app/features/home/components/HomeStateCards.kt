@@ -7,8 +7,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.controller.ControllerFocusZone
+import com.nuvio.app.controller.controllerFocusable
 import com.nuvio.app.core.ui.NuvioPrimaryButton
 import com.nuvio.app.core.ui.NuvioSurfaceCard
+import com.nuvio.app.core.ui.nuvio
 
 @Composable
 fun HomeEmptyStateCard(
@@ -18,6 +21,7 @@ fun HomeEmptyStateCard(
     actionLabel: String? = null,
     onActionClick: (() -> Unit)? = null,
 ) {
+    val tokens = MaterialTheme.nuvio
     NuvioSurfaceCard(modifier = modifier) {
         Text(
             text = title,
@@ -34,6 +38,14 @@ fun HomeEmptyStateCard(
             Spacer(modifier = Modifier.height(16.dp))
             NuvioPrimaryButton(
                 text = actionLabel,
+                modifier = Modifier.controllerFocusable(
+                    id = "empty_state_action:${title.hashCode()}:${actionLabel.hashCode()}",
+                    zone = ControllerFocusZone.Content,
+                    groupKey = "empty_state_actions",
+                    shape = tokens.shapes.button,
+                    selectLabel = actionLabel,
+                    onSelect = onActionClick,
+                ),
                 onClick = onActionClick,
             )
         }

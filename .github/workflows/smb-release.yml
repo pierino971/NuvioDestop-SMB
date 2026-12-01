@@ -44,9 +44,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="$(grep -E '^VERSION_NAME=' composeApp/Configuration/DesktopVersion.properties | head -n 1 | cut -d= -f2- | tr -d '\r' | xargs)"
+          fallback="$(grep -E '^VERSION_NAME=' composeApp/Configuration/DesktopVersion.properties | head -n 1 | cut -d= -f2- | tr -d '\r' | xargs)"
+          raw_tag=""
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            raw_tag="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.release_tag }}" ]]; then
+            raw_tag="${{ inputs.release_tag }}"
+          fi
+          version="${raw_tag#v}"
+          version="${version#V}"
+          if [[ -z "${version}" || ! "${version}" =~ ^[0-9]+\.[0-9]+ ]]; then
+            version="${fallback}"
+          fi
           if [[ -z "${version}" ]]; then
-            echo "Could not read VERSION_NAME from composeApp/Configuration/DesktopVersion.properties" >&2
+            echo "Could not resolve version from tag or composeApp/Configuration/DesktopVersion.properties" >&2
             exit 1
           fi
           echo "RELEASE_VERSION=${version}" >> "${GITHUB_ENV}"
@@ -154,6 +165,7 @@ jobs:
         run: |
           & .\gradlew.bat `
             :composeApp:packageReleaseMsi `
+            "-Pnuvio.desktop.versionName=$env:RELEASE_VERSION" `
             "-Pnuvio.webview2.dir=$env:WEBVIEW2_ROOT" `
             "-Pcompose.desktop.packaging.checkJdkVendor=false" `
             --no-configuration-cache `
@@ -278,7 +290,18 @@ jobs:
       - name: Read desktop version
         run: |
           set -euo pipefail
-          version="$(grep -E '^VERSION_NAME=' composeApp/Configuration/DesktopVersion.properties | head -n 1 | cut -d= -f2- | tr -d '\r' | xargs)"
+          fallback="$(grep -E '^VERSION_NAME=' composeApp/Configuration/DesktopVersion.properties | head -n 1 | cut -d= -f2- | tr -d '\r' | xargs)"
+          raw_tag=""
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            raw_tag="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.release_tag }}" ]]; then
+            raw_tag="${{ inputs.release_tag }}"
+          fi
+          version="${raw_tag#v}"
+          version="${version#V}"
+          if [[ -z "${version}" || ! "${version}" =~ ^[0-9]+\.[0-9]+ ]]; then
+            version="${fallback}"
+          fi
           echo "RELEASE_VERSION=${version}" >> "${GITHUB_ENV}"
 
       - name: Fetch macOS arm64 libmpv runtime
@@ -340,6 +363,7 @@ jobs:
         run: |
           ./gradlew \
             :composeApp:packageReleaseDmg \
+            "-Pnuvio.desktop.versionName=${RELEASE_VERSION}" \
             "-Pnuvio.macos.arch=arm64" \
             -Pcompose.desktop.packaging.checkJdkVendor=false \
             --no-configuration-cache \
@@ -376,13 +400,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="$(grep -E '^MARKETING_VERSION=' iosApp/Configuration/Version.xcconfig | head -n 1 | cut -d= -f2- | tr -d '\r' | xargs)"
+          fallback="$(grep -E '^MARKETING_VERSION=' iosApp/Configuration/Version.xcconfig | head -n 1 | cut -d= -f2- | tr -d '\r' | xargs)"
+          raw_tag=""
+          if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
+            raw_tag="${GITHUB_REF_NAME}"
+          elif [[ -n "${{ inputs.release_tag }}" ]]; then
+            raw_tag="${{ inputs.release_tag }}"
+          fi
+          version="${raw_tag#v}"
+          version="${version#V}"
+          if [[ -z "${version}" || ! "${version}" =~ ^[0-9]+\.[0-9]+ ]]; then
+            version="${fallback}"
+          fi
           if [[ -z "${version}" ]]; then
-            echo "Could not read MARKETING_VERSION from iosApp/Configuration/Version.xcconfig" >&2
+            echo "Could not resolve Android version from tag or iosApp/Configuration/Version.xcconfig" >&2
             exit 1
           fi
+          base_code="$(grep -E '^CURRENT_PROJECT_VERSION=' iosApp/Configuration/Version.xcconfig | head -n 1 | cut -d= -f2- | tr -d '\r' | xargs)"
+          base_code="${base_code:-1}"
+          run_num="${GITHUB_RUN_NUMBER:-0}"
+          version_code=$((base_code + run_num))
           echo "ANDROID_VERSION=${version}" >> "${GITHUB_ENV}"
-          echo "Building Nuvio Android full APKs version ${version}"
+          echo "ANDROID_VERSION_CODE=${version_code}" >> "${GITHUB_ENV}"
+          echo "Building Nuvio Android full APKs version ${version} (versionCode=${version_code})"
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -465,6 +505,9 @@ jobs:
           log="${RUNNER_TEMP}/android-build.log"
           gradle_cmd=(
             ./gradlew :androidApp:assembleFullRelease
+            "-Pnuvio.app.versionName=${ANDROID_VERSION}"
+            "-Pnuvio.app.versionCode=${ANDROID_VERSION_CODE}"
+            "-Pnuvio.desktop.versionName=${ANDROID_VERSION}"
             "-Dorg.gradle.jvmargs=-Xmx7g -XX:MaxMetaspaceSize=1536m -Dfile.encoding=UTF-8"
             "-Pkotlin.daemon.jvmargs=-Xmx3g"
             --max-workers=2
@@ -543,7 +586,7 @@ jobs:
       - android
     # Each platform publishes its own installer as soon as it is built; this only adds a combined
     # checksum file for whatever platforms succeeded.
-    if: always() && (github.ref_type == 'tag' || inputs.publish_release == true) && (needs.windows.result == 'success' || needs.android.result == 'success')
+    if: always() && (github.ref_type == 'tag' || inputs.publish_release == true) && (needs.windows.result == 'success' || needs.macos.result == 'success' || needs.android.result == 'success')
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}

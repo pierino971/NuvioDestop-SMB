@@ -92,6 +92,8 @@ internal fun LibrarySavedControls(
                     },
                     enabled = verticalProjection.availableSections.size > 1,
                     onSelected = { option -> onSectionSelected(option.key) },
+                    focusId = "library_filter_list",
+                    groupKey = "library_filters_primary",
                 )
             }
 
@@ -115,6 +117,8 @@ internal fun LibrarySavedControls(
                 options = typeOptions,
                 enabled = typeOptions.size > 1,
                 onSelected = { option -> onTypeSelected(option.key.ifBlank { null }) },
+                focusId = "library_filter_type",
+                groupKey = "library_filters_primary",
             )
         }
 
@@ -128,6 +132,8 @@ internal fun LibrarySavedControls(
                             selectedKey = verticalProjection.selectedGenre.orEmpty(),
                             options = libraryFacetOptions(allLabel, verticalProjection.availableGenres),
                             onSelected = { option -> onGenreSelected(option.key.ifBlank { null }) },
+                            focusId = "library_filter_genre",
+                            groupKey = "library_filters_secondary",
                             fillWidth = true,
                         )
                     }
@@ -141,6 +147,8 @@ internal fun LibrarySavedControls(
                             selectedKey = verticalProjection.selectedYear.orEmpty(),
                             options = libraryFacetOptions(allLabel, verticalProjection.availableYears),
                             onSelected = { option -> onYearSelected(option.key.ifBlank { null }) },
+                            focusId = "library_filter_year",
+                            groupKey = "library_filters_secondary",
                             fillWidth = true,
                         )
                     }
@@ -159,6 +167,8 @@ internal fun LibrarySavedControls(
                                 .firstOrNull { it.name == option.key }
                                 ?.let(onWatchedFilterSelected)
                         },
+                        focusId = "library_filter_watched",
+                        groupKey = "library_filters_secondary",
                         fillWidth = true,
                     )
                 }

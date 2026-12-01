@@ -857,10 +857,16 @@ internal fun deduplicateServerLibraryItems(items: List<LibraryItem>): List<Libra
             (if (!item.imdbId.isNullOrBlank()) 2 else 0) +
             (if (!item.description.isNullOrBlank()) 1 else 0)
 
+    fun isSeriesType(type: String): Boolean {
+        val t = type.trim().lowercase()
+        return t == "series" || t == "tv" || t == "show"
+    }
+
     fun sameServerLogicalItem(a: LibraryItem, b: LibraryItem): Boolean {
-        val typeA = a.type.trim().lowercase()
-        val typeB = b.type.trim().lowercase()
-        if (typeA != typeB) return false
+        val aSeries = isSeriesType(a.type)
+        val bSeries = isSeriesType(b.type)
+        if (aSeries != bSeries) return false
+        if (!aSeries && !a.type.trim().equals(b.type.trim(), ignoreCase = true)) return false
         if (a.tmdbId != null && b.tmdbId != null && a.tmdbId != b.tmdbId) return false
         if (!a.imdbId.isNullOrBlank() && !b.imdbId.isNullOrBlank() && !a.imdbId.equals(b.imdbId, ignoreCase = true)) {
             return false
@@ -870,9 +876,9 @@ internal fun deduplicateServerLibraryItems(items: List<LibraryItem>): List<Libra
         ) {
             return true
         }
-        if (typeA == "series") {
-            val normA = SmbFilenameParser.normalizeTitleKey(SmbFilenameParser.stripSeasonMarkersFromShowTitle(a.name))
-            val normB = SmbFilenameParser.normalizeTitleKey(SmbFilenameParser.stripSeasonMarkersFromShowTitle(b.name))
+        if (aSeries) {
+            val normA = SmbFilenameParser.normalizeSeriesTitleKey(a.name)
+            val normB = SmbFilenameParser.normalizeSeriesTitleKey(b.name)
             if (normA.isNotEmpty() && normA == normB) return true
         }
         return false

@@ -12,6 +12,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.OutgoingContent
 import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -167,6 +168,87 @@ class TailscaleModelsAndBridgeTest {
         assertEquals("alice@example.com", status.tailnetName)
         assertEquals(1, status.peers.size)
         assertEquals(listOf("192.168.1.0/24", "10.0.0.0/24"), status.peers.single().routes)
+        assertTrue(isTailscaleHost("192.168.1.50", status.peers))
+        assertTrue(isTailscaleHost("10.0.0.12", status.peers))
+        assertFalse(isTailscaleHost("172.16.0.5", status.peers))
+        assertFalse(isTailscaleOverlayHost("192.168.1.50", status.peers))
+        assertTrue(isTailscaleOverlayHost("100.77.1.10", status.peers))
+    }
+
+    @Test
+    fun parsesRecentLogsFromBridgeStatusAndMatchesIpv6Cidr() = runTest {
+        val peers = listOf(
+            TailscalePeer(
+                hostName = "nas",
+                tailscaleIp = "100.77.1.10",
+                online = true,
+                routes = listOf("fd00:42::/64"),
+            ),
+        )
+        assertTrue(isTailscaleHost("fd00:42::10", peers))
+        assertFalse(isTailscaleHost("fd00:43::10", peers))
+
+        val exitNodePeers = listOf(
+            TailscalePeer(
+                hostName = "exit-node",
+                tailscaleIp = "100.77.1.20",
+                online = true,
+                routes = listOf("0.0.0.0/0", "::/0"),
+            ),
+        )
+        assertFalse(isTailscaleHost("192.168.1.1", exitNodePeers))
+        assertFalse(isTailscaleHost("fd00:42::10", exitNodePeers))
+
+        val client = HttpClient(
+            MockEngine {
+                respondJson(
+                    """{"state":"error","error":"netmon failed","socksPort":41235,"peers":[],"recentLogs":["12:00:00 tsnet starting","12:00:01 netmon failed"]}""",
+                )
+            },
+        )
+        val status = TailscaleBridgeClient(endpoint, client).status()
+        assertEquals("error", status.state)
+        assertEquals(listOf("12:00:00 tsnet starting", "12:00:01 netmon failed"), status.recentLogs)
+    }
+
+    @Test
+    fun resolvesTailscalePeerIpAndRegistersTailnetHost() = runTest {
+        val peers = listOf(
+            TailscalePeer(
+                hostName = "home-pc",
+                dnsName = "home-pc.tail1234.ts.net.",
+                tailscaleIp = "100.77.1.10",
+                online = false,
+            ),
+            TailscalePeer(
+                hostName = "home-pc",
+                dnsName = "home-pc.tail1234.ts.net.",
+                tailscaleIp = "100.77.1.11",
+                online = true,
+            ),
+        )
+        assertEquals("100.77.1.11", resolveTailscalePeerIp("home-pc", peers))
+        assertEquals("100.77.1.11", resolveTailscalePeerIp("home-pc.tail1234.ts.net", peers))
+        assertNull(resolveTailscalePeerIp("100.77.1.11", peers))
+        assertNull(resolveTailscalePeerIp("unknown-host", peers))
+
+        var recordedBody = ""
+        val client = TailscaleBridgeClient(
+            endpoint = endpoint,
+            http = HttpClient(
+                MockEngine { req ->
+                    assertEquals("/v1/tailnet-host/register", req.url.encodedPath)
+                    recordedBody = (req.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+                    respondJson("""{"ok":true,"libraryServicePort":7842,"smbRelayPort":445}""")
+                },
+            ),
+        )
+        val res = client.registerTailnetHost(libraryPort = 54321, smbTarget = "192.168.1.50:445")
+        assertTrue(res.ok)
+        assertEquals(7842, res.libraryServicePort)
+        assertEquals(445, res.smbRelayPort)
+        assertTrue(recordedBody.contains("54321"))
+        assertTrue(recordedBody.contains("192.168.1.50:445"))
     }
 
     private fun io.ktor.client.engine.mock.MockRequestHandleScope.respondJson(json: String) =

@@ -365,23 +365,25 @@ private fun MediaServerSettingsBody(
                     }
                 },
             )
-            SettingsGroupDivider(isTablet = isTablet)
-            SettingsNavigationRow(
-                title = stringResource(Res.string.servers_sign_in_again),
-                description = null,
-                icon = Icons.Rounded.Lock,
-                isTablet = isTablet,
-                onClick = {
-                    signIn = provider?.let {
-                        ServerSignInRequest(
-                            provider = it,
-                            address = connection.address,
-                            username = connection.userName,
-                            existingConnection = connection,
-                        )
-                    }
-                },
-            )
+            if (provider?.supportsManualAdd != false) {
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.servers_sign_in_again),
+                    description = null,
+                    icon = Icons.Rounded.Lock,
+                    isTablet = isTablet,
+                    onClick = {
+                        signIn = provider?.let {
+                            ServerSignInRequest(
+                                provider = it,
+                                address = connection.address,
+                                username = connection.userName,
+                                existingConnection = connection,
+                            )
+                        }
+                    },
+                )
+            }
         }
 
         Button(

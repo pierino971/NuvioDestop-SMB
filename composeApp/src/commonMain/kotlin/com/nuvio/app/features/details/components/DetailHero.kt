@@ -1,6 +1,7 @@
 package com.nuvio.app.features.details.components
 
 import com.nuvio.app.core.ui.NuvioDesktopAnimation
+import com.nuvio.app.isDesktop
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -300,12 +301,14 @@ fun DetailHero(
 }
 
 private fun detailHeroHeight(maxWidth: Dp, viewportHeight: Dp, isTablet: Boolean): Dp =
-    if (!isTablet) {
-        (maxWidth * 1.33f).coerceIn(420.dp, 760.dp)
-    } else {
-        val viewportLimit = viewportHeight
-            .takeIf { it > 0.dp }
-            ?.let { it * 0.72f }
-            ?: 1080.dp
-        minOf(maxWidth * 9f / 16f, viewportLimit).coerceIn(420.dp, 1080.dp)
+    when {
+        !isTablet -> (maxWidth * 1.33f).coerceIn(420.dp, 760.dp)
+        !isDesktop -> (maxWidth * 0.42f).coerceIn(300.dp, 420.dp)
+        else -> {
+            val viewportLimit = viewportHeight
+                .takeIf { it > 0.dp }
+                ?.let { it * 0.72f }
+                ?: 1080.dp
+            minOf(maxWidth * 9f / 16f, viewportLimit).coerceIn(420.dp, 1080.dp)
+        }
     }
