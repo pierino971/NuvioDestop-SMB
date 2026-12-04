@@ -35,6 +35,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -78,6 +82,7 @@ fun DetailActionButtons(
     secondaryActions: List<DetailSecondaryAction> = emptyList(),
     actionsMenuLabel: String = stringResource(Res.string.details_actions_menu_label),
     isTablet: Boolean = false,
+    primaryFocusRequester: FocusRequester? = null,
     onPlayClick: () -> Unit = {},
     onPlayLongClick: (() -> Unit)? = null,
 ) {
@@ -96,6 +101,16 @@ fun DetailActionButtons(
 
     Box(
         modifier = modifier
+            .then(
+                if (primaryFocusRequester != null) {
+                    Modifier
+                        .focusRequester(primaryFocusRequester)
+                        .focusProperties { canFocus = false }
+                        .focusTarget()
+                } else {
+                    Modifier
+                },
+            )
             .widthIn(max = if (isTablet) 520.dp else 420.dp)
             .fillMaxWidth()
             .height(buttonHeight),
@@ -209,7 +224,12 @@ fun DetailActionButtons(
             if (hasSecondaryActions) {
                 Surface(
                     modifier = Modifier
-                        .size(iconButtonSize),
+                        .size(iconButtonSize)
+                        .nuvioFocusBorder(CircleShape)
+                        .clickable(role = Role.Button) {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            actionsExpanded = !actionsExpanded
+                        },
                     shape = CircleShape,
                     color = if (actionsExpanded) {
                         MaterialTheme.colorScheme.onBackground
@@ -223,13 +243,7 @@ fun DetailActionButtons(
                     },
                 ) {
                     Box(
-                        modifier = Modifier
-                            .size(iconButtonSize)
-                            .nuvioFocusBorder(CircleShape)
-                            .clickable(role = Role.Button) {
-                                hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                actionsExpanded = !actionsExpanded
-                            },
+                        modifier = Modifier.size(iconButtonSize),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -256,6 +270,7 @@ fun DetailActions(
     isWatched: Boolean,
     isTablet: Boolean,
     shuffleEnabled: Boolean,
+    primaryFocusRequester: FocusRequester? = null,
     onPlayClick: () -> Unit,
     onPlayLongClick: (() -> Unit)?,
     onShuffleClick: (() -> Unit)?,
@@ -296,6 +311,7 @@ fun DetailActions(
             )
         },
         isTablet = isTablet,
+        primaryFocusRequester = primaryFocusRequester,
         onPlayClick = onPlayClick,
         onPlayLongClick = onPlayLongClick,
     )
@@ -314,11 +330,20 @@ internal fun DetailIconAction(
     onLongClick: (() -> Unit)? = null,
 ) {
     Surface(
-        modifier = modifier.graphicsLayer {
-            alpha = progress
-            scaleX = 0.86f + (0.14f * progress)
-            scaleY = 0.86f + (0.14f * progress)
-        },
+        modifier = modifier
+            .size(size)
+            .graphicsLayer {
+                alpha = progress
+                scaleX = 0.86f + (0.14f * progress)
+                scaleY = 0.86f + (0.14f * progress)
+            }
+            .nuvioFocusBorder(CircleShape)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+                role = Role.Button,
+            )
+            .secondaryClick(onLongClick),
         shape = CircleShape,
         color = if (active) {
             MaterialTheme.colorScheme.onBackground
@@ -333,15 +358,7 @@ internal fun DetailIconAction(
         tonalElevation = 6.dp,
     ) {
         Box(
-            modifier = Modifier
-                .size(size)
-                .nuvioFocusBorder(CircleShape)
-                .combinedClickable(
-                    onClick = onClick,
-                    onLongClick = onLongClick,
-                    role = Role.Button,
-                )
-                .secondaryClick(onLongClick),
+            modifier = Modifier.size(size),
             contentAlignment = Alignment.Center,
         ) {
             Icon(

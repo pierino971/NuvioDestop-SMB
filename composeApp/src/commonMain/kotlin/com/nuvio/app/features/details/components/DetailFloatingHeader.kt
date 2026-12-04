@@ -32,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.foundation.shape.CircleShape
 import com.nuvio.app.core.ui.nuvioFocusBorder
 import androidx.compose.ui.graphics.Color
@@ -65,6 +67,7 @@ fun DetailFloatingHeader(
     background: (@Composable () -> Unit)? = null,
     onBack: () -> Unit,
     onToggleSaved: () -> Unit,
+    contentFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
     val safeAreaTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -120,7 +123,15 @@ fun DetailFloatingHeader(
                     if (interactive) {
                         NuvioBackButton(
                             onClick = onBack,
-                            modifier = Modifier.size(40.dp),
+                            modifier = Modifier
+                                .size(40.dp)
+                                .then(
+                                    if (contentFocusRequester != null) {
+                                        Modifier.focusProperties { down = contentFocusRequester }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                             containerColor = Color.Transparent,
                             contentColor = MaterialTheme.colorScheme.onBackground,
                             buttonSize = 40.dp,
@@ -166,6 +177,7 @@ fun DetailFloatingHeader(
                     DetailFloatingHeaderAction(
                         isSaved = isSaved,
                         enabled = interactive,
+                        contentFocusRequester = contentFocusRequester,
                         onClick = onToggleSaved,
                     )
                     if (isFullscreenActionSupported) {
@@ -211,12 +223,20 @@ internal fun CinematicHeaderBackdrop(
 private fun DetailFloatingHeaderAction(
     isSaved: Boolean,
     enabled: Boolean,
+    contentFocusRequester: FocusRequester? = null,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .size(40.dp)
             .clip(CircleShape)
+            .then(
+                if (contentFocusRequester != null) {
+                    Modifier.focusProperties { down = contentFocusRequester }
+                } else {
+                    Modifier
+                },
+            )
             .nuvioFocusBorder(CircleShape)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,

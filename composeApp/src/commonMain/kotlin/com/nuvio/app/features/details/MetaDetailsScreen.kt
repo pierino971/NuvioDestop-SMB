@@ -48,7 +48,14 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
+import com.nuvio.app.core.ui.ContentEntry
+import com.nuvio.app.core.ui.FocusPresence
 import com.nuvio.app.core.ui.nuvioContentEntry
+import com.nuvio.app.controller.ControllerManager
+import com.nuvio.app.controller.RegisterControllerVerticalScroll
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -1031,6 +1038,20 @@ fun MetaDetailsScreen(
                     )
                 }
                 val listState = rememberLazyListState()
+                val detailContentRequester = remember(meta.id) { FocusRequester() }
+                val detailPrimaryFocusRequester = remember(meta.id) { FocusRequester() }
+                val scrollViewportModifier = RegisterControllerVerticalScroll(lazyListState = listState)
+                LaunchedEffect(meta.id) {
+                    if (ControllerManager.isNavigationActive.value) {
+                        repeat(8) {
+                            withFrameNanos { }
+                            val focused = runCatching { detailPrimaryFocusRequester.requestFocus() }.isSuccess &&
+                                FocusPresence.hasAnyFocus
+                            if (focused) return@LaunchedEffect
+                        }
+                        ContentEntry.request()
+                    }
+                }
                 val heroStretchState = rememberHeroStretchState(listState)
                 val density = LocalDensity.current
                 val safeAreaTopPx = with(density) {
@@ -1306,7 +1327,8 @@ fun MetaDetailsScreen(
                                 state = listState,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .nuvioContentEntry()
+                                    .then(scrollViewportModifier)
+                                    .nuvioContentEntry(detailContentRequester)
                                     .nestedScroll(heroStretchState.nestedScrollConnection)
                                     .nuvioDesktopDragScroll(listState, Orientation.Vertical)
                                     .zIndex(1f),
@@ -1447,6 +1469,7 @@ fun MetaDetailsScreen(
                                                 showOverallRatings = metaScreenSettingsUiState.showOverallRatings,
                                                 isMdbListActive = mdbListSettings.isActive,
                                                 horizontalPadding = contentHorizontalPadding,
+                                                viewportHeight = viewportHeight,
                                                 heroTrailerSourceUrl = heroTrailerSourceUrl,
                                                 heroTrailerReady = heroTrailerReady,
                                                 heroTrailerMuted = heroTrailerMuted,
@@ -1461,6 +1484,7 @@ fun MetaDetailsScreen(
                                                             isWatched = isWatched,
                                                             isTablet = true,
                                                             shuffleEnabled = shuffleSettings.enabled,
+                                                            primaryFocusRequester = detailPrimaryFocusRequester,
                                                             onPlayClick = onPrimaryPlayClick,
                                                             onPlayLongClick = if (showManualPlayOption) onPrimaryPlayLongClick else null,
                                                             onShuffleClick = onShuffleClick,
@@ -1529,6 +1553,7 @@ fun MetaDetailsScreen(
                                         isPrimaryPlayEnabled = isPrimaryPlayEnabled,
                                         isSaved = isSaved,
                                         isWatched = isWatched,
+                                        primaryActionFocusRequester = detailPrimaryFocusRequester,
                                         onShuffleClick = if (showShuffleButton) ({
                                             if (shuffleSettings.enabled) saveShuffle(shuffleSettings.copy(enabled = false)) else showShuffle = true
                                         }) else null,
@@ -1650,10 +1675,16 @@ fun MetaDetailsScreen(
                         if (!isDesktop && !useDesktopDetailLayout && showHeroBackButton) {
                             NuvioBackButton(
                                 onClick = onBackFromDetails,
-                                modifier = Modifier.padding(
-                                    start = 12.dp,
-                                    top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp,
-                                ).zIndex(2f),
+                                modifier = Modifier
+                                    .padding(
+                                        start = 12.dp,
+                                        top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp,
+                                    )
+                                    .focusProperties {
+                                        down = detailContentRequester
+                                        right = detailContentRequester
+                                    }
+                                    .zIndex(2f),
                                 containerColor = Color.Transparent,
                                 contentColor = MaterialTheme.colorScheme.onBackground,
                             )
@@ -1665,6 +1696,10 @@ fun MetaDetailsScreen(
                                 modifier = Modifier
                                     .statusBarsPadding()
                                     .padding(start = desktopPageHorizontalPadding, top = 32.dp)
+                                    .focusProperties {
+                                        down = detailContentRequester
+                                        right = detailContentRequester
+                                    }
                                     .zIndex(2f),
                                 containerColor = Color.Black.copy(alpha = 0.34f),
                                 showContainerOnDesktop = true,
@@ -1698,6 +1733,7 @@ fun MetaDetailsScreen(
                                 },
                                 onBack = onBackFromDetails,
                                 onToggleSaved = toggleSaved,
+                                contentFocusRequester = detailContentRequester,
                                 modifier = Modifier.zIndex(2f),
                             )
                         }
@@ -2257,6 +2293,7 @@ private fun LazyListScope.configuredMetaSectionItems(
     isPrimaryPlayEnabled: Boolean,
     isSaved: Boolean,
     isWatched: Boolean,
+    primaryActionFocusRequester: FocusRequester? = null,
     onPrimaryPlayClick: () -> Unit,
     onShuffleClick: (() -> Unit)?,
     shuffleEnabled: Boolean,
@@ -2342,6 +2379,7 @@ private fun LazyListScope.configuredMetaSectionItems(
                     isPrimaryPlayEnabled = isPrimaryPlayEnabled,
                     isSaved = isSaved,
                     isWatched = isWatched,
+                    primaryActionFocusRequester = primaryActionFocusRequester,
                     onPrimaryPlayClick = onPrimaryPlayClick,
                     onShuffleClick = onShuffleClick,
                     shuffleEnabled = shuffleEnabled,
@@ -2571,6 +2609,7 @@ private fun ConfiguredMetaSections(
     isPrimaryPlayEnabled: Boolean,
     isSaved: Boolean,
     isWatched: Boolean,
+    primaryActionFocusRequester: FocusRequester? = null,
     onPrimaryPlayClick: () -> Unit,
     onShuffleClick: (() -> Unit)?,
     shuffleEnabled: Boolean,
@@ -2641,6 +2680,7 @@ private fun ConfiguredMetaSections(
                     isWatched = isWatched,
                     isTablet = isTablet,
                     shuffleEnabled = shuffleEnabled,
+                    primaryFocusRequester = primaryActionFocusRequester,
                     onPlayClick = onPrimaryPlayClick,
                     onPlayLongClick = if (showManualPlayOption) onPrimaryPlayLongClick else null,
                     onShuffleClick = onShuffleClick,

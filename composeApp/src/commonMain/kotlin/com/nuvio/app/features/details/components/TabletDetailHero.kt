@@ -275,6 +275,7 @@ fun TabletDetailHero(
     showOverallRatings: Boolean,
     isMdbListActive: Boolean,
     horizontalPadding: Dp,
+    viewportHeight: Dp = 0.dp,
     heroTrailerSourceUrl: String?,
     heroTrailerReady: Boolean,
     heroTrailerMuted: Boolean,
@@ -291,11 +292,16 @@ fun TabletDetailHero(
     )
     var logoLoadError by remember(meta.id, meta.logo) { mutableStateOf(false) }
     val logoUrl = meta.logo?.takeIf { it.isNotBlank() }
+    val heroMinHeight = if (viewportHeight > 0.dp) {
+        minOf(TabletHeroHeight, viewportHeight)
+    } else {
+        TabletHeroHeight
+    }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = TabletHeroHeight)
+            .heightIn(min = heroMinHeight)
             .onSizeChanged { onHeightChanged(it.height) },
     ) {
         Column(

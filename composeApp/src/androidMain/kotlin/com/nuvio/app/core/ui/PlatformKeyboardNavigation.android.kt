@@ -48,6 +48,9 @@ internal object AndroidTvNavigationBridge {
     @Volatile
     private var rootFocusManager: FocusManager? = null
 
+    @Volatile
+    internal var isImeEditingActive: Boolean = false
+
     private var consumedKeyCode: Int? = null
 
     internal fun registerFocusManager(focusManager: FocusManager?) {
@@ -172,25 +175,48 @@ internal object AndroidTvNavigationBridge {
             return true
         }
 
-        // 4. Pressing Up at the very top of a Compose-driven tab (e.g. Settings/Search) returns focus
-        // to the Top Navigation Bar so even a minimal 5-button CEC remote can switch tabs.
-        if (direction == ControllerDirection.Up &&
-            !ControllerFocusEngine.hasInteractiveContent &&
-            ComposePopupFocus.active == null &&
-            activeFocusManager != null
-        ) {
-            if (activeFocusManager.moveFocus(FocusDirection.Up)) {
+        // 4. When the user explicitly unlocked a text field for editing, let Android's native
+        // text cursor and soft keyboard handle directional keys.
+        if (isImeEditingActive) {
+            return false
+        }
+
+        // 5. Drive Compose directional focus directly via FocusManager so TV D-pad navigation
+        // works reliably even when Android's ViewRootImpl is still in touch mode, and scroll
+        // long Compose screens (such as Details) when reaching the edge of composed items.
+        if (activeFocusManager != null) {
+            val composeDirection = when (direction) {
+                ControllerDirection.Left -> FocusDirection.Left
+                ControllerDirection.Right -> FocusDirection.Right
+                ControllerDirection.Up -> FocusDirection.Up
+                ControllerDirection.Down -> FocusDirection.Down
+            }
+            if (activeFocusManager.moveFocus(composeDirection)) {
                 consumedKeyCode = event.keyCode
                 return true
             }
-            if (ControllerManager.dispatchKeyboardShortcut(XboxButton.Menu)) {
+            // Pressing Up at the very top of a Compose-driven root tab (Settings/Search) returns
+            // focus to the Top Navigation Bar so a 5-button CEC remote can switch tabs.
+            if (direction == ControllerDirection.Up &&
+                !ControllerFocusEngine.hasInteractiveContent &&
+                !ControllerFocusEngine.deferNavigationToCompose &&
+                ComposePopupFocus.active == null &&
+                ControllerManager.dispatchKeyboardShortcut(XboxButton.Menu)
+            ) {
                 activeFocusManager.clearFocus(force = true)
+                consumedKeyCode = event.keyCode
+                return true
+            }
+            if (ComposePopupFocus.active == null &&
+                (direction == ControllerDirection.Up || direction == ControllerDirection.Down) &&
+                ControllerFocusEngine.scrollActivePage(down = direction == ControllerDirection.Down)
+            ) {
                 consumedKeyCode = event.keyCode
                 return true
             }
         }
 
-        // 5. Otherwise let Android Compose handle directional focus and text-field cursor movement natively.
+        // 6. Otherwise let Android Compose handle remaining directional events (e.g. sliders).
         return false
     }
 }
@@ -241,6 +267,13 @@ actual fun PlatformTvImeGate(content: @Composable () -> Unit) {
     val keyboardController = LocalSoftwareKeyboardController.current
     var activeInputSessions by remember { mutableIntStateOf(0) }
     var imeUnlocked by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeInputSessions, imeUnlocked) {
+        AndroidTvNavigationBridge.isImeEditingActive = activeInputSessions > 0 && imeUnlocked
+    }
+    DisposableEffect(Unit) {
+        onDispose { AndroidTvNavigationBridge.isImeEditingActive = false }
+    }
 
     val interceptor = remember(keyboardController) {
         PlatformTextInputInterceptor { request, nextHandler ->

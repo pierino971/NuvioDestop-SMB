@@ -15,7 +15,9 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -167,32 +169,32 @@ internal object ContentEntry {
 
     /** Returns true only when an active, placed screen entry accepted the focus request. */
     fun request(): Boolean {
+        if (FirstPosterEntry.request() && FocusPresence.hasAnyFocus) return true
         val target = activeEntries.values.lastOrNull() ?: return false
         return runCatching { target.requestFocus() }.isSuccess && FocusPresence.hasAnyFocus
     }
 }
 
-fun Modifier.nuvioContentEntry(): Modifier = composed {
+fun Modifier.nuvioContentEntry(
+    entryRequester: FocusRequester? = null,
+): Modifier = composed {
     val key = remember { Any() }
-    val requester = remember { FocusRequester() }
-    val focusManager = LocalFocusManager.current
+    val fallbackRequester = remember { FocusRequester() }
+    val requester = entryRequester ?: fallbackRequester
     val screenActive = LocalScreenActive.current
-    var entryFocused by remember { mutableStateOf(false) }
-    DisposableEffect(key, screenActive) {
+    DisposableEffect(key, requester, screenActive) {
         if (screenActive) ContentEntry.register(key, requester)
         onDispose { ContentEntry.unregister(key) }
     }
-    // Focusing the container is a request for "the first item of this screen", not a destination
-    // the user should ever land on, so immediately delegate to the first focusable child.
-    LaunchedEffect(entryFocused, screenActive) {
-        if (screenActive && entryFocused && !FirstPosterEntry.request()) {
-            focusManager.moveFocus(FocusDirection.Next)
-        }
-    }
+    // Keep both this entry target and any subsequent container target (such as LazyColumn's
+    // internal scrollable FocusTargetNode in Compose 1.8+) non-focusable (`canFocus = false`),
+    // so sibling controls (e.g. a floating back button) can traverse directly into descendants
+    // via 2D directional focus search instead of getting trapped outside the container.
     this
         .focusRequester(requester)
-        .onFocusChanged { entryFocused = it.isFocused }
-        .focusable()
+        .focusProperties { canFocus = false }
+        .focusTarget()
+        .focusProperties { canFocus = false }
 }
 
 /**
