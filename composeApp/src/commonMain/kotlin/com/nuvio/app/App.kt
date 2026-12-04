@@ -141,7 +141,9 @@ internal fun AppEnvironment(content: @Composable () -> Unit) {
                 LocalIsControllerNavigationActive provides isControllerNavigationActive,
             ) {
                 PlatformKeyboardNavigationHost()
-                content()
+                com.nuvio.app.core.ui.PlatformTvImeGate {
+                    content()
+                }
             }
         }
     }

@@ -122,7 +122,8 @@ fun NuvioModalBottomSheet(
             scrimColor = tokens.colors.overlayScrim,
             dragHandle = null,
         ) {
-            CompositionLocalProvider(LocalBottomInsetsConsumed provides true) {
+            PlatformTvImeGate {
+                CompositionLocalProvider(LocalBottomInsetsConsumed provides true) {
                 Column(
                     modifier = modifier
                         .padding(NuvioTokens.Space.s10)
@@ -142,6 +143,7 @@ fun NuvioModalBottomSheet(
                         content()
                     }
                 }
+            }
             }
         }
     }

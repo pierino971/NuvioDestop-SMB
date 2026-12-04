@@ -3,6 +3,7 @@ package com.nuvio.app.features.player.desktop
 import androidx.compose.ui.graphics.Color
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.player.PlayerControlAddonSubtitleItem
+import com.nuvio.app.features.player.PlayerControlCastState
 import com.nuvio.app.features.player.PlayerControlEpisodeItem
 import com.nuvio.app.features.player.PlayerControlFilterItem
 import com.nuvio.app.features.player.PlayerControlPartyState
@@ -1817,6 +1818,8 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         }
         append(",\"party\":")
         append(partyJson.encodeToString(PlayerControlPartyState.serializer(), party.withWebviewImages(onImageReady)))
+        append(",\"cast\":")
+        append(partyJson.encodeToString(PlayerControlCastState.serializer(), cast))
         append('}')
     }
 

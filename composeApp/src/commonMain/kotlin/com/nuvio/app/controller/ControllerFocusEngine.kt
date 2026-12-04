@@ -403,6 +403,15 @@ object ControllerFocusEngine {
         _isNavigationZoneExpanded.value = expanded
     }
 
+    internal fun clearContentGroupFocusMemory(prefix: String? = null) {
+        if (prefix == null) {
+            lastFocusedByGroup.clear()
+        } else {
+            lastFocusedByGroup.keys.filter { it.startsWith(prefix) }.forEach { lastFocusedByGroup.remove(it) }
+        }
+        lastFocusedByZone.remove(ControllerFocusZone.Content)
+    }
+
     private var activeRouteKey: String? = null
     private var hasUserNavigatedOnCurrentRoute: Boolean = false
 
@@ -1808,7 +1817,7 @@ object ControllerFocusEngine {
                     val targetRow = if (currentInRefreshed != -1 && currentInRefreshed < refreshedRows.lastIndex) {
                         refreshedRows[currentInRefreshed + 1]
                     } else {
-                        refreshedRows.lastOrNull()
+                        refreshedRows.lastOrNull { it.centerY >= currentRow.centerY - 4f }
                     }
                     val target = targetRow?.let { selectBestTargetNodeInRow(current, it) }
                     if (target != null) {

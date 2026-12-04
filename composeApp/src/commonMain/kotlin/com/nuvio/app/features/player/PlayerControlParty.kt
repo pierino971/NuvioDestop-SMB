@@ -72,3 +72,11 @@ data class PlayerControlChatMessage(
     val endsGroup: Boolean = false,
     val showTime: Boolean = false,
 )
+
+@Serializable
+data class PlayerControlCastState(
+    val available: Boolean = false,
+    val active: Boolean = false,
+    val deviceName: String = "",
+    val label: String = "Cast",
+)

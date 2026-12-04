@@ -4,7 +4,10 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -119,7 +122,8 @@ internal fun PlayerTimeline(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val isDragged by interactionSource.collectIsDraggedAsState()
-    val isInteracting = enabled && durationMs > 0L && (isPressed || isDragged)
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val isInteracting = enabled && durationMs > 0L && (isPressed || isDragged || isFocused)
     val trackThickness by animateDpAsState(
         targetValue = if (isInteracting) 10.dp else 6.dp,
         animationSpec = tween(durationMillis = if (isInteracting) 140 else 180),
@@ -191,6 +195,7 @@ internal fun PlayerTimeline(
                 .height(24.dp)
                 .wrapContentHeight(Alignment.Bottom, unbounded = true)
                 .requiredHeight(48.dp)
+                .nuvioFocusBorder(RoundedCornerShape(8.dp), borderWidth = 2.dp)
                 .semantics { contentDescription = description },
         )
     }

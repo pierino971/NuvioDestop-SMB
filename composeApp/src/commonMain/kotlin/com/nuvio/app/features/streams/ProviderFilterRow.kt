@@ -185,7 +185,6 @@ private fun FilterChip(
             .clip(chipShape)
             .nuvioFocusBorder(chipShape)
             .background(containerColor)
-            .nuvioFocusBorder(RoundedCornerShape(16.dp))
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

@@ -2,6 +2,7 @@ package com.nuvio.app.features.servers.tailscale
 
 import android.content.Context
 import android.os.Build
+import android.system.Os
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -37,7 +38,9 @@ internal actual object TailscalePlatformBridge {
                 }
             }
             val ctx = checkNotNull(appContext) { "TailscalePlatformBridge not initialized." }
-            val stateDir = File(ctx.filesDir, "tailscale").apply { mkdirs() }.absolutePath
+            val stateBase = File(ctx.filesDir, "tailscale").apply { mkdirs() }
+            ensureAndroidTailscaleEnv(stateBase)
+            val stateDir = stateBase.absolutePath
             val raw = AndroidTailscaleNativeBridge.nativeStart(stateDir)
             if (raw.startsWith("ERR|")) {
                 error("Tailscale bridge start failed: ${raw.removePrefix("ERR|")}")
@@ -66,5 +69,21 @@ internal actual object TailscalePlatformBridge {
     actual fun defaultHostname(): String {
         val model = Build.MODEL.orEmpty().ifBlank { "android" }
         return "nuvio-$model"
+    }
+
+    private fun ensureAndroidTailscaleEnv(baseDir: File) {
+        val envDirs = mapOf(
+            "TS_LOGS_DIR" to File(baseDir, "logs"),
+            "HOME" to File(baseDir, "home"),
+            "XDG_CACHE_HOME" to File(baseDir, "cache"),
+            "XDG_CONFIG_HOME" to File(baseDir, "config"),
+            "TMPDIR" to File(baseDir, "tmp"),
+        )
+        envDirs.forEach { (key, dir) ->
+            runCatching {
+                dir.mkdirs()
+                Os.setenv(key, dir.absolutePath, true)
+            }
+        }
     }
 }

@@ -42,6 +42,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavKey
@@ -131,6 +132,11 @@ import com.nuvio.app.features.library.toMetaPreview
 import com.nuvio.app.features.membership.MemberAccessRepository
 import com.nuvio.app.features.notifications.EpisodeReleaseNotificationsRepository
 import com.nuvio.app.features.p2p.P2pSettingsRepository
+import com.nuvio.app.features.cast.CastDevicePickerSheet
+import com.nuvio.app.features.cast.CastMiniBar
+import com.nuvio.app.features.cast.CastRemotePlayerOverlay
+import com.nuvio.app.features.cast.CastSessionManager
+import com.nuvio.app.features.cast.isCastingUiAvailable
 import com.nuvio.app.features.party.PartyMedia
 import com.nuvio.app.features.party.PartyRepository
 import com.nuvio.app.features.party.PartyScreen
@@ -404,6 +410,10 @@ internal fun MainAppContent(
     var networkToastBaselineReady by rememberSaveable { mutableStateOf(false) }
     var lastNetworkToastCondition by rememberSaveable { mutableStateOf(NetworkCondition.Unknown.name) }
     var watchSourceReconnectPending by remember { mutableStateOf(false) }
+    var showAppCastRemote by remember { mutableStateOf(false) }
+    var showAppCastPicker by remember { mutableStateOf(false) }
+    val castUiAvailable = remember { isCastingUiAvailable() }
+    val appCastState by CastSessionManager.state.collectAsStateWithLifecycle()
     val serversRevision by remember {
         ServerRepository.ensureLoaded()
         ServerRepository.uiState
@@ -696,6 +706,11 @@ internal fun MainAppContent(
                 SyncManager.pullAllForProfile(syncProfileId)
             }
         }
+        withContext(Dispatchers.Default) {
+            com.nuvio.app.core.sync.mariadb.MariaDbSyncRepository.syncIfEnabled(
+                activeProfileId ?: ProfileRepository.activeProfileId,
+            )
+        }
         try {
             AppForegroundMonitor.events().collect { visibility ->
                 when (visibility) {
@@ -708,6 +723,11 @@ internal fun MainAppContent(
                             SyncManager.requestForegroundPull(syncProfileId)
                         } else {
                             SyncManager.stopPeriodicNuvioSyncPull()
+                        }
+                        launch(Dispatchers.Default) {
+                            com.nuvio.app.core.sync.mariadb.MariaDbSyncRepository.syncIfEnabled(
+                                activeProfileId ?: ProfileRepository.activeProfileId,
+                            )
                         }
                     }
                     AppVisibility.Background -> SyncManager.stopPeriodicNuvioSyncPull()
@@ -2286,6 +2306,37 @@ internal fun MainAppContent(
                     .align(Alignment.BottomCenter)
                     .zIndex(15f),
             )
+
+            if (castUiAvailable && currentRoute !is PlayerRoute && appCastState.connectedDevice != null) {
+                CastMiniBar(
+                    onOpenRemote = { showAppCastRemote = true },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 84.dp)
+                        .zIndex(14f),
+                )
+            } else if (showAppCastRemote && appCastState.connectedDevice == null) {
+                showAppCastRemote = false
+            }
+
+            if (castUiAvailable && showAppCastRemote && appCastState.connectedDevice != null && currentRoute !is PlayerRoute) {
+                CastRemotePlayerOverlay(
+                    state = appCastState,
+                    onSwitchDevice = { showAppCastPicker = true },
+                    onBack = { showAppCastRemote = false },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(18f),
+                )
+            }
+
+            if (castUiAvailable) {
+                CastDevicePickerSheet(
+                    visible = showAppCastPicker,
+                    mediaRequest = appCastState.activeMedia,
+                    onDismiss = { showAppCastPicker = false },
+                )
+            }
 
             NuvioToastHost(
                 modifier = Modifier

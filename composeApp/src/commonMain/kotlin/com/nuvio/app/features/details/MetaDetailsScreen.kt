@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
+import com.nuvio.app.core.ui.nuvioContentEntry
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -1305,6 +1306,7 @@ fun MetaDetailsScreen(
                                 state = listState,
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .nuvioContentEntry()
                                     .nestedScroll(heroStretchState.nestedScrollConnection)
                                     .nuvioDesktopDragScroll(listState, Orientation.Vertical)
                                     .zIndex(1f),

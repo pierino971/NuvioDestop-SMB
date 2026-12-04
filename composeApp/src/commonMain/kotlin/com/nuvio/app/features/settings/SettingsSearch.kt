@@ -364,6 +364,16 @@ internal fun settingsSearchEntries(
         section = accountPage,
         category = accountCategory,
     )
+    val mariaDbPage = stringResource(Res.string.compose_settings_page_mariadb)
+    addRow(
+        page = SettingsPage.MariaDbSync,
+        key = "mariadb-sync",
+        title = mariaDbPage,
+        description = stringResource(Res.string.compose_settings_root_mariadb_description),
+        pageLabel = mariaDbPage,
+        section = mariaDbPage,
+        category = accountCategory,
+    )
     if (accountDeletionEnabled) {
         addRow(
             page = SettingsPage.Account,

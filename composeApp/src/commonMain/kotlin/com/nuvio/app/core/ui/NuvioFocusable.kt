@@ -1,6 +1,5 @@
 package com.nuvio.app.core.ui
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.DisposableEffect
@@ -13,16 +12,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.controller.ControllerManager
@@ -30,6 +33,8 @@ import com.nuvio.app.controller.rememberIsControllerNavigationActive
 import com.nuvio.app.isDesktop
 import com.nuvio.app.isIos
 import kotlin.concurrent.Volatile
+
+private val FocusBorderHaloColor = Color(0xFF090A10)
 
 fun Modifier.nuvioFocusBorder(
     shape: Shape,
@@ -46,11 +51,27 @@ fun Modifier.nuvioFocusBorder(
         this
             .onFocusChanged { focused = it.isFocused }
             .then(
-                if (showRing) Modifier.border(
-                    width = borderWidth,
-                    color = tokens.colors.focusRing,
-                    shape = shape,
-                ) else Modifier,
+                if (showRing) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        val outline = shape.createOutline(size, layoutDirection, this)
+                        val ringWidthPx = borderWidth.toPx()
+                        val haloWidthPx = (borderWidth + 2.dp).toPx()
+                        // Dual-ring ensures focus stays legible on both dark backgrounds and bright/white buttons.
+                        drawOutline(
+                            outline = outline,
+                            color = FocusBorderHaloColor,
+                            style = Stroke(width = haloWidthPx),
+                        )
+                        drawOutline(
+                            outline = outline,
+                            color = tokens.colors.focusRing,
+                            style = Stroke(width = ringWidthPx),
+                        )
+                    }
+                } else {
+                    Modifier
+                },
             )
     }
 }
@@ -131,34 +152,45 @@ fun Modifier.nuvioTrackTopBarFocus(): Modifier =
  * but unplaced, and forwarding into an unplaced pane leaves focus stranded on the container.
  */
 internal object ContentEntry {
-    val requester = FocusRequester()
+    private val activeEntries = linkedMapOf<Any, FocusRequester>()
 
-    @Volatile
-    var attached: Boolean = false
+    val requester: FocusRequester
+        get() = activeEntries.values.lastOrNull() ?: FocusRequester.Default
 
-    /** Returns true when the handoff was actually requested. */
+    fun register(key: Any, requester: FocusRequester) {
+        activeEntries[key] = requester
+    }
+
+    fun unregister(key: Any) {
+        activeEntries.remove(key)
+    }
+
+    /** Returns true only when an active, placed screen entry accepted the focus request. */
     fun request(): Boolean {
-        if (!attached) return false
-        return runCatching { requester.requestFocus() }.isSuccess
+        val target = activeEntries.values.lastOrNull() ?: return false
+        return runCatching { target.requestFocus() }.isSuccess && FocusPresence.hasAnyFocus
     }
 }
 
 fun Modifier.nuvioContentEntry(): Modifier = composed {
+    val key = remember { Any() }
+    val requester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
+    val screenActive = LocalScreenActive.current
     var entryFocused by remember { mutableStateOf(false) }
-    DisposableEffect(Unit) {
-        ContentEntry.attached = true
-        onDispose { ContentEntry.attached = false }
+    DisposableEffect(key, screenActive) {
+        if (screenActive) ContentEntry.register(key, requester)
+        onDispose { ContentEntry.unregister(key) }
     }
     // Focusing the container is a request for "the first item of this screen", not a destination
     // the user should ever land on, so immediately delegate to the first focusable child.
-    LaunchedEffect(entryFocused) {
-        if (entryFocused && !FirstPosterEntry.request()) {
+    LaunchedEffect(entryFocused, screenActive) {
+        if (screenActive && entryFocused && !FirstPosterEntry.request()) {
             focusManager.moveFocus(FocusDirection.Next)
         }
     }
     this
-        .focusRequester(ContentEntry.requester)
+        .focusRequester(requester)
         .onFocusChanged { entryFocused = it.isFocused }
         .focusable()
 }

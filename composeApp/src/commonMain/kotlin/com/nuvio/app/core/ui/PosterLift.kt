@@ -168,9 +168,8 @@ internal fun Modifier.posterCardClickable(
     val source = remember(graphicsContext, zoomImageUrl, eagerLayerRecording) {
         PosterLiftSource(graphicsContext, eagerLayerRecording = eagerLayerRecording)
     }
-    val controllerFocusId = remember(focusId, zoomImageUrl) {
-        focusId ?: zoomImageUrl?.takeIf { it.isNotBlank() }?.let { "poster_${it.hashCode()}" }
-            ?: "poster_card_${nextPosterCardFocusId++}"
+    val controllerFocusId = remember(focusId) {
+        focusId ?: "poster_card_${nextPosterCardFocusId++}"
     }
     val posterModifier = Modifier
         .then(

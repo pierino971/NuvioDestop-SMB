@@ -181,6 +181,21 @@ object HomeCatalogSettingsSyncService {
         completedInitialPull = token
     }
 
+    internal fun exportForMariaDb(): String {
+        val payload = HomeCatalogSettingsRepository.exportToSyncPayload()
+        return json.encodeToString(SyncHomeCatalogPayload.serializer(), payload)
+    }
+
+    internal fun applyFromMariaDb(rawJson: String): Boolean {
+        val obj = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return false
+        val localPayload = HomeCatalogSettingsRepository.exportToSyncPayload()
+        val parsed = decodePayloadPreservingLocalDefaults(obj, localPayload) ?: return false
+        if (parsed.items.isNotEmpty() || localPayload.items.isEmpty()) {
+            applyRemotePayload(parsed)
+        }
+        return true
+    }
+
     private fun applyRemotePayload(
         payload: SyncHomeCatalogPayload,
     ) {

@@ -9,3 +9,10 @@ import androidx.compose.runtime.Composable
  */
 @Composable
 expect fun PlatformKeyboardNavigationHost()
+
+/**
+ * Prevents Android's soft keyboard from opening automatically whenever D-pad/remote focus traverses
+ * over a text field, opening it only after an explicit OK/Enter press or pointer tap.
+ */
+@Composable
+expect fun PlatformTvImeGate(content: @Composable () -> Unit)

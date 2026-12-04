@@ -83,6 +83,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.nuvio.app.controller.ControllerFocusZone
+import com.nuvio.app.controller.controllerFocusable
 import com.nuvio.app.isDesktop
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.home_view_all
@@ -623,6 +625,7 @@ fun NuvioPosterCard(
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     hoverInteractionSource: MutableInteractionSource? = null,
+    focusId: String? = null,
 ) {
     val posterCardStyle = rememberPosterCardStyleUiState()
     val tokens = MaterialTheme.nuvio
@@ -663,6 +666,7 @@ fun NuvioPosterCard(
                     zoomImageUrl = imageUrl,
                     zoomCornerRadius = posterCardStyle.cornerRadiusDp.dp,
                     hoverScaleEnabled = false,
+                    focusId = focusId,
                 )
                 .clip(cardShape)
                 .background(tokens.colors.surface)
@@ -817,6 +821,7 @@ private fun NuvioShelfSectionHeader(
                 Modifier
             }
             NuvioViewAllPill(
+                titleKey = title,
                 onClick = onViewAllClick,
                 size = viewAllPillSize,
                 modifier = viewAllPlaceholderModifier,
@@ -827,28 +832,49 @@ private fun NuvioShelfSectionHeader(
 
 @Composable
 private fun NuvioViewAllPill(
+    titleKey: String,
     onClick: (() -> Unit)?,
     size: NuvioViewAllPillSize,
     modifier: Modifier = Modifier,
 ) {
     val tokens = MaterialTheme.nuvio
-    val actionSize = if (size == NuvioViewAllPillSize.Compact) NuvioTokens.Space.s32 else NuvioTokens.Space.s40
+    val actionHeight = if (size == NuvioViewAllPillSize.Compact) NuvioTokens.Space.s32 else NuvioTokens.Space.s40
     val iconSize = if (size == NuvioViewAllPillSize.Compact) NuvioTokens.Icon.sm else tokens.icons.md
     val viewAllText = stringResource(Res.string.home_view_all)
 
     val pillShape = RoundedCornerShape(NuvioTokens.Radius.xl)
-    Box(
+    Row(
         modifier = modifier
-            .size(actionSize)
+            .height(actionHeight)
+            .clip(pillShape)
             .background(color = tokens.colors.surface, shape = pillShape)
             .then(if (onClick != null) {
-                Modifier.nuvioFocusBorder(pillShape).clickable(onClick = onClick)
-            } else Modifier),
-        contentAlignment = Alignment.Center,
+                Modifier
+                    .nuvioFocusBorder(pillShape, borderWidth = 2.dp)
+                    .controllerFocusable(
+                        id = "view_all_pill_$titleKey",
+                        zone = ControllerFocusZone.Content,
+                        groupKey = "view_all_$titleKey",
+                        selectLabel = viewAllText,
+                        onSelect = onClick,
+                    )
+                    .clickable(onClick = onClick)
+            } else {
+                Modifier
+            })
+            .padding(horizontal = NuvioTokens.Space.s10),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s4),
     ) {
+        Text(
+            text = viewAllText,
+            style = MaterialTheme.typography.labelMedium,
+            color = tokens.colors.textPrimary,
+            maxLines = 1,
+        )
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = viewAllText,
+            contentDescription = null,
             tint = tokens.colors.textMuted,
             modifier = Modifier.size(iconSize),
         )

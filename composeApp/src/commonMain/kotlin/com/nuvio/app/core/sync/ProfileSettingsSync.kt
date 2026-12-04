@@ -240,6 +240,24 @@ object ProfileSettingsSync {
         log.d { "pushToRemoteLocked(profileId=$profileId) — success" }
     }
 
+    internal fun exportSettingsJsonString(): String =
+        json.encodeToString(MobileProfileSettingsBlob.serializer(), exportSettingsBlob())
+
+    internal fun applySettingsJsonString(raw: String): Boolean {
+        val blob = runCatching {
+            json.decodeFromString(MobileProfileSettingsBlob.serializer(), raw)
+        }.getOrNull() ?: return false
+        ensureRepositoriesLoaded()
+        isApplyingRemoteBlob = true
+        try {
+            applyRemoteBlob(blob)
+            skipNextPushSignature = currentObservedStateSignature()
+        } finally {
+            isApplyingRemoteBlob = false
+        }
+        return true
+    }
+
     private fun exportSettingsBlob(): MobileProfileSettingsBlob {
         ensureRepositoriesLoaded()
         return MobileProfileSettingsBlob(

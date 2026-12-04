@@ -1133,6 +1133,32 @@ object WatchedRepository {
         }
     }
 
+    internal fun exportForMariaDb(profileId: Int): List<WatchedItem> {
+        ensureLoaded()
+        if (currentProfileId != profileId) {
+            loadFromDisk(profileId)
+        }
+        return itemsStore.read { nuvioItems, _, _, _ ->
+            nuvioItems.values.map(WatchedItem::normalizedMarkedAt)
+        }
+    }
+
+    internal fun applyMariaDbItems(profileId: Int, merged: Map<String, WatchedItem>) {
+        ensureLoaded()
+        if (currentProfileId != profileId) {
+            loadFromDisk(profileId)
+        }
+        itemsStore.update { nuvioItems, _, dirtyNuvioKeys, _ ->
+            nuvioItems.clear()
+            nuvioItems.putAll(merged.mapValues { (_, v) -> v.normalizedMarkedAt() })
+            dirtyNuvioKeys.clear()
+        }
+        nuvioHasLoaded = true
+        nuvioHasLoadedRemote = true
+        publish()
+        persist()
+    }
+
     private fun publish() {
         val (nuvioItems, providerItems) = itemsStore.read { storedNuvioItems, storedProviderItems, _, _ ->
             storedNuvioItems.values.toList() to storedProviderItems.mapValues { (_, itemsByKey) ->

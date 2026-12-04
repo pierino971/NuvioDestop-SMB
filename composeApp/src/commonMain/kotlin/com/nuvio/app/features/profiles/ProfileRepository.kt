@@ -551,6 +551,41 @@ object ProfileRepository {
         }
     }
 
+    internal fun exportProfilesForMariaDb(): List<NuvioProfile> =
+        _state.value.profiles.sortedBy { it.profileIndex }
+
+    internal fun applyMariaDbProfiles(profiles: List<NuvioProfile>) {
+        val sorted = profiles.sortedBy { it.profileIndex }
+        if (sorted.isEmpty()) return
+        val nextActive = sorted.find { it.profileIndex == activeProfileIndex } ?: sorted.firstOrNull()
+        _state.value = _state.value.copy(
+            profiles = sorted,
+            isLoaded = true,
+            activeProfile = nextActive,
+        )
+        if (nextActive != null) {
+            activeProfileIndex = nextActive.profileIndex
+        }
+        syncPinCache(sorted)
+        persistAllowingOffline()
+    }
+
+    private fun persistAllowingOffline() {
+        val state = _state.value
+        val userId = (AuthRepository.state.value as? AuthState.Authenticated)?.userId ?: "mariadb-local"
+        ProfileStorage.savePayload(
+            json.encodeToString(
+                StoredProfilePayload(
+                    userId = userId,
+                    activeProfileIndex = activeProfileIndex,
+                    hasEverSelectedProfile = state.hasEverSelectedProfile,
+                    rememberLastProfileEnabled = state.rememberLastProfileEnabled,
+                    profiles = state.profiles,
+                ),
+            ),
+        )
+    }
+
     private fun persist() {
         val authState = AuthRepository.state.value as? AuthState.Authenticated ?: return
         val state = _state.value

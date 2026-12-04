@@ -18,6 +18,7 @@ private val nuvioBackgroundColor = UIColor(red = 0.051, green = 0.051, blue = 0.
 @Suppress("unused")
 fun MainViewController(): UIViewController = nuvioComposeViewController {
     TailscaleRepository.restoreIfEnabled()
+    com.nuvio.app.core.sync.mariadb.MariaDbSyncRepository.initialize()
     App()
 }
 

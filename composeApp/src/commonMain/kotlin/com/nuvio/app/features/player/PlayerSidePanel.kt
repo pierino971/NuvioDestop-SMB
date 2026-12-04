@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -262,6 +263,7 @@ private fun AddonFilterChip(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(20.dp))
+            .nuvioFocusBorder(RoundedCornerShape(20.dp), borderWidth = 2.dp)
             .background(containerColor)
             .border(
                 1.dp,

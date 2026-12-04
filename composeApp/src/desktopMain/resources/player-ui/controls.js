@@ -41,6 +41,7 @@ const audioLabel = document.getElementById("audioLabel");
 const sourcesLabel = document.getElementById("sourcesLabel");
 const episodesLabel = document.getElementById("episodesLabel");
 const submitIntroButton = document.getElementById("submitIntroButton");
+const castButton = document.getElementById("castButton");
 const videoSettingsButton = document.getElementById("videoSettingsButton");
 const backButton = document.getElementById("backButton");
 const stopButton = document.getElementById("stopButton");
@@ -2893,6 +2894,14 @@ const renderChrome = () => {
   }
   setAttr(submitIntroButton, "aria-label", state.submitIntroLabel || "Submit Intro");
   setAttr(videoSettingsButton, "aria-label", state.videoSettingsLabel || "Video settings");
+  if (castButton) {
+    const castState = state.cast || {};
+    castButton.hidden = !castState.available;
+    castButton.classList.toggle("party-active", Boolean(castState.active));
+    const castLabel = castState.label || "Cast";
+    setAttr(castButton, "aria-label", castLabel);
+    setAttr(castButton, "title", castLabel);
+  }
   setProgress(positionMs, durationMs, bufferedPositionMs);
   if (showError) {
     skipPrompt.classList.remove("visible", "show-progress");
@@ -4094,6 +4103,13 @@ if (pipLockBadge) {
   pipLockBadge.addEventListener("click", event => {
     event.stopPropagation();
     setPipLocked(false);
+  });
+}
+
+if (castButton) {
+  castButton.addEventListener("click", event => {
+    event.stopPropagation();
+    send("castOpen", 0);
   });
 }
 

@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
@@ -502,7 +503,11 @@ fun LibraryScreen(
                             selectedMode = sourceMode,
                             showServers = hasServers,
                             onModeSelected = { mode ->
-                                sourceModeName = mode.name
+                                if (sourceModeName != mode.name) {
+                                    sourceModeName = mode.name
+                                    com.nuvio.app.controller.ControllerFocusEngine.clearContentGroupFocusMemory()
+                                    coroutineScope.launch { listState.scrollToItem(0) }
+                                }
                             },
                             isUpdatingAll = isUpdatingAll,
                             isCleaningLibrary = isCleaningLibrary,
@@ -956,7 +961,18 @@ private fun CloudLibrarySearchField(
     OutlinedTextField(
         value = query,
         onValueChange = onQueryChange,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .nuvioFocusBorder(RoundedCornerShape(12.dp), borderWidth = 2.dp)
+            .controllerFocusable(
+                id = "cloud_library_search",
+                zone = ControllerFocusZone.Content,
+                groupKey = "cloud_library_search",
+                shape = RoundedCornerShape(12.dp),
+                cornerRadius = 12.dp,
+                selectLabel = stringResource(Res.string.cloud_library_search_label),
+                onSelect = {},
+            ),
         singleLine = true,
         shape = RoundedCornerShape(12.dp),
         placeholder = { Text(stringResource(Res.string.cloud_library_search_label)) },
@@ -1166,7 +1182,7 @@ private fun LibraryActionChip(
             )
             .clickable(enabled = enabled, onClick = onClick),
         shape = shape,
-        color = colorScheme.surfaceContainerLow,
+        color = colorScheme.surfaceContainerHigh,
     ) {
         Row(
             modifier = Modifier
@@ -1179,12 +1195,12 @@ private fun LibraryActionChip(
                 imageVector = icon,
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
-                tint = if (enabled) colorScheme.onSurfaceVariant else colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                tint = if (enabled) colorScheme.onSurface else colorScheme.onSurface.copy(alpha = 0.45f),
             )
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (enabled) colorScheme.onSurfaceVariant else colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                color = if (enabled) colorScheme.onSurface else colorScheme.onSurface.copy(alpha = 0.45f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1256,6 +1272,8 @@ private fun CloudLibraryToolbar(
                     selectedKey = selectedProviderId.orEmpty(),
                     options = providerOptions,
                     enabled = providerOptions.size > 1,
+                    focusId = "cloud_library_provider_filter",
+                    groupKey = "cloud_library_filters",
                     onSelected = { option ->
                         onProviderSelected(option.key.ifBlank { null })
                     },
@@ -1266,6 +1284,8 @@ private fun CloudLibraryToolbar(
                     selectedKey = selectedType?.name.orEmpty(),
                     options = typeOptions,
                     enabled = typeOptions.size > 1,
+                    focusId = "cloud_library_type_filter",
+                    groupKey = "cloud_library_filters",
                     onSelected = { option ->
                         val type = option.key
                             .takeIf { it.isNotBlank() }
@@ -1274,13 +1294,13 @@ private fun CloudLibraryToolbar(
                     },
                 )
             }
-            IconButton(onClick = onRefresh) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = stringResource(Res.string.cloud_library_refresh),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            LibraryActionChip(
+                label = stringResource(Res.string.cloud_library_refresh),
+                icon = Icons.Rounded.Refresh,
+                focusId = "cloud_library_refresh",
+                groupKey = "cloud_library_filters",
+                onClick = onRefresh,
+            )
         }
     }
 }
@@ -1317,8 +1337,8 @@ private fun LibraryChip(
             )
             .clickable(onClick = onClick),
         shape = shape,
-        color = if (selected) colorScheme.primaryContainer else colorScheme.surfaceContainerLow,
-        border = if (selected) BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.45f)) else null,
+        color = if (selected) colorScheme.primary else colorScheme.surfaceContainerHigh,
+        border = if (!selected) BorderStroke(1.dp, colorScheme.outline) else null,
     ) {
         Text(
             text = label,
@@ -1328,10 +1348,10 @@ private fun LibraryChip(
             style = MaterialTheme.typography.labelMedium,
             color = when {
                 error -> colorScheme.error
-                selected -> colorScheme.onPrimaryContainer
-                else -> colorScheme.onSurfaceVariant
+                selected -> colorScheme.onPrimary
+                else -> colorScheme.onSurface
             },
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1353,7 +1373,7 @@ private fun CloudLibraryRow(
             .controllerFocusable(
                 id = "cloud_library_${item.stableKey}",
                 zone = ControllerFocusZone.Content,
-                groupKey = "cloud_library_list",
+                groupKey = "cloud_library_row_${item.stableKey}",
                 enabled = playableCount > 0,
                 shape = MaterialTheme.shapes.medium,
                 selectLabel = item.name,
@@ -1447,7 +1467,19 @@ private fun CloudLibraryFilePicker(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .nuvioFocusBorder(CircleShape, borderWidth = 2.dp)
+                        .controllerFocusable(
+                            id = "cloud_picker_back",
+                            zone = ControllerFocusZone.Content,
+                            groupKey = "cloud_picker_header",
+                            shape = CircleShape,
+                            selectLabel = stringResource(Res.string.action_back),
+                            onSelect = onBack,
+                        ),
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = stringResource(Res.string.action_back),
@@ -1507,6 +1539,16 @@ private fun CloudLibraryFileRow(
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .nuvioFocusBorder(RoundedCornerShape(8.dp), borderWidth = 2.dp)
+            .controllerFocusable(
+                id = "cloud_file_${file.stableKey}",
+                zone = ControllerFocusZone.Content,
+                groupKey = "cloud_file_${file.stableKey}",
+                shape = RoundedCornerShape(8.dp),
+                cornerRadius = 8.dp,
+                selectLabel = file.name,
+                onSelect = onClick,
+            )
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.58f),
@@ -1814,6 +1856,7 @@ private fun LazyListScope.librarySections(
                     } else {
                         onPosterLongClick?.let { { it(item, entrySource) } }
                     },
+                    focusId = "lib:${section.type}:${entry.globalKey}",
                 )
             }
         }

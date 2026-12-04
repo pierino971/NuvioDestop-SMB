@@ -720,6 +720,24 @@ object LibraryRepository {
         pushJob.start()
     }
 
+    internal fun exportForMariaDb(profileId: Int): List<LibraryItem> {
+        ensureLoaded()
+        if (localState.snapshot().token.profileId != profileId) {
+            loadFromDisk(profileId)
+        }
+        return localState.snapshot().items.filterNot { ServerItemRef.isServerId(it.id) }
+    }
+
+    internal fun applyMariaDbItems(profileId: Int, mergedItems: List<LibraryItem>) {
+        ensureLoaded()
+        if (localState.snapshot().token.profileId != profileId) {
+            loadFromDisk(profileId)
+        }
+        val snapshot = localState.applyMariaDbItems(mergedItems)
+        persist(snapshot)
+        publish()
+    }
+
     private fun publish() {
         val localSnapshot = localState.snapshot()
         val sourceMode = effectiveLibrarySourceMode()

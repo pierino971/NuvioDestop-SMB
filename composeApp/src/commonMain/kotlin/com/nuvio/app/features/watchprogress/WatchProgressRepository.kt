@@ -1492,6 +1492,27 @@ object WatchProgressRepository {
         }
     }
 
+    internal fun exportForMariaDb(profileId: Int): List<WatchProgressEntry> {
+        ensureLoaded()
+        if (currentProfileId != profileId) {
+            loadFromDisk(profileId)
+        }
+        return localEntriesSnapshot()
+    }
+
+    internal fun applyMariaDbEntries(profileId: Int, merged: Map<String, WatchProgressEntry>) {
+        ensureLoaded()
+        if (currentProfileId != profileId) {
+            loadFromDisk(profileId)
+        }
+        replaceLocalEntries(merged)
+        hasLoaded = true
+        hasLoadedNuvioRemoteProgress = true
+        publish()
+        persist()
+        resolveRemoteMetadata()
+    }
+
     private fun publish() {
         val entries = currentEntries()
         val sortedEntries = entries.sortedByDescending { it.lastUpdatedEpochMs }

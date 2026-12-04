@@ -1,6 +1,8 @@
 package com.nuvio.app.core.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -74,10 +76,13 @@ fun NuvioDropdownChip(
     val coroutineScope = rememberCoroutineScope()
 
     Box(modifier = modifier) {
+        val colorScheme = MaterialTheme.colorScheme
         Row(
             modifier = (if (fillWidth) Modifier.fillMaxWidth() else Modifier)
                 .clip(tokens.shapes.compactCard)
-                .background(tokens.colors.surface)
+                .nuvioFocusBorder(tokens.shapes.compactCard, borderWidth = 2.dp)
+                .background(colorScheme.surfaceContainerHigh)
+                .border(BorderStroke(1.dp, colorScheme.outline), tokens.shapes.compactCard)
                 .then(
                     if (enabled) {
                         Modifier
@@ -103,13 +108,13 @@ fun NuvioDropdownChip(
                     imageVector = leadingIcon,
                     contentDescription = null,
                     modifier = Modifier.size(NuvioTokens.Icon.sm),
-                    tint = if (enabled) tokens.colors.textMuted else tokens.colors.borderDefault,
+                    tint = if (enabled) colorScheme.onSurfaceVariant else tokens.colors.borderDefault,
                 )
             }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                color = if (enabled) tokens.colors.textPrimary else tokens.colors.textDisabled,
+                color = if (enabled) colorScheme.onSurface else tokens.colors.textDisabled,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = if (fillWidth) Modifier.weight(1f) else Modifier.weight(1f, fill = false),
@@ -118,7 +123,7 @@ fun NuvioDropdownChip(
                 imageVector = Icons.Rounded.KeyboardArrowDown,
                 contentDescription = null,
                 modifier = Modifier.size(NuvioTokens.Icon.sm + NuvioTokens.Space.s2),
-                tint = if (enabled) tokens.colors.textMuted else tokens.colors.borderDefault,
+                tint = if (enabled) colorScheme.onSurfaceVariant else tokens.colors.borderDefault,
             )
         }
 

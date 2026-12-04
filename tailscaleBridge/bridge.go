@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -111,7 +113,61 @@ func (b *Bridge) snapshotLogs() []string {
 	return out
 }
 
+func ensureWritableEnvDirs(baseDir string) {
+	root := strings.TrimSpace(baseDir)
+	if root == "" {
+		root = filepath.Join(os.TempDir(), "nuvio-tailscale")
+	}
+	_ = os.MkdirAll(root, 0o700)
+
+	subdirs := []struct {
+		env  string
+		name string
+	}{
+		{"TS_LOGS_DIR", "logs"},
+		{"HOME", "home"},
+		{"XDG_CACHE_HOME", "cache"},
+		{"XDG_CONFIG_HOME", "config"},
+		{"TMPDIR", "tmp"},
+	}
+	for _, entry := range subdirs {
+		dir := filepath.Join(root, entry.name)
+		_ = os.MkdirAll(dir, 0o700)
+		current := strings.TrimSpace(os.Getenv(entry.env))
+		if current == "" || !isWritableDir(current) {
+			_ = os.Setenv(entry.env, dir)
+		}
+	}
+}
+
+func isWritableDir(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	f, err := os.CreateTemp(path, ".nuvio-probe-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return true
+}
+
+type bridgeLogWriter struct {
+	b *Bridge
+}
+
+func (w *bridgeLogWriter) Write(p []byte) (int, error) {
+	if w != nil && w.b != nil {
+		w.b.appendLog("http: %s", string(p))
+	}
+	return len(p), nil
+}
+
 func StartBridge(defaultStateDir string) (*Bridge, error) {
+	ensureWritableEnvDirs(defaultStateDir)
 	tokenBytes := make([]byte, 32)
 	if _, err := rand.Read(tokenBytes); err != nil {
 		return nil, fmt.Errorf("generate bridge token: %w", err)
@@ -152,10 +208,14 @@ func StartBridge(defaultStateDir string) (*Bridge, error) {
 	mux.HandleFunc("/v1/smb/release-connection", b.requireAuth(b.handleSmbReleaseConnection))
 	mux.HandleFunc("/v1/smb/stream/", b.handleSmbStream)
 	mux.HandleFunc("/v1/tailnet-host/register", b.requireAuth(b.handleTailnetHostRegister))
+	mux.HandleFunc("/v1/mariadb/test", b.requireAuth(b.handleMariaDbTest))
+	mux.HandleFunc("/v1/mariadb/pull", b.requireAuth(b.handleMariaDbPull))
+	mux.HandleFunc("/v1/mariadb/push", b.requireAuth(b.handleMariaDbPush))
 
 	b.httpServer = &http.Server{
-		Handler:           mux,
+		Handler:           b.withRecovery(mux),
 		ReadHeaderTimeout: 15 * time.Second,
+		ErrorLog:          log.New(&bridgeLogWriter{b: b}, "", 0),
 	}
 
 	go func() {
@@ -213,6 +273,7 @@ func (b *Bridge) StartTailscale(stateDir, hostname string) error {
 		}
 	}
 	_ = os.MkdirAll(resolvedDir, 0o700)
+	ensureWritableEnvDirs(resolvedDir)
 
 	resolvedHost := sanitizeHostname(hostname)
 	srv := &tsnet.Server{
@@ -231,7 +292,8 @@ func (b *Bridge) StartTailscale(stateDir, hostname string) error {
 	b.lastError = ""
 	b.mu.Unlock()
 
-	if err := srv.Start(); err != nil {
+	startErr := b.startServerSafely(srv)
+	if startErr != nil {
 		cancel()
 		_ = srv.Close()
 		b.mu.Lock()
@@ -239,14 +301,25 @@ func (b *Bridge) StartTailscale(stateDir, hostname string) error {
 			b.tsServer = nil
 			b.watchCancel = nil
 			b.state = "error"
-			b.lastError = err.Error()
+			b.lastError = startErr.Error()
 		}
 		b.mu.Unlock()
-		return err
+		return startErr
 	}
 
 	go b.monitorTailscale(ctx, srv)
 	return nil
+}
+
+func (b *Bridge) startServerSafely(srv *tsnet.Server) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			stack := string(debug.Stack())
+			err = fmt.Errorf("tailscale panic: %v", r)
+			b.appendLog("tailscale start panic: %v\n%s", r, stack)
+		}
+	}()
+	return srv.Start()
 }
 
 func (b *Bridge) StopTailscale() error {
@@ -563,6 +636,21 @@ func (b *Bridge) isTailscaleTarget(host string, peers []PeerInfo) bool {
 		}
 	}
 	return false
+}
+
+func (b *Bridge) withRecovery(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				stack := string(debug.Stack())
+				b.appendLog("http panic on %s %s: %v\n%s", r.Method, r.URL.Path, rec, stack)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{
+					"error": fmt.Sprintf("bridge panic: %v", rec),
+				})
+			}
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (b *Bridge) requireAuth(next http.HandlerFunc) http.HandlerFunc {

@@ -141,6 +141,11 @@ private fun applyNavigationCursor(hidden: Boolean) {
 }
 
 @Composable
+actual fun PlatformTvImeGate(content: @Composable () -> Unit) {
+    content()
+}
+
+@Composable
 actual fun PlatformKeyboardNavigationHost() {
     val focusManager = LocalFocusManager.current
     // Popups and modal sheets own their own focus manager; arrows must move focus inside them.

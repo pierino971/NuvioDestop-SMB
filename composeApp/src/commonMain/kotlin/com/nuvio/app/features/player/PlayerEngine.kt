@@ -321,6 +321,7 @@ data class PlayerControlsState(
     val notificationMessage: String = "",
     val notificationToken: Long = 0L,
     val party: PlayerControlPartyState = PlayerControlPartyState(),
+    val cast: PlayerControlCastState = PlayerControlCastState(),
     val badges: List<StreamBadge> = emptyList(),
     val chapters: List<PlayerControlChapter> = emptyList(),
     val chapterTitleEnabled: Boolean = true,

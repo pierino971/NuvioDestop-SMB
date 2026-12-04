@@ -78,6 +78,7 @@ fun main(args: Array<String>) {
     AutoSyncPreferencesDesktop.initialize()
     DiscordPresenceManager.start()
     TailscaleRepository.restoreIfEnabled()
+    com.nuvio.app.core.sync.mariadb.MariaDbSyncRepository.initialize()
 
     application {
         val appIconState by AppIconRepository.state.collectAsState()

@@ -6,3 +6,8 @@ import androidx.compose.runtime.Composable
 actual fun PlatformKeyboardNavigationHost() {
     // No-op on iOS — keyboard navigation is handled by the platform.
 }
+
+@Composable
+actual fun PlatformTvImeGate(content: @Composable () -> Unit) {
+    content()
+}

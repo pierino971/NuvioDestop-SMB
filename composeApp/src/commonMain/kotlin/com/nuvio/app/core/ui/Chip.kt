@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 
 @Composable
 fun Chip(
@@ -20,17 +21,18 @@ fun Chip(
     enabled: Boolean = true,
 ) {
     val tokens = MaterialTheme.nuvio
+    val chipShape = RoundedCornerShape(NuvioTokens.Radius.md)
     Surface(
         selected = selected,
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.nuvioFocusBorder(chipShape, borderWidth = 2.dp),
         enabled = enabled,
-        shape = RoundedCornerShape(NuvioTokens.Radius.md),
-        color = if (selected) tokens.colors.overlaySelected else Color.Transparent,
+        shape = chipShape,
+        color = if (selected) tokens.colors.overlaySelected else MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = when {
             !enabled -> tokens.colors.textDisabled
             selected -> tokens.colors.textPrimary
-            else -> tokens.colors.textMuted
+            else -> MaterialTheme.colorScheme.onSurface
         },
         border = BorderStroke(
             width = tokens.borders.thin,

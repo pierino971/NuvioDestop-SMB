@@ -5,6 +5,7 @@ import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
 import com.nuvio.app.core.ui.LocalFold
 import com.nuvio.app.core.ui.NuvioToastController
+import com.nuvio.app.features.cast.CastSessionManager
 import com.nuvio.app.features.party.PartyRepository
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.features.shuffle.EpisodeShuffleRepository
@@ -456,7 +457,11 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
 
     DisposableEffect(activeSourceUrl) {
         val effectSourceUrl = activeSourceUrl
-        onDispose { ServerPlayback.stop(effectSourceUrl) }
+        onDispose {
+            if (!CastSessionManager.ownsPlaybackSource(effectSourceUrl)) {
+                ServerPlayback.stop(effectSourceUrl)
+            }
+        }
     }
 
     DisposableEffect(playbackSession.videoId, activeSourceUrl, activeSourceAudioUrl) {
@@ -485,7 +490,9 @@ internal fun PlayerScreenRuntime.BindPlayerRuntimeEffects() {
                 PlayerLaunchStore.markExited(launchId)
             }
             playerController?.clearNowPlayingInfo()
-            P2pStreamingEngine.shutdown()
+            if (!CastSessionManager.isCastingActive) {
+                P2pStreamingEngine.shutdown()
+            }
             cancelNextEpisodePreload()
             PlayerStreamsRepository.clearAll()
         }

@@ -59,7 +59,8 @@ fun DialogSurface(
         modifier = Modifier.platformTouchScroll(),
         properties = properties,
     ) {
-        Surface(
+        PlatformTvImeGate {
+            Surface(
             modifier = modifier
                 .fillMaxWidth()
                 .widthIn(max = tokens.components.dialogMaxWidth),
@@ -88,6 +89,7 @@ fun DialogSurface(
                 }
                 content()
             }
+        }
         }
     }
 }
@@ -142,7 +144,11 @@ fun DialogButton(
         DialogButtonStyle.Secondary -> tokens.colors.textPrimary.copy(alpha = tokens.opacity.hover)
         DialogButtonStyle.Destructive -> tokens.colors.danger
     }
-    val contentColor = if (style == DialogButtonStyle.Secondary) tokens.colors.textPrimary else tokens.colors.onAccent
+    val contentColor = when (style) {
+        DialogButtonStyle.Primary -> tokens.colors.onAccent
+        DialogButtonStyle.Secondary -> tokens.colors.textPrimary
+        DialogButtonStyle.Destructive -> MaterialTheme.colorScheme.onError
+    }
     Button(
         onClick = onClick,
         modifier = modifier

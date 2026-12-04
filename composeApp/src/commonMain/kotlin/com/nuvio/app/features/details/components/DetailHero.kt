@@ -302,6 +302,11 @@ fun DetailHero(
 
 private fun detailHeroHeight(maxWidth: Dp, viewportHeight: Dp, isTablet: Boolean): Dp =
     when {
+        !isDesktop && viewportHeight > 0.dp && maxWidth > viewportHeight -> {
+            // Landscape Android TV / large landscape phones: cap hero below viewport height
+            // so DetailActionButtons remain reachable on-screen without scrolling off-screen.
+            (viewportHeight * 0.56f).coerceIn(220.dp, 380.dp)
+        }
         !isTablet -> (maxWidth * 1.33f).coerceIn(420.dp, 760.dp)
         !isDesktop -> (maxWidth * 0.42f).coerceIn(300.dp, 420.dp)
         else -> {

@@ -436,6 +436,52 @@ object AddonRepository {
         }
     }
 
+    internal fun exportForMariaDb(profileId: Int): List<com.nuvio.app.core.sync.mariadb.MariaDbAddonEntryDto> {
+        val effective = resolveEffectiveProfileId(profileId)
+        if (!initialized || currentProfileId != effective) {
+            onProfileChanged(effective)
+            initialize()
+        }
+        return _uiState.value.addons.mapIndexed { idx, addon ->
+            com.nuvio.app.core.sync.mariadb.MariaDbAddonEntryDto(
+                manifestUrl = addon.manifestUrl,
+                name = addon.userSetName ?: addon.manifest?.name,
+                enabled = addon.enabled,
+                sortOrder = idx,
+            )
+        }
+    }
+
+    internal fun applyMariaDbAddons(
+        profileId: Int,
+        entries: List<com.nuvio.app.core.sync.mariadb.MariaDbAddonEntryDto>,
+    ) {
+        currentProfileId = resolveEffectiveProfileId(profileId)
+        val existingByUrl = _uiState.value.addons.associateBy(ManagedAddon::manifestUrl)
+        val sorted = entries.sortedBy { it.sortOrder }
+        val deduped = linkedMapOf<String, com.nuvio.app.core.sync.mariadb.MariaDbAddonEntryDto>()
+        sorted.forEach { entry ->
+            val url = ensureManifestSuffix(entry.manifestUrl)
+            if (!deduped.containsKey(url)) deduped[url] = entry.copy(manifestUrl = url)
+        }
+        _uiState.value = AddonsUiState(
+            addons = deduped.values.map { entry ->
+                existingByUrl[entry.manifestUrl].toPendingAddon(
+                    manifestUrl = entry.manifestUrl,
+                    userSetName = entry.name?.takeIf { it.isNotBlank() },
+                    enabled = entry.enabled,
+                )
+            },
+        )
+        persist()
+        _uiState.value.addons.forEach { addon ->
+            if (addon.enabled && addon.manifest == null && !addon.isRefreshing) {
+                refreshAddon(addon.manifestUrl)
+            }
+        }
+        initialized = true
+    }
+
     private fun persist() {
         val addons = _uiState.value.addons
         AddonStorage.saveInstalledAddonUrls(

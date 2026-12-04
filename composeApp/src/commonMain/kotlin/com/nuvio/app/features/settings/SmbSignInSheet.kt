@@ -1200,8 +1200,8 @@ private fun SmbDiscoveredSharesSection(
                         onClick = { onSelectShare(share) },
                         label = { Text(share.name, style = MaterialTheme.typography.labelMedium) },
                         colors = FilterChipDefaults.filterChipColors(
-                            containerColor = tokens.colors.surface,
-                            labelColor = tokens.colors.textPrimary,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            labelColor = MaterialTheme.colorScheme.onSurface,
                         ),
                     )
                 }
@@ -1290,8 +1290,11 @@ private fun SmbFolderConfigRow(
                         onClick = { onKindChange(kind) },
                         label = { Text(label, style = MaterialTheme.typography.labelMedium) },
                         colors = FilterChipDefaults.filterChipColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            labelColor = MaterialTheme.colorScheme.onSurface,
                             selectedContainerColor = tokens.colors.accent,
                             selectedLabelColor = tokens.colors.onAccent,
+                            selectedLeadingIconColor = tokens.colors.onAccent,
                         ),
                     )
                 }

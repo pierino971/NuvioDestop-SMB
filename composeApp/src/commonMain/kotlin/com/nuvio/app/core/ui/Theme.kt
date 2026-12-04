@@ -46,6 +46,13 @@ val MaterialTheme.appTheme: AppTheme
 private fun contentColorFor(background: Color): Color =
     if (background.luminance() > 0.5f) Color(0xFF111111) else Color(0xFFF5F7F8)
 
+private fun lightenTowardWhite(base: Color, fraction: Float): Color = Color(
+    red = base.red + (1f - base.red) * fraction,
+    green = base.green + (1f - base.green) * fraction,
+    blue = base.blue + (1f - base.blue) * fraction,
+    alpha = 1f,
+)
+
 private fun buildColorScheme(palette: ThemeColorPalette, amoled: Boolean = false) = darkColorScheme(
     primary = palette.secondary,
     onPrimary = palette.onSecondary,
@@ -53,15 +60,23 @@ private fun buildColorScheme(palette: ThemeColorPalette, amoled: Boolean = false
     onPrimaryContainer = contentColorFor(palette.focusBackground),
     secondary = palette.secondaryVariant,
     onSecondary = palette.onSecondaryVariant,
+    secondaryContainer = palette.focusBackground,
+    onSecondaryContainer = contentColorFor(palette.focusBackground),
     background = if (amoled) Color.Black else palette.background,
     onBackground = Color(0xFFF5F7F8),
     surface = palette.backgroundElevated,
     onSurface = Color(0xFFF5F7F8),
     surfaceVariant = palette.backgroundCard,
-    onSurfaceVariant = Color(0xFF969CA3),
-    outline = Color(0xFF252A2A),
+    onSurfaceVariant = Color(0xFFB3B9C0),
+    surfaceContainerLowest = if (amoled) Color.Black else palette.background,
+    surfaceContainerLow = palette.backgroundElevated,
+    surfaceContainer = palette.backgroundCard,
+    surfaceContainerHigh = lightenTowardWhite(palette.backgroundCard, 0.06f),
+    surfaceContainerHighest = lightenTowardWhite(palette.backgroundCard, 0.12f),
+    outline = Color(0xFF343940),
+    outlineVariant = Color(0xFF282D33),
     error = Color(0xFFE36A8A),
-    onError = Color(0xFFFCE5EC),
+    onError = Color(0xFF1A070D),
 )
 
 private val JetBrainsSans: FontFamily
@@ -194,7 +209,7 @@ private val NuvioTypeTokens: NuvioTypeScale
     )
 
 private val NuvioRippleConfiguration = RippleConfiguration(
-    color = Color.Black,
+    color = Color(0xFFF5F7F8),
 )
 
 private const val NuvioDesktopFontScale = 1.08f

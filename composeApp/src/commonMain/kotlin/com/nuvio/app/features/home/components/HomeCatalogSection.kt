@@ -136,6 +136,7 @@ private fun HomeCatalogRowSectionContent(
             ),
             onClick = itemOnClick,
             onLongClick = itemOnLongClick,
+            focusId = "shelf:${section.key}:${item.stableKey()}",
         )
     }
 }

@@ -5,19 +5,39 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.view.KeyEvent
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import com.nuvio.app.controller.ControllerDirection
 import com.nuvio.app.controller.ControllerFocusEngine
 import com.nuvio.app.controller.ControllerFocusZone
 import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.controller.XboxButton
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
 /**
  * Bridges Android TV / HDMI-CEC remote D-pad, OK/Enter, and remote shortcut key events from
@@ -211,6 +231,75 @@ actual fun PlatformKeyboardNavigationHost() {
                     focusManager.moveFocus(FocusDirection.Next)
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+actual fun PlatformTvImeGate(content: @Composable () -> Unit) {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    var activeInputSessions by remember { mutableIntStateOf(0) }
+    var imeUnlocked by remember { mutableStateOf(false) }
+
+    val interceptor = remember(keyboardController) {
+        PlatformTextInputInterceptor { request, nextHandler ->
+            activeInputSessions += 1
+            try {
+                if (ControllerManager.isNavigationActive.value && !imeUnlocked) {
+                    keyboardController?.hide()
+                    snapshotFlow { imeUnlocked || !ControllerManager.isNavigationActive.value }.first { it }
+                }
+                nextHandler.startInputMethod(request)
+            } finally {
+                activeInputSessions = (activeInputSessions - 1).coerceAtLeast(0)
+                if (activeInputSessions == 0) {
+                    imeUnlocked = false
+                    keyboardController?.hide()
+                }
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.any { it.pressed && !it.previousPressed }) {
+                            // Touch or air-mouse click on a field should open IME immediately.
+                            imeUnlocked = true
+                        }
+                    }
+                }
+            }
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (keyEvent.key) {
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        if (activeInputSessions > 0 && !imeUnlocked) {
+                            imeUnlocked = true
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.Escape, Key.Back -> {
+                        if (imeUnlocked && activeInputSessions > 0) {
+                            imeUnlocked = false
+                            keyboardController?.hide()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    else -> false
+                }
+            },
+    ) {
+        InterceptPlatformTextInput(interceptor = interceptor) {
+            content()
         }
     }
 }

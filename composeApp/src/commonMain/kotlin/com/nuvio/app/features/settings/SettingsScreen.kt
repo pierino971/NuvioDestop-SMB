@@ -692,6 +692,9 @@ private fun MobileSettingsScreen(
                 SettingsPage.Account -> accountSettingsContent(
                     isTablet = false,
                 )
+                SettingsPage.MariaDbSync -> mariaDbSettingsContent(
+                    isTablet = false,
+                )
                 SettingsPage.SupportersContributors -> {
                     if (AppFeaturePolicy.supportersContributorsPageEnabled) {
                         supportersContributorsContent(isTablet = false)
@@ -1123,6 +1126,9 @@ private fun TabletSettingsScreen(
                             }
                         }
                         SettingsPage.Account -> accountSettingsContent(
+                            isTablet = true,
+                        )
+                        SettingsPage.MariaDbSync -> mariaDbSettingsContent(
                             isTablet = true,
                         )
                         SettingsPage.SupportersContributors -> {

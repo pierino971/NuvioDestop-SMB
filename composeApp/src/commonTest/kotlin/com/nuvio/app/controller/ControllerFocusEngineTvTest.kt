@@ -28,6 +28,11 @@ class ControllerFocusEngineTvTest {
             "library_filter_type",
             "library_filter_genre",
             "folder_tab_0",
+            "library_header_downloads",
+            "library_tab_servers",
+            "cloud_library_row_a",
+            "cloud_library_row_b",
+            "cloud_library_row_c",
         ).forEach { ControllerFocusEngine.removeNode(it) }
     }
 
@@ -159,6 +164,55 @@ class ControllerFocusEngineTvTest {
         assertTrue(ControllerFocusEngine.requestFocus("folder_tab_0", triggerScroll = false))
         assertTrue(ControllerFocusEngine.handleEvent(ControllerEvent.Navigate(ControllerDirection.Up)))
         assertEquals("top_nav_library", ControllerFocusEngine.focusedNodeId.value)
+    }
+
+    @Test
+    fun libraryServersShelvesAndCloudRowsNavigateDownWithoutSnappingBackUp() {
+        ControllerManager.notifyNavigationInput()
+
+        ControllerFocusEngine.upsertNode(
+            node(id = "library_header_downloads", zone = ControllerFocusZone.Content, groupKey = "library_header_actions", rect = Rect(760f, 60f, 900f, 96f)),
+        )
+        ControllerFocusEngine.upsertNode(
+            node(id = "library_tab_servers", zone = ControllerFocusZone.Content, groupKey = "library_toolbar", rect = Rect(240f, 120f, 340f, 160f)),
+        )
+        ControllerFocusEngine.upsertNode(
+            node(id = "row0_a", zone = ControllerFocusZone.Content, groupKey = "shelf_srv_1", rect = Rect(24f, 220f, 184f, 440f)),
+        )
+        ControllerFocusEngine.upsertNode(
+            node(id = "row1_a", zone = ControllerFocusZone.Content, groupKey = "shelf_srv_2", rect = Rect(24f, 480f, 184f, 700f)),
+        )
+
+        assertTrue(ControllerFocusEngine.requestFocus("library_header_downloads", triggerScroll = false))
+        assertTrue(ControllerFocusEngine.handleEvent(ControllerEvent.Navigate(ControllerDirection.Down)))
+        assertEquals("library_tab_servers", ControllerFocusEngine.focusedNodeId.value)
+
+        assertTrue(ControllerFocusEngine.handleEvent(ControllerEvent.Navigate(ControllerDirection.Down)))
+        assertEquals("row0_a", ControllerFocusEngine.focusedNodeId.value)
+
+        assertTrue(ControllerFocusEngine.handleEvent(ControllerEvent.Navigate(ControllerDirection.Down)))
+        assertEquals("row1_a", ControllerFocusEngine.focusedNodeId.value)
+
+        // Switching to Cloud tab removes Servers rows, clears group memory, and Cloud rows step sequentially downward.
+        ControllerFocusEngine.removeNode("row0_a")
+        ControllerFocusEngine.removeNode("row1_a")
+        ControllerFocusEngine.clearContentGroupFocusMemory()
+
+        ControllerFocusEngine.upsertNode(
+            node(id = "cloud_library_row_a", zone = ControllerFocusZone.Content, groupKey = "cloud_library_row_a", rect = Rect(24f, 220f, 800f, 300f)),
+        )
+        ControllerFocusEngine.upsertNode(
+            node(id = "cloud_library_row_b", zone = ControllerFocusZone.Content, groupKey = "cloud_library_row_b", rect = Rect(24f, 316f, 800f, 396f)),
+        )
+        ControllerFocusEngine.upsertNode(
+            node(id = "cloud_library_row_c", zone = ControllerFocusZone.Content, groupKey = "cloud_library_row_c", rect = Rect(24f, 412f, 800f, 492f)),
+        )
+
+        assertTrue(ControllerFocusEngine.requestFocus("cloud_library_row_a", triggerScroll = false))
+        assertTrue(ControllerFocusEngine.handleEvent(ControllerEvent.Navigate(ControllerDirection.Down)))
+        assertEquals("cloud_library_row_b", ControllerFocusEngine.focusedNodeId.value)
+        assertTrue(ControllerFocusEngine.handleEvent(ControllerEvent.Navigate(ControllerDirection.Down)))
+        assertEquals("cloud_library_row_c", ControllerFocusEngine.focusedNodeId.value)
     }
 
     private fun node(

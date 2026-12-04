@@ -2532,4 +2532,31 @@
     </plurals>
     <string name="entity_browse_title_count_one">%1$d titolo</string>
     <string name="entity_browse_title_count_other">%1$d titoli</string>
+    <string name="compose_settings_page_mariadb">Sincronizzazione MariaDB</string>
+    <string name="compose_settings_root_mariadb_description">Sincronizzazione self-hosted tramite database MariaDB</string>
+    <string name="settings_mariadb_description">Collegati al tuo database MariaDB esistente per sincronizzare profili, libreria, avanzamento, addon, server multimediali e impostazioni tra dispositivi.</string>
+    <string name="settings_mariadb_enable">Abilita sincronizzazione MariaDB</string>
+    <string name="settings_mariadb_enable_description">Sincronizza automaticamente profili, titoli salvati, cronologia, addon e impostazioni con MariaDB</string>
+    <string name="settings_mariadb_use_tailscale">Usa rete Tailscale</string>
+    <string name="settings_mariadb_use_tailscale_description">Instrada MariaDB tramite la rete Tailscale integrata da remoto</string>
+    <string name="settings_mariadb_host">Host</string>
+    <string name="settings_mariadb_port">Porta</string>
+    <string name="settings_mariadb_database">Database</string>
+    <string name="settings_mariadb_username">Nome utente</string>
+    <string name="settings_mariadb_password">Password</string>
+    <string name="settings_mariadb_tls_mode">Modalità TLS</string>
+    <string name="settings_mariadb_test_connection">Verifica connessione</string>
+    <string name="settings_mariadb_sync_now">Sincronizza ora</string>
+    <string name="settings_mariadb_unavailable">La sincronizzazione MariaDB richiede la build completa con bridge nativo.</string>
+    <string name="cast_action">Trasmetti</string>
+    <string name="cast_picker_title">Trasmetti al dispositivo</string>
+    <string name="cast_picker_subtitle">Dispositivi Chromecast e DLNA nella rete locale</string>
+    <string name="cast_scanning">Ricerca dispositivi nella rete...</string>
+    <string name="cast_empty_devices">Nessun dispositivo Chromecast o DLNA trovato. Inserisci manualmente un IP DLNA qui sotto.</string>
+    <string name="cast_manual_dlna_hint">IP DLNA o URL descrizione (es. 192.168.1.50)</string>
+    <string name="cast_add_dlna_action">Connetti</string>
+    <string name="cast_disconnect">Interrompi</string>
+    <string name="cast_switch_device">Cambia dispositivo</string>
+    <string name="cast_casting_to">Trasmissione su %1$s</string>
+    <string name="cast_subtitles_off">Sottotitoli disattivati</string>
 </resources>

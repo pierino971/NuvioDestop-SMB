@@ -98,6 +98,11 @@ open class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         AutoSyncPreferencesAndroid.initialize(applicationContext) // AutoSync hook
         window.setBackgroundDrawableResource(R.color.nuvio_background)
+        @Suppress("DEPRECATION")
+        window.setSoftInputMode(
+            android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
         pipRemoteActionReceiver = PipRemoteActionReceiver.register(this)
         SyncClientIdentityStorage.initialize(applicationContext)
         AddonHttpClientProvider.initialize(applicationContext)
@@ -139,6 +144,9 @@ open class MainActivity : AppCompatActivity() {
         com.nuvio.app.features.servers.tailscale.TailscaleStorage.initialize(applicationContext)
         com.nuvio.app.features.servers.tailscale.TailscalePlatformBridge.initialize(applicationContext)
         com.nuvio.app.features.servers.tailscale.TailscaleRepository.restoreIfEnabled()
+        com.nuvio.app.core.sync.mariadb.MariaDbConfigStorage.initialize(applicationContext)
+        com.nuvio.app.core.sync.mariadb.MariaDbSyncRepository.initialize()
+        com.nuvio.app.features.cast.initAndroidCastPlatform(applicationContext)
         PlatformMdbListSyncStorage.initialize(applicationContext)
         SimklAuthStorage.initialize(applicationContext)
         SimklSyncStorage.initialize(applicationContext)
@@ -252,6 +260,21 @@ open class MainActivity : AppCompatActivity() {
         }
 
         val isRepeat = event.repeatCount > 0
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_DPAD_CENTER,
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_PLAY,
+            KeyEvent.KEYCODE_MEDIA_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_REWIND,
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+            -> ControllerManager.notifyNavigationInput()
+        }
         val alwaysHandledCommand = when (event.keyCode) {
             KeyEvent.KEYCODE_MEDIA_STOP -> if (!isRepeat) PlayerCommand.Back else null
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
