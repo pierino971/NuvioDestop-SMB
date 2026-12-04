@@ -177,6 +177,7 @@ internal object ContentEntry {
 
 fun Modifier.nuvioContentEntry(
     entryRequester: FocusRequester? = null,
+    forScrollableContainer: Boolean = false,
 ): Modifier = composed {
     val key = remember { Any() }
     val fallbackRequester = remember { FocusRequester() }
@@ -186,15 +187,22 @@ fun Modifier.nuvioContentEntry(
         if (screenActive) ContentEntry.register(key, requester)
         onDispose { ContentEntry.unregister(key) }
     }
-    // Keep both this entry target and any subsequent container target (such as LazyColumn's
-    // internal scrollable FocusTargetNode in Compose 1.8+) non-focusable (`canFocus = false`),
-    // so sibling controls (e.g. a floating back button) can traverse directly into descendants
-    // via 2D directional focus search instead of getting trapped outside the container.
+    // Keep this entry target non-focusable (`canFocus = false`) so requesting it enters its first
+    // focusable descendant directly without blocking 2D focus search. When applied directly to a
+    // scrollable container (such as LazyColumn in Compose 1.8+), also disable the container's own
+    // internal scrollable FocusTargetNode so sibling controls (e.g. a floating Back button) can
+    // traverse into descendants instead of getting trapped outside.
     this
         .focusRequester(requester)
         .focusProperties { canFocus = false }
         .focusTarget()
-        .focusProperties { canFocus = false }
+        .then(
+            if (forScrollableContainer) {
+                Modifier.focusProperties { canFocus = false }
+            } else {
+                Modifier
+            },
+        )
 }
 
 /**

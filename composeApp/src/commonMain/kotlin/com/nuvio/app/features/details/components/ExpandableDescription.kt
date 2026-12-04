@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.details_show_less
 import nuvio.composeapp.generated.resources.details_show_more
@@ -38,6 +40,7 @@ internal fun ExpandableDescription(
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize()
+            .nuvioFocusBorder(RoundedCornerShape(8.dp))
             .clickable(enabled = canExpand) { expanded = !expanded },
     ) {
         Text(

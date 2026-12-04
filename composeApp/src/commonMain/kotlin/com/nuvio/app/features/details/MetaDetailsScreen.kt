@@ -50,6 +50,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import com.nuvio.app.core.ui.ContentEntry
 import com.nuvio.app.core.ui.FocusPresence
+import com.nuvio.app.core.ui.LocalScreenActive
 import com.nuvio.app.core.ui.nuvioContentEntry
 import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.controller.RegisterControllerVerticalScroll
@@ -1040,17 +1041,26 @@ fun MetaDetailsScreen(
                 val listState = rememberLazyListState()
                 val detailContentRequester = remember(meta.id) { FocusRequester() }
                 val detailPrimaryFocusRequester = remember(meta.id) { FocusRequester() }
+                var primaryActionsAttached by remember(meta.id) { mutableStateOf(false) }
+                val heroBackDownTarget = if (primaryActionsAttached) {
+                    detailPrimaryFocusRequester
+                } else {
+                    detailContentRequester
+                }
+                val screenActive = LocalScreenActive.current
                 val scrollViewportModifier = RegisterControllerVerticalScroll(lazyListState = listState)
-                LaunchedEffect(meta.id) {
-                    if (ControllerManager.isNavigationActive.value) {
-                        repeat(8) {
-                            withFrameNanos { }
-                            val focused = runCatching { detailPrimaryFocusRequester.requestFocus() }.isSuccess &&
-                                FocusPresence.hasAnyFocus
-                            if (focused) return@LaunchedEffect
-                        }
-                        ContentEntry.request()
+                var hasSeededMetaFocus by remember(meta.id) { mutableStateOf(false) }
+                LaunchedEffect(meta.id, screenActive) {
+                    if (!screenActive || !ControllerManager.isNavigationActive.value) return@LaunchedEffect
+                    if (hasSeededMetaFocus && FocusPresence.hasAnyFocus) return@LaunchedEffect
+                    hasSeededMetaFocus = true
+                    repeat(8) {
+                        withFrameNanos { }
+                        val focused = runCatching { detailPrimaryFocusRequester.requestFocus() }.isSuccess &&
+                            FocusPresence.hasAnyFocus
+                        if (focused) return@LaunchedEffect
                     }
+                    ContentEntry.request()
                 }
                 val heroStretchState = rememberHeroStretchState(listState)
                 val density = LocalDensity.current
@@ -1328,7 +1338,7 @@ fun MetaDetailsScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .then(scrollViewportModifier)
-                                    .nuvioContentEntry(detailContentRequester)
+                                    .nuvioContentEntry(detailContentRequester, forScrollableContainer = true)
                                     .nestedScroll(heroStretchState.nestedScrollConnection)
                                     .nuvioDesktopDragScroll(listState, Orientation.Vertical)
                                     .zIndex(1f),
@@ -1485,6 +1495,7 @@ fun MetaDetailsScreen(
                                                             isTablet = true,
                                                             shuffleEnabled = shuffleSettings.enabled,
                                                             primaryFocusRequester = detailPrimaryFocusRequester,
+                                                            onPrimaryFocusAttached = { primaryActionsAttached = it },
                                                             onPlayClick = onPrimaryPlayClick,
                                                             onPlayLongClick = if (showManualPlayOption) onPrimaryPlayLongClick else null,
                                                             onShuffleClick = onShuffleClick,
@@ -1554,6 +1565,7 @@ fun MetaDetailsScreen(
                                         isSaved = isSaved,
                                         isWatched = isWatched,
                                         primaryActionFocusRequester = detailPrimaryFocusRequester,
+                                        onPrimaryActionFocusAttached = { primaryActionsAttached = it },
                                         onShuffleClick = if (showShuffleButton) ({
                                             if (shuffleSettings.enabled) saveShuffle(shuffleSettings.copy(enabled = false)) else showShuffle = true
                                         }) else null,
@@ -1681,8 +1693,8 @@ fun MetaDetailsScreen(
                                         top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp,
                                     )
                                     .focusProperties {
-                                        down = detailContentRequester
-                                        right = detailContentRequester
+                                        down = heroBackDownTarget
+                                        right = heroBackDownTarget
                                     }
                                     .zIndex(2f),
                                 containerColor = Color.Transparent,
@@ -1697,8 +1709,8 @@ fun MetaDetailsScreen(
                                     .statusBarsPadding()
                                     .padding(start = desktopPageHorizontalPadding, top = 32.dp)
                                     .focusProperties {
-                                        down = detailContentRequester
-                                        right = detailContentRequester
+                                        down = heroBackDownTarget
+                                        right = heroBackDownTarget
                                     }
                                     .zIndex(2f),
                                 containerColor = Color.Black.copy(alpha = 0.34f),
@@ -2294,6 +2306,7 @@ private fun LazyListScope.configuredMetaSectionItems(
     isSaved: Boolean,
     isWatched: Boolean,
     primaryActionFocusRequester: FocusRequester? = null,
+    onPrimaryActionFocusAttached: ((Boolean) -> Unit)? = null,
     onPrimaryPlayClick: () -> Unit,
     onShuffleClick: (() -> Unit)?,
     shuffleEnabled: Boolean,
@@ -2380,6 +2393,7 @@ private fun LazyListScope.configuredMetaSectionItems(
                     isSaved = isSaved,
                     isWatched = isWatched,
                     primaryActionFocusRequester = primaryActionFocusRequester,
+                    onPrimaryActionFocusAttached = onPrimaryActionFocusAttached,
                     onPrimaryPlayClick = onPrimaryPlayClick,
                     onShuffleClick = onShuffleClick,
                     shuffleEnabled = shuffleEnabled,
@@ -2610,6 +2624,7 @@ private fun ConfiguredMetaSections(
     isSaved: Boolean,
     isWatched: Boolean,
     primaryActionFocusRequester: FocusRequester? = null,
+    onPrimaryActionFocusAttached: ((Boolean) -> Unit)? = null,
     onPrimaryPlayClick: () -> Unit,
     onShuffleClick: (() -> Unit)?,
     shuffleEnabled: Boolean,
@@ -2681,6 +2696,7 @@ private fun ConfiguredMetaSections(
                     isTablet = isTablet,
                     shuffleEnabled = shuffleEnabled,
                     primaryFocusRequester = primaryActionFocusRequester,
+                    onPrimaryFocusAttached = onPrimaryActionFocusAttached,
                     onPlayClick = onPrimaryPlayClick,
                     onPlayLongClick = if (showManualPlayOption) onPrimaryPlayLongClick else null,
                     onShuffleClick = onShuffleClick,

@@ -1,17 +1,24 @@
 package com.nuvio.app.features.details
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -26,9 +33,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.nuvio.app.controller.ControllerFocusEngine
@@ -37,10 +46,14 @@ import com.nuvio.app.core.ui.ContentEntry
 import com.nuvio.app.core.ui.FocusPresence
 import com.nuvio.app.core.ui.NuvioBackButton
 import com.nuvio.app.core.ui.NuvioTheme
+import com.nuvio.app.core.ui.Slider
 import com.nuvio.app.core.ui.nuvioContentEntry
 import com.nuvio.app.core.ui.nuvioTrackFocusPresence
 import com.nuvio.app.features.details.components.DetailActionButtons
+import com.nuvio.app.features.details.components.DetailFloatingHeader
+import com.nuvio.app.features.details.components.DetailHero
 import com.nuvio.app.features.details.components.DetailSecondaryAction
+import com.nuvio.app.features.details.components.TabletDetailHero
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -88,7 +101,7 @@ class MetaDetailsTvFocusTest {
                         state = listState,
                         modifier = Modifier
                             .fillMaxSize()
-                            .nuvioContentEntry(detailContentRequester)
+                            .nuvioContentEntry(detailContentRequester, forScrollableContainer = true)
                             .zIndex(1f),
                     ) {
                         item(key = "hero") {
@@ -234,7 +247,7 @@ class MetaDetailsTvFocusTest {
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .nuvioContentEntry()
+                                .nuvioContentEntry(forScrollableContainer = true)
                                 .zIndex(1f),
                         ) {
                             item(key = "hero") { Spacer(modifier = Modifier.height(260.dp)) }
@@ -289,5 +302,266 @@ class MetaDetailsTvFocusTest {
         }
         compose.waitForIdle()
         compose.onNodeWithContentDescription("More actions").assertIsFocused()
+    }
+
+    @Test
+    fun heroTrailerOverlayAndTabletHeroDescriptionDoNotTrapOrHijackFocusFromBackToPlay() {
+        var focusManagerRef: FocusManager? = null
+        val sampleMeta = MetaDetails(
+            id = "tt1234567",
+            type = "movie",
+            name = "Interstellar",
+            description = "A team of explorers travel through a wormhole in space in an attempt to ensure humanity's survival. ".repeat(8),
+            genres = listOf("Sci-Fi", "Drama", "Adventure"),
+            releaseInfo = "2014",
+            runtime = "169 min",
+        )
+
+        compose.setContent {
+            NuvioTheme {
+                Box(
+                    modifier = Modifier
+                        .size(1280.dp, 720.dp)
+                        .nuvioTrackFocusPresence(),
+                ) {
+                    focusManagerRef = LocalFocusManager.current
+                    val detailContentRequester = remember { FocusRequester() }
+                    val detailPrimaryFocusRequester = remember { FocusRequester() }
+                    var primaryActionsAttached by remember { mutableStateOf(false) }
+                    val heroBackDownTarget = if (primaryActionsAttached) {
+                        detailPrimaryFocusRequester
+                    } else {
+                        detailContentRequester
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nuvioContentEntry(detailContentRequester, forScrollableContainer = true)
+                            .zIndex(1f),
+                    ) {
+                        item(key = "hero") {
+                            TabletDetailHero(
+                                meta = sampleMeta,
+                                showOverview = true,
+                                showOverallRatings = false,
+                                isMdbListActive = false,
+                                horizontalPadding = 32.dp,
+                                viewportHeight = 720.dp,
+                                heroTrailerSourceUrl = null,
+                                heroTrailerReady = false,
+                                heroTrailerMuted = true,
+                                onHeroTrailerMuteToggle = {},
+                                onHeightChanged = {},
+                                actions = {
+                                    DetailActionButtons(
+                                        playLabel = "Play",
+                                        playEnabled = true,
+                                        secondaryActions = listOf(
+                                            DetailSecondaryAction(
+                                                label = "Add to Library",
+                                                icon = Icons.Default.Add,
+                                                onClick = {},
+                                            ),
+                                        ),
+                                        actionsMenuLabel = "More actions",
+                                        isTablet = true,
+                                        primaryFocusRequester = detailPrimaryFocusRequester,
+                                        onPrimaryFocusAttached = { primaryActionsAttached = it },
+                                        onPlayClick = {},
+                                    )
+                                },
+                            )
+                        }
+                    }
+
+                    NuvioBackButton(
+                        onClick = {},
+                        contentDescription = "Back",
+                        modifier = Modifier
+                            .padding(start = 12.dp, top = 8.dp)
+                            .focusProperties {
+                                down = heroBackDownTarget
+                                right = heroBackDownTarget
+                            }
+                            .zIndex(2f),
+                    )
+                }
+            }
+        }
+
+        compose.waitForIdle()
+        // Move to Back button first
+        compose.runOnIdle {
+            assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Next))
+        }
+        compose.waitForIdle()
+        // Ensure we are on Back button (focus directly via Up if needed)
+        compose.runOnIdle {
+            repeat(3) { focusManagerRef!!.moveFocus(FocusDirection.Up) }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Back").assertIsFocused()
+
+        // Down from Back MUST go directly to Play (skipping ExpandableDescription)
+        compose.runOnIdle {
+            assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Down), "Down from Back on TabletDetailHero MUST land on Play")
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Play", useUnmergedTree = false).assertIsFocused()
+
+        // Back -> Right MUST also go directly to Play
+        compose.runOnIdle {
+            repeat(3) { focusManagerRef!!.moveFocus(FocusDirection.Up) }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Back").assertIsFocused()
+        compose.runOnIdle {
+            assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Right), "Right from Back on TabletDetailHero MUST land on Play")
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Play", useUnmergedTree = false).assertIsFocused()
+    }
+
+    @Test
+    fun detailHeroAndFloatingHeaderAllowDownFromBackToPlay() {
+        var focusManagerRef: FocusManager? = null
+        val sampleMeta = MetaDetails(
+            id = "tt7654321",
+            type = "movie",
+            name = "Blade Runner",
+            genres = listOf("Sci-Fi"),
+        )
+
+        compose.setContent {
+            NuvioTheme {
+                Box(
+                    modifier = Modifier
+                        .size(960.dp, 540.dp)
+                        .nuvioTrackFocusPresence(),
+                ) {
+                    focusManagerRef = LocalFocusManager.current
+                    val contentRequester = remember { FocusRequester() }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nuvioContentEntry(contentRequester, forScrollableContainer = true)
+                            .zIndex(1f),
+                    ) {
+                        item(key = "hero") {
+                            DetailHero(
+                                meta = sampleMeta,
+                                isTablet = true,
+                                viewportHeight = 540.dp,
+                                heroTrailerSourceUrl = null,
+                                heroTrailerReady = true,
+                            )
+                        }
+                        item(key = "actions") {
+                            DetailActionButtons(
+                                playLabel = "Play",
+                                playEnabled = true,
+                                actionsMenuLabel = "More actions",
+                                isTablet = true,
+                                onPlayClick = {},
+                            )
+                        }
+                    }
+                    DetailFloatingHeader(
+                        meta = sampleMeta,
+                        isSaved = false,
+                        progressProvider = { 1f },
+                        interactive = true,
+                        onBack = {},
+                        onToggleSaved = {},
+                        contentFocusRequester = contentRequester,
+                        modifier = Modifier.zIndex(2f),
+                    )
+                }
+            }
+        }
+
+        compose.waitForIdle()
+
+        // Seed into content -> Play is focused
+        compose.runOnIdle {
+            assertTrue(ContentEntry.request(), "ContentEntry.request() should focus Play below DetailHero")
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Play", useUnmergedTree = false).assertIsFocused()
+
+        // Move Up to DetailFloatingHeader's Back button, then Down MUST return to Play
+        compose.runOnIdle {
+            assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Up), "Up from Play should reach DetailFloatingHeader")
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Down), "Down from DetailFloatingHeader Back must enter Play")
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Play", useUnmergedTree = false).assertIsFocused()
+    }
+
+    @Test
+    fun settingsContentEntryAndSliderConsumeDirectionalKeys() {
+        var focusManagerRef: FocusManager? = null
+        var sliderValue by mutableFloatStateOf(0.5f)
+
+        compose.setContent {
+            NuvioTheme {
+                Row(
+                    modifier = Modifier
+                        .size(960.dp, 300.dp)
+                        .nuvioTrackFocusPresence(),
+                ) {
+                    focusManagerRef = LocalFocusManager.current
+                    Box(
+                        modifier = Modifier
+                            .width(200.dp)
+                            .height(48.dp)
+                            .testTag("settings_rail_item")
+                            .focusProperties { right = ContentEntry.requester }
+                            .clickable {},
+                    ) {
+                        Text("Appearance")
+                    }
+                    Box(modifier = Modifier.fillMaxSize().nuvioContentEntry()) {
+                        Slider(
+                            value = sliderValue,
+                            onValueChange = { sliderValue = it },
+                            valueRange = 0f..1f,
+                            steps = 9,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_slider"),
+                        )
+                    }
+                }
+            }
+        }
+
+        compose.waitForIdle()
+
+        // Focus left Settings rail item, then press Right -> MUST enter the Slider via ContentEntry.requester
+        compose.runOnIdle {
+            assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Next))
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("settings_rail_item").assertIsFocused()
+
+        compose.runOnIdle {
+            assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Right), "Right from Settings rail should enter Slider via ContentEntry.requester")
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("settings_slider").assertIsFocused()
+
+        // Verify Slider consumes DirectionRight via Compose KeyEvent (before AndroidTvNavigationBridge.handleUnhandledKeyEvent)
+        val before = sliderValue
+        compose.onNodeWithTag("settings_slider").performKeyInput {
+            pressKey(Key.DirectionRight)
+        }
+        compose.waitForIdle()
+        assertTrue(sliderValue > before, "Pressing DirectionRight on focused Slider should increment value (before=$before after=$sliderValue)")
+        compose.onNodeWithTag("settings_slider").assertIsFocused()
     }
 }

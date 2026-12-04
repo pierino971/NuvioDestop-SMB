@@ -247,7 +247,13 @@ open class MainActivity : AppCompatActivity() {
         if (!PlayerControllerBridge.isPlayerActive && AndroidTvNavigationBridge.handleKeyEvent(event)) {
             return true
         }
-        return super.dispatchKeyEvent(event)
+        if (super.dispatchKeyEvent(event)) {
+            return true
+        }
+        if (!PlayerControllerBridge.isPlayerActive && AndroidTvNavigationBridge.handleUnhandledKeyEvent(event)) {
+            return true
+        }
+        return false
     }
 
     private fun handleAndroidTvPlayerKeyEvent(event: KeyEvent): Boolean {

@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,9 +84,16 @@ fun DetailActionButtons(
     actionsMenuLabel: String = stringResource(Res.string.details_actions_menu_label),
     isTablet: Boolean = false,
     primaryFocusRequester: FocusRequester? = null,
+    onPrimaryFocusAttached: ((Boolean) -> Unit)? = null,
     onPlayClick: () -> Unit = {},
     onPlayLongClick: (() -> Unit)? = null,
 ) {
+    if (primaryFocusRequester != null && onPrimaryFocusAttached != null) {
+        DisposableEffect(primaryFocusRequester, onPrimaryFocusAttached) {
+            onPrimaryFocusAttached(true)
+            onDispose { onPrimaryFocusAttached(false) }
+        }
+    }
     val playPainter = appIconPainter(AppIconResource.PlayerPlay)
     val buttonHeight = if (isTablet) 56.dp else 52.dp
     val iconButtonSize = buttonHeight
@@ -189,7 +197,7 @@ fun DetailActionButtons(
                             .width(iconButtonSize * menuProgress)
                             .height(iconButtonSize)
                             .graphicsLayer {
-                                clip = true
+                                clip = menuProgress < 0.99f
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -271,6 +279,7 @@ fun DetailActions(
     isTablet: Boolean,
     shuffleEnabled: Boolean,
     primaryFocusRequester: FocusRequester? = null,
+    onPrimaryFocusAttached: ((Boolean) -> Unit)? = null,
     onPlayClick: () -> Unit,
     onPlayLongClick: (() -> Unit)?,
     onShuffleClick: (() -> Unit)?,
@@ -312,6 +321,7 @@ fun DetailActions(
         },
         isTablet = isTablet,
         primaryFocusRequester = primaryFocusRequester,
+        onPrimaryFocusAttached = onPrimaryFocusAttached,
         onPlayClick = onPlayClick,
         onPlayLongClick = onPlayLongClick,
     )

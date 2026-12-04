@@ -36,6 +36,7 @@ import com.nuvio.app.controller.ControllerFocusEngine
 import com.nuvio.app.controller.ControllerFocusZone
 import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.controller.XboxButton
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
@@ -48,10 +49,20 @@ internal object AndroidTvNavigationBridge {
     @Volatile
     private var rootFocusManager: FocusManager? = null
 
-    @Volatile
-    internal var isImeEditingActive: Boolean = false
+    private val imeEditingGateCount = AtomicInteger(0)
+
+    internal val isImeEditingActive: Boolean
+        get() = imeEditingGateCount.get() > 0
 
     private var consumedKeyCode: Int? = null
+
+    internal fun setImeEditingGateActive(active: Boolean) {
+        if (active) {
+            imeEditingGateCount.incrementAndGet()
+        } else {
+            imeEditingGateCount.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+        }
+    }
 
     internal fun registerFocusManager(focusManager: FocusManager?) {
         rootFocusManager = focusManager
@@ -175,48 +186,59 @@ internal object AndroidTvNavigationBridge {
             return true
         }
 
-        // 4. When the user explicitly unlocked a text field for editing, let Android's native
-        // text cursor and soft keyboard handle directional keys.
+        // 4. Let Android Compose's own focused key handlers (sliders, text fields, custom
+        // onKeyEvent/onPreviewKeyEvent) run first via super.dispatchKeyEvent. If Compose does not
+        // consume the D-pad key, MainActivity calls handleUnhandledKeyEvent to drive FocusManager
+        // directional movement and page scrolling reliably even in touch mode.
+        return false
+    }
+
+    internal fun handleUnhandledKeyEvent(event: KeyEvent): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN) {
+            return false
+        }
+        // When the user explicitly unlocked a text field for editing, let Android's native
+        // text cursor and soft keyboard keep ownership of directional keys.
         if (isImeEditingActive) {
             return false
         }
-
-        // 5. Drive Compose directional focus directly via FocusManager so TV D-pad navigation
-        // works reliably even when Android's ViewRootImpl is still in touch mode, and scroll
-        // long Compose screens (such as Details) when reaching the edge of composed items.
-        if (activeFocusManager != null) {
-            val composeDirection = when (direction) {
-                ControllerDirection.Left -> FocusDirection.Left
-                ControllerDirection.Right -> FocusDirection.Right
-                ControllerDirection.Up -> FocusDirection.Up
-                ControllerDirection.Down -> FocusDirection.Down
-            }
-            if (activeFocusManager.moveFocus(composeDirection)) {
-                consumedKeyCode = event.keyCode
-                return true
-            }
-            // Pressing Up at the very top of a Compose-driven root tab (Settings/Search) returns
-            // focus to the Top Navigation Bar so a 5-button CEC remote can switch tabs.
-            if (direction == ControllerDirection.Up &&
-                !ControllerFocusEngine.hasInteractiveContent &&
-                !ControllerFocusEngine.deferNavigationToCompose &&
-                ComposePopupFocus.active == null &&
-                ControllerManager.dispatchKeyboardShortcut(XboxButton.Menu)
-            ) {
-                activeFocusManager.clearFocus(force = true)
-                consumedKeyCode = event.keyCode
-                return true
-            }
-            if (ComposePopupFocus.active == null &&
-                (direction == ControllerDirection.Up || direction == ControllerDirection.Down) &&
-                ControllerFocusEngine.scrollActivePage(down = direction == ControllerDirection.Down)
-            ) {
-                consumedKeyCode = event.keyCode
-                return true
-            }
+        val direction = when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> ControllerDirection.Left
+            KeyEvent.KEYCODE_DPAD_RIGHT -> ControllerDirection.Right
+            KeyEvent.KEYCODE_DPAD_UP -> ControllerDirection.Up
+            KeyEvent.KEYCODE_DPAD_DOWN -> ControllerDirection.Down
+            else -> return false
         }
-
-        // 6. Otherwise let Android Compose handle remaining directional events (e.g. sliders).
+        val activeFocusManager = ComposePopupFocus.active ?: rootFocusManager ?: return false
+        val composeDirection = when (direction) {
+            ControllerDirection.Left -> FocusDirection.Left
+            ControllerDirection.Right -> FocusDirection.Right
+            ControllerDirection.Up -> FocusDirection.Up
+            ControllerDirection.Down -> FocusDirection.Down
+        }
+        if (activeFocusManager.moveFocus(composeDirection)) {
+            consumedKeyCode = event.keyCode
+            return true
+        }
+        // Pressing Up at the very top of a Compose-driven root tab (Settings/Search) returns
+        // focus to the Top Navigation Bar so a 5-button CEC remote can switch tabs.
+        if (direction == ControllerDirection.Up &&
+            !ControllerFocusEngine.hasInteractiveContent &&
+            !ControllerFocusEngine.deferNavigationToCompose &&
+            ComposePopupFocus.active == null &&
+            ControllerManager.dispatchKeyboardShortcut(XboxButton.Menu)
+        ) {
+            activeFocusManager.clearFocus(force = true)
+            consumedKeyCode = event.keyCode
+            return true
+        }
+        if (ComposePopupFocus.active == null &&
+            (direction == ControllerDirection.Up || direction == ControllerDirection.Down) &&
+            ControllerFocusEngine.scrollActivePage(down = direction == ControllerDirection.Down)
+        ) {
+            consumedKeyCode = event.keyCode
+            return true
+        }
         return false
     }
 }
@@ -268,11 +290,14 @@ actual fun PlatformTvImeGate(content: @Composable () -> Unit) {
     var activeInputSessions by remember { mutableIntStateOf(0) }
     var imeUnlocked by remember { mutableStateOf(false) }
 
-    LaunchedEffect(activeInputSessions, imeUnlocked) {
-        AndroidTvNavigationBridge.isImeEditingActive = activeInputSessions > 0 && imeUnlocked
-    }
-    DisposableEffect(Unit) {
-        onDispose { AndroidTvNavigationBridge.isImeEditingActive = false }
+    val isEditing = activeInputSessions > 0 && imeUnlocked
+    DisposableEffect(isEditing) {
+        if (isEditing) {
+            AndroidTvNavigationBridge.setImeEditingGateActive(true)
+            onDispose { AndroidTvNavigationBridge.setImeEditingGateActive(false) }
+        } else {
+            onDispose { }
+        }
     }
 
     val interceptor = remember(keyboardController) {
