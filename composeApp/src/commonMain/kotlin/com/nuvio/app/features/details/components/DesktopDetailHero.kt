@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -76,12 +78,14 @@ import com.nuvio.app.features.details.formatRuntimeForDisplay
 import com.nuvio.app.features.tmdb.originalTmdbImageUrl
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.detail_logo_content_description
+import nuvio.composeapp.generated.resources.hero_add_to_favorites
 import nuvio.composeapp.generated.resources.hero_add_to_library
 import nuvio.composeapp.generated.resources.hero_mark_unwatched
 import nuvio.composeapp.generated.resources.playback_unavailable
 import nuvio.composeapp.generated.resources.random_episode_title
 import nuvio.composeapp.generated.resources.shuffle_stop
 import nuvio.composeapp.generated.resources.hero_mark_watched
+import nuvio.composeapp.generated.resources.hero_remove_from_favorites
 import nuvio.composeapp.generated.resources.hero_remove_from_library
 import nuvio.composeapp.generated.resources.rating_imdb
 import nuvio.composeapp.generated.resources.source_imdb
@@ -207,6 +211,7 @@ fun DesktopDetailHero(
     isPrimaryPlayEnabled: Boolean,
     isSaved: Boolean,
     isWatched: Boolean,
+    isFavorite: Boolean = false,
     onHeightChanged: (Int) -> Unit,
     heroTrailerSourceUrl: String?,
     heroTrailerReady: Boolean,
@@ -219,6 +224,7 @@ fun DesktopDetailHero(
     onWatchedClick: () -> Unit,
     onSaveClick: () -> Unit,
     onSaveLongClick: (() -> Unit)?,
+    onFavoriteClick: (() -> Unit)? = null,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val space = NuvioTokens.Space
@@ -311,6 +317,14 @@ fun DesktopDetailHero(
                 )
             }
             Spacer(modifier = Modifier.height(space.s28))
+            val favoriteAction = onFavoriteClick?.let { onClick ->
+                DetailSecondaryAction(
+                    label = stringResource(if (isFavorite) Res.string.hero_remove_from_favorites else Res.string.hero_add_to_favorites),
+                    icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    isActive = isFavorite,
+                    onClick = onClick,
+                )
+            }
             val shuffleAction = onShuffleClick?.let { onClick ->
                 DetailSecondaryAction(
                     label = stringResource(if (shuffleEnabled) Res.string.shuffle_stop else Res.string.random_episode_title),
@@ -323,6 +337,7 @@ fun DesktopDetailHero(
                 modifier = Modifier.widthIn(max = 520.dp),
                 playLabel = if (isPrimaryPlayEnabled) playButtonLabel else stringResource(Res.string.playback_unavailable),
                 playEnabled = isPrimaryPlayEnabled,
+                favoriteAction = favoriteAction,
                 pinnedAction = shuffleAction?.takeIf { shuffleEnabled },
                 secondaryActions = buildList {
                     if (!shuffleEnabled) shuffleAction?.let(::add)

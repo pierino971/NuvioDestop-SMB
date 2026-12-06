@@ -86,6 +86,7 @@ internal suspend fun warmProfileBoundRepositories() {
         EpisodeReleaseNotificationsRepository.ensureLoaded()
         HomeCatalogSettingsRepository.syncCatalogs(enabledAddons)
         LibraryRepository.ensureLoaded()
+        com.nuvio.app.features.favorites.FavoritesRepository.ensureLoaded()
         P2pSettingsRepository.ensureLoaded()
         PlayerSettingsRepository.ensureLoaded()
         TraktAuthRepository.ensureLoaded()

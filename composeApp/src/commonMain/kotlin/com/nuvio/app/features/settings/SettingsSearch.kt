@@ -205,6 +205,13 @@ internal fun settingsSearchEntries(
         category = accountCategory,
     )
     addPage(
+        page = SettingsPage.BackupTransfer,
+        key = "backup-transfer",
+        title = pageTitles.getValue(SettingsPage.BackupTransfer),
+        description = stringResource(Res.string.compose_settings_root_backup_transfer_description),
+        category = accountCategory,
+    )
+    addPage(
         page = SettingsPage.TraktAuthentication,
         key = "tracking",
         title = trackingPage,

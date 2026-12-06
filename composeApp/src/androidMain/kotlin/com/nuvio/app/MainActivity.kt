@@ -110,6 +110,7 @@ open class MainActivity : AppCompatActivity() {
         AuthStorage.initialize(applicationContext)
         ServerConfigurationStorage.initialize(applicationContext)
         LibraryStorage.initialize(applicationContext)
+        com.nuvio.app.features.favorites.FavoritesStorage.initialize(applicationContext)
         WatchedStorage.initialize(applicationContext)
         MetaScreenSettingsStorage.initialize(applicationContext)
         com.nuvio.app.features.shuffle.EpisodeShuffleStorage.initialize(applicationContext)
@@ -169,6 +170,7 @@ open class MainActivity : AppCompatActivity() {
         PlatformLocalAccountDataCleaner.initialize(applicationContext)
         EpisodeReleaseNotificationPlatform.initialize(applicationContext)
         EpisodeReleaseNotificationPlatform.bindActivity(this)
+        com.nuvio.app.features.backup.BackupFilePlatform.bindActivity(this)
         handleIncomingAppIntent(intent)
 
         setContent {
@@ -196,6 +198,7 @@ open class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        com.nuvio.app.features.backup.BackupFilePlatform.unbindActivity(this)
         EpisodeReleaseNotificationPlatform.unbindActivity(this)
         val receiver = pipRemoteActionReceiver
         if (receiver != null) {

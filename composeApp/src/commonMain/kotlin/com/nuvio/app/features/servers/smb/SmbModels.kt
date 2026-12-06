@@ -522,6 +522,7 @@ internal data class SmbRichMetadata(
     val backdropUrl: String? = null,
     val logoUrl: String? = null,
     val tmdbEnriched: Boolean = false,
+    val tmdbLastAttemptEpochMs: Long? = null,
 )
 
 @Serializable
@@ -625,6 +626,7 @@ internal data class SmbIndexedLibrary(
     val movies: List<SmbIndexedMovie> = emptyList(),
     val series: List<SmbIndexedSeries> = emptyList(),
     val fileFingerprints: Map<String, SmbFileFingerprint> = emptyMap(),
+    val nfoCache: Map<String, ParsedNfoMetadata> = emptyMap(),
     val indexedAtEpochMs: Long = 0L,
 )
 

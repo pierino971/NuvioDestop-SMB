@@ -116,6 +116,11 @@ import com.nuvio.app.features.home.HomeRepository
 import com.nuvio.app.features.home.buildAddonCatalogRefreshSignature
 import com.nuvio.app.features.home.opensDetails
 import com.nuvio.app.features.home.components.shouldBlurContinueWatchingArtwork
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import com.nuvio.app.features.favorites.FavoritesRepository
+import com.nuvio.app.features.favorites.isFavoriteSupportedType
+import com.nuvio.app.features.favorites.toFavoriteItem
 import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.library.LibraryRepository
 import com.nuvio.app.features.library.LibrarySection
@@ -325,6 +330,10 @@ internal fun MainAppContent(
             LibraryRepository.ensureLoaded()
             LibraryRepository.uiState
         }.collectMappedAsState { it.sourceMode }
+        val favoritesUiState by remember {
+            FavoritesRepository.ensureLoaded()
+            FavoritesRepository.uiState
+        }.collectAsStateWithLifecycle()
         val authState by AuthRepository.state.collectAsStateWithLifecycle()
         val openPosterActions: (PosterActionTarget) -> Unit = { target ->
             hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1922,6 +1931,23 @@ internal fun MainAppContent(
                 key(posterActionTarget) {
                     val preview = posterActionTarget.preview
                     val isSaved = LibraryRepository.isSaved(preview.id, preview.type)
+                    val canFavorite = isFavoriteSupportedType(preview.type)
+                    val isFavorite = remember(
+                        favoritesUiState.items,
+                        preview.id,
+                        preview.type,
+                        posterActionTarget.libraryItem?.imdbId,
+                        posterActionTarget.libraryItem?.tmdbId,
+                    ) {
+                        canFavorite && FavoritesRepository.isFavorite(
+                            id = preview.id,
+                            type = preview.type,
+                            imdbId = posterActionTarget.libraryItem?.imdbId,
+                            tmdbId = posterActionTarget.libraryItem?.tmdbId,
+                        )
+                    }
+                    val favoriteAddedMessage = stringResource(Res.string.favorites_added_toast)
+                    val favoriteRemovedMessage = stringResource(Res.string.favorites_removed_toast)
                     val isWatched = WatchingState.isPosterWatched(
                         watchedKeys = watchedUiState.watchedKeys,
                         item = preview,
@@ -1940,9 +1966,26 @@ internal fun MainAppContent(
                             },
                         isWatched = isWatched,
                         anchor = selectedPosterAnchor,
-                        actions = listOf(
-                            PosterZoomOverlayAction(
-                                icon = if (isSaved) Icons.Default.DeleteOutline else Icons.Default.Add,
+                        actions = buildList {
+                            if (canFavorite) {
+                                add(
+                                    PosterZoomOverlayAction(
+                                        icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                        label = stringResource(
+                                            if (isFavorite) Res.string.hero_remove_from_favorites else Res.string.hero_add_to_favorites,
+                                        ),
+                                        onSelected = {
+                                            val favItem = posterActionTarget.libraryItem?.toFavoriteItem(favoritedAtEpochMs = 0L)
+                                                ?: preview.toFavoriteItem(favoritedAtEpochMs = 0L)
+                                            val added = FavoritesRepository.toggle(favItem)
+                                            NuvioToastController.show(if (added) favoriteAddedMessage else favoriteRemovedMessage)
+                                        },
+                                    ),
+                                )
+                            }
+                            add(
+                                PosterZoomOverlayAction(
+                                    icon = if (isSaved) Icons.Default.DeleteOutline else Icons.Default.Add,
                                 label = if (isSaved) {
                                     stringResource(Res.string.hero_remove_from_library)
                                 } else {
@@ -2057,21 +2100,23 @@ internal fun MainAppContent(
                                         }
                                     }
                                 },
-                            ),
-                            PosterZoomOverlayAction(
-                                icon = if (isWatched) Icons.Default.CheckCircle else Icons.Default.CheckCircleOutline,
-                                label = if (isWatched) {
-                                    stringResource(Res.string.hero_mark_unwatched)
-                                } else {
-                                    stringResource(Res.string.hero_mark_watched)
-                                },
-                                onSelected = {
-                                    coroutineScope.launch {
-                                        WatchingActions.togglePosterWatched(preview)
-                                    }
-                                },
-                            ),
-                        ),
+                            ))
+                            add(
+                                PosterZoomOverlayAction(
+                                    icon = if (isWatched) Icons.Default.CheckCircle else Icons.Default.CheckCircleOutline,
+                                    label = if (isWatched) {
+                                        stringResource(Res.string.hero_mark_unwatched)
+                                    } else {
+                                        stringResource(Res.string.hero_mark_watched)
+                                    },
+                                    onSelected = {
+                                        coroutineScope.launch {
+                                            WatchingActions.togglePosterWatched(preview)
+                                        }
+                                    },
+                                ),
+                            )
+                        },
                         hazeState = posterOverlayHazeState,
                         onDismissed = {
                             selectedPosterActionTarget = null

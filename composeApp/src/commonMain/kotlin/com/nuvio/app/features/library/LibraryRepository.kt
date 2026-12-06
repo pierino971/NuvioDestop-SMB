@@ -40,8 +40,11 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -62,6 +65,9 @@ object LibraryRepository {
 
     private val _uiState = MutableStateFlow(LibraryUiState())
     val uiState: StateFlow<LibraryUiState> = _uiState.asStateFlow()
+
+    private val _localMutationEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
+    internal val localMutationEvents: SharedFlow<Unit> = _localMutationEvents.asSharedFlow()
 
     private val localState = LibraryLocalState()
     private val loadLock = SynchronizedObject()
@@ -182,10 +188,10 @@ object LibraryRepository {
     }
 
     private fun completeLoadFromDisk(token: LibraryProfileToken): Boolean {
-        val payload = LibraryStorage.loadPayload(token.profileId).orEmpty().trim()
-        val storedPayload = if (payload.isNotEmpty()) {
-            LibraryStoragePayloadCodec.decode(payload)
-        } else {
+        val storedPayload = try {
+            LibraryStorage.loadStoredPayload(token.profileId)
+        } catch (err: Throwable) {
+            log.w(err) { "Failed to load library from disk for profile=${token.profileId}" }
             StoredLibraryPayload()
         }
 
@@ -354,6 +360,9 @@ object LibraryRepository {
         }
         persist(result.snapshot)
         publish()
+        if (!ServerItemRef.isServerId(item.id)) {
+            _localMutationEvents.tryEmit(Unit)
+        }
         pushToServer(result.snapshot)
         return TrackingMembershipApplyResult()
     }
@@ -366,6 +375,9 @@ object LibraryRepository {
         }
         persist(snapshot)
         publish()
+        if (!ServerItemRef.isServerId(item.id)) {
+            _localMutationEvents.tryEmit(Unit)
+        }
         pushToServer(snapshot)
     }
 
@@ -375,9 +387,12 @@ object LibraryRepository {
         if (result.affectedCount > 0) {
             log.i {
                 "Synced device-local server items connection=$connectionId " +
-                    "count=${items.size} affected=${result.affectedCount} profile=${result.snapshot.token.profileId}"
+                    "count=${items.size} affected=${result.affectedCount} persist=${result.needsPersist} " +
+                    "profile=${result.snapshot.token.profileId}"
             }
-            persist(result.snapshot)
+            if (result.needsPersist) {
+                persist(result.snapshot)
+            }
             publish()
         }
     }
@@ -421,6 +436,9 @@ object LibraryRepository {
             }
             persist(result.snapshot)
             publish()
+            if (result.nonServerAffected) {
+                _localMutationEvents.tryEmit(Unit)
+            }
             if (result.snapshot.hasPendingPush) {
                 pushToServer(result.snapshot)
             }
@@ -442,6 +460,9 @@ object LibraryRepository {
             }
             persist(result.snapshot)
             publish()
+            if (result.nonServerAffected) {
+                _localMutationEvents.tryEmit(Unit)
+            }
             pushToServer(result.snapshot)
         }
     }
@@ -455,6 +476,9 @@ object LibraryRepository {
             }
             persist(result.snapshot)
             publish()
+            if (result.nonServerAffected) {
+                _localMutationEvents.tryEmit(Unit)
+            }
             pushToServer(result.snapshot)
         }
     }
@@ -738,6 +762,35 @@ object LibraryRepository {
         publish()
     }
 
+    internal fun exportAllLocalItems(profileId: Int = ProfileRepository.activeProfileId): List<LibraryItem> {
+        ensureLoaded()
+        if (localState.snapshot().token.profileId != profileId) {
+            loadFromDisk(profileId)
+        }
+        return localState.snapshot().items
+    }
+
+    internal fun importBackupItems(
+        items: List<LibraryItem>,
+        replace: Boolean,
+        profileId: Int = ProfileRepository.activeProfileId,
+    ): Int {
+        ensureLoaded()
+        if (localState.snapshot().token.profileId != profileId) {
+            loadFromDisk(profileId)
+        }
+        val result = localState.importBackupItems(items, replace)
+        if (result.needsPersist) {
+            persist(result.snapshot)
+        }
+        publish()
+        if (result.nonServerAffected) {
+            _localMutationEvents.tryEmit(Unit)
+            pushToServer(result.snapshot)
+        }
+        return items.size
+    }
+
     private fun publish() {
         val localSnapshot = localState.snapshot()
         val sourceMode = effectiveLibrarySourceMode()
@@ -790,14 +843,22 @@ object LibraryRepository {
     }
 
     private fun persist(snapshot: LibraryLocalSnapshot) {
-        val payload = LibraryStoragePayloadCodec.encode(snapshot)
+        val storedPayload = try {
+            LibraryStoragePayloadCodec.toStoredPayload(snapshot)
+        } catch (err: Throwable) {
+            log.w(err) { "Failed to prepare library payload for persistence profile=${snapshot.token.profileId}" }
+            return
+        }
         synchronized(persistenceLock) {
             val profileId = snapshot.token.profileId
             val lastPersistedRevision = lastPersistedRevisionByProfile[profileId] ?: Long.MIN_VALUE
             if (snapshot.revision <= lastPersistedRevision) return@synchronized
-            localState.runIfCurrent(snapshot) {
-                LibraryStorage.savePayload(profileId, payload)
+            if (!localState.isCurrent(snapshot)) return@synchronized
+            try {
+                LibraryStorage.saveStoredPayload(profileId, storedPayload)
                 lastPersistedRevisionByProfile[profileId] = snapshot.revision
+            } catch (err: Throwable) {
+                log.w(err) { "Failed to persist library snapshot profile=$profileId revision=${snapshot.revision}" }
             }
         }
     }
@@ -902,23 +963,66 @@ internal fun deduplicateServerLibraryItems(items: List<LibraryItem>): List<Libra
         return false
     }
 
+    fun typeBucket(type: String): String =
+        if (isSeriesType(type)) "series" else type.trim().lowercase()
+
     val result = ArrayList<LibraryItem>(items.size)
-    val serverIndices = mutableListOf<Int>()
+    val byTmdb = HashMap<Pair<String, Int>, MutableList<Int>>()
+    val byImdb = HashMap<Pair<String, String>, MutableList<Int>>()
+    val bySeriesTitle = HashMap<String, MutableList<Int>>()
+
+    fun indexItem(idx: Int, item: LibraryItem) {
+        val bucket = typeBucket(item.type)
+        item.tmdbId?.let { tmdb ->
+            val list = byTmdb.getOrPut(bucket to tmdb) { mutableListOf() }
+            if (idx !in list) list += idx
+        }
+        item.imdbId?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let { imdb ->
+            val list = byImdb.getOrPut(bucket to imdb) { mutableListOf() }
+            if (idx !in list) list += idx
+        }
+        if (isSeriesType(item.type)) {
+            val norm = SmbFilenameParser.normalizeSeriesTitleKey(item.name)
+            if (norm.isNotEmpty()) {
+                val list = bySeriesTitle.getOrPut(norm) { mutableListOf() }
+                if (idx !in list) list += idx
+            }
+        }
+    }
+
     for (item in items) {
         if (!ServerItemRef.isServerId(item.id)) {
             result += item
             continue
         }
-        val matchIdx = serverIndices.firstOrNull { idx -> sameServerLogicalItem(result[idx], item) }
-        if (matchIdx == null) {
-            serverIndices += result.size
+        val bucket = typeBucket(item.type)
+        var matchIdx = Int.MAX_VALUE
+        fun considerCandidates(candidates: List<Int>?) {
+            if (candidates == null) return
+            for (idx in candidates) {
+                if (idx < matchIdx && sameServerLogicalItem(result[idx], item)) {
+                    matchIdx = idx
+                }
+            }
+        }
+        item.tmdbId?.let { considerCandidates(byTmdb[bucket to it]) }
+        item.imdbId?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let { considerCandidates(byImdb[bucket to it]) }
+        if (isSeriesType(item.type)) {
+            val norm = SmbFilenameParser.normalizeSeriesTitleKey(item.name)
+            if (norm.isNotEmpty()) considerCandidates(bySeriesTitle[norm])
+        }
+
+        if (matchIdx == Int.MAX_VALUE) {
+            val newIdx = result.size
             result += item
+            indexItem(newIdx, item)
         } else {
             val existing = result[matchIdx]
             val existingScore = richnessScore(existing)
             val candidateScore = richnessScore(item)
             if (candidateScore > existingScore || (candidateScore == existingScore && item.savedAtEpochMs > existing.savedAtEpochMs)) {
                 result[matchIdx] = item
+                indexItem(matchIdx, item)
             }
         }
     }

@@ -695,6 +695,9 @@ private fun MobileSettingsScreen(
                 SettingsPage.MariaDbSync -> mariaDbSettingsContent(
                     isTablet = false,
                 )
+                SettingsPage.BackupTransfer -> backupTransferSettingsContent(
+                    isTablet = false,
+                )
                 SettingsPage.SupportersContributors -> {
                     if (AppFeaturePolicy.supportersContributorsPageEnabled) {
                         supportersContributorsContent(isTablet = false)
@@ -791,6 +794,7 @@ private fun MobileSettingsScreen(
                 SettingsPage.MediaServers -> mediaServersSettingsContent(
                     isTablet = false,
                     onServerClick = { onPageChange(SettingsPage.MediaServer) },
+                    onBackupTransferClick = { onPageChange(SettingsPage.BackupTransfer) },
                 )
                 SettingsPage.MediaServer -> mediaServerSettingsContent(
                     isTablet = false,
@@ -1131,6 +1135,9 @@ private fun TabletSettingsScreen(
                         SettingsPage.MariaDbSync -> mariaDbSettingsContent(
                             isTablet = true,
                         )
+                        SettingsPage.BackupTransfer -> backupTransferSettingsContent(
+                            isTablet = true,
+                        )
                         SettingsPage.SupportersContributors -> {
                             if (AppFeaturePolicy.supportersContributorsPageEnabled) {
                                 supportersContributorsContent(isTablet = true)
@@ -1227,6 +1234,7 @@ private fun TabletSettingsScreen(
                         SettingsPage.MediaServers -> mediaServersSettingsContent(
                             isTablet = true,
                             onServerClick = { openInlinePage(SettingsPage.MediaServer) },
+                            onBackupTransferClick = { openInlinePage(SettingsPage.BackupTransfer) },
                         )
                         SettingsPage.MediaServer -> mediaServerSettingsContent(
                             isTablet = true,

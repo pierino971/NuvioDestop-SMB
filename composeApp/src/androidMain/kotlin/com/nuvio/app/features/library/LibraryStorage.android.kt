@@ -2,24 +2,171 @@ package com.nuvio.app.features.library
 
 import android.content.Context
 import android.content.SharedPreferences
+import co.touchlab.kermit.Logger
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 
-actual object LibraryStorage {
+@OptIn(ExperimentalSerializationApi::class)
+internal actual object LibraryStorage {
     private const val preferencesName = "nuvio_library"
     private fun payloadKey(profileId: Int) = "library_payload_$profileId"
 
-    private var preferences: SharedPreferences? = null
+    private val log = Logger.withTag("LibraryStorage")
+    private val lock = Any()
+    private var rootDir: File? = null
+    private var legacyPreferences: SharedPreferences? = null
 
     fun initialize(context: Context) {
-        preferences = context.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
+        synchronized(lock) {
+            val appCtx = context.applicationContext
+            rootDir = File(appCtx.filesDir, "library")
+            legacyPreferences = appCtx.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
+        }
     }
 
-    actual fun loadPayload(profileId: Int): String? =
-        preferences?.getString(payloadKey(profileId), null)
+    internal fun initializeForDirectory(directory: File) {
+        synchronized(lock) {
+            rootDir = directory
+            legacyPreferences = null
+        }
+    }
+
+    actual fun loadPayload(profileId: Int): String? = synchronized(lock) {
+        val dir = rootDir
+        if (dir != null) {
+            val file = profileFile(dir, profileId)
+            if (file.isFile) {
+                return@synchronized try {
+                    file.readText(Charsets.UTF_8)
+                } catch (err: Throwable) {
+                    log.w(err) { "Failed to read library file for profile $profileId; resetting corrupt file" }
+                    runCatching { file.delete() }
+                    null
+                }
+            }
+        }
+        loadAndMigrateLegacyRaw(profileId)
+    }
 
     actual fun savePayload(profileId: Int, payload: String) {
-        preferences
-            ?.edit()
-            ?.putString(payloadKey(profileId), payload)
-            ?.apply()
+        synchronized(lock) {
+            val dir = rootDir ?: return
+            val file = profileFile(dir, profileId)
+            val temp = File(dir, "${file.name}.tmp")
+            try {
+                if (!dir.exists()) dir.mkdirs()
+                temp.writeText(payload, Charsets.UTF_8)
+                replaceAtomically(temp, file)
+                clearLegacyKey(profileId)
+            } catch (err: Throwable) {
+                log.w(err) { "Failed to persist raw library payload for profile $profileId" }
+                runCatching { temp.delete() }
+            }
+        }
     }
+
+    actual fun loadStoredPayload(profileId: Int): StoredLibraryPayload = synchronized(lock) {
+        val dir = rootDir
+        if (dir != null) {
+            val file = profileFile(dir, profileId)
+            if (file.isFile) {
+                return@synchronized try {
+                    BufferedInputStream(FileInputStream(file), STREAM_BUFFER_BYTES).use { stream ->
+                        LibraryStoragePayloadCodec.json.decodeFromStream(
+                            StoredLibraryPayload.serializer(),
+                            stream,
+                        )
+                    }
+                } catch (err: Throwable) {
+                    log.w(err) { "Discarding unreadable library file for profile $profileId" }
+                    runCatching { file.delete() }
+                    StoredLibraryPayload()
+                }
+            }
+        }
+
+        val legacyRaw = loadAndMigrateLegacyRaw(profileId)?.trim().orEmpty()
+        if (legacyRaw.isEmpty()) return@synchronized StoredLibraryPayload()
+        val decoded = LibraryStoragePayloadCodec.decode(legacyRaw)
+        if (dir != null) {
+            writeStoredPayloadLocked(dir, profileId, decoded)
+        }
+        clearLegacyKey(profileId)
+        decoded
+    }
+
+    actual fun saveStoredPayload(profileId: Int, payload: StoredLibraryPayload) {
+        synchronized(lock) {
+            val dir = rootDir ?: return
+            writeStoredPayloadLocked(dir, profileId, payload)
+            clearLegacyKey(profileId)
+        }
+    }
+
+    private fun writeStoredPayloadLocked(
+        dir: File,
+        profileId: Int,
+        payload: StoredLibraryPayload,
+    ) {
+        val file = profileFile(dir, profileId)
+        val temp = File(dir, "${file.name}.tmp")
+        try {
+            if (!dir.exists()) dir.mkdirs()
+            BufferedOutputStream(FileOutputStream(temp), STREAM_BUFFER_BYTES).use { stream ->
+                LibraryStoragePayloadCodec.json.encodeToStream(
+                    StoredLibraryPayload.serializer(),
+                    payload,
+                    stream,
+                )
+                stream.flush()
+            }
+            replaceAtomically(temp, file)
+        } catch (err: Throwable) {
+            log.w(err) { "Failed to persist library file for profile $profileId" }
+            runCatching { temp.delete() }
+        }
+    }
+
+    private fun loadAndMigrateLegacyRaw(profileId: Int): String? {
+        val prefs = legacyPreferences ?: return null
+        val key = payloadKey(profileId)
+        return try {
+            if (!prefs.contains(key)) return null
+            prefs.getString(key, null)
+        } catch (err: Throwable) {
+            log.w(err) { "Failed to read legacy library SharedPreferences for profile $profileId; removing broken key" }
+            clearLegacyKey(profileId)
+            null
+        }
+    }
+
+    private fun clearLegacyKey(profileId: Int) {
+        val prefs = legacyPreferences ?: return
+        val key = payloadKey(profileId)
+        runCatching {
+            if (prefs.contains(key)) {
+                prefs.edit().remove(key).apply()
+            }
+        }
+    }
+
+    private fun replaceAtomically(temp: File, target: File) {
+        if (temp.renameTo(target)) return
+        if (target.exists()) target.delete()
+        if (!temp.renameTo(target)) {
+            temp.copyTo(target, overwrite = true)
+            temp.delete()
+        }
+    }
+
+    private fun profileFile(dir: File, profileId: Int): File =
+        File(dir, "profile_$profileId.json")
+
+    private const val STREAM_BUFFER_BYTES = 16 * 1024
 }

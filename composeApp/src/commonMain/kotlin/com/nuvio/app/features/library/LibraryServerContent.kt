@@ -77,33 +77,40 @@ internal fun LazyListScope.serverLibraryContent(
             )
         }
 
-        else -> shelves.forEach { shelf ->
-            val section = shelf.section
-            if (section != null && section.items.isNotEmpty()) {
-                val displaySection = if (section.availableItemCount > 0) {
-                    section.copy(title = "${section.title} (${section.availableItemCount})")
-                } else {
-                    section
-                }
-                item(key = "server-shelf:${section.key}") {
-                    HomeCatalogRowSection(
-                        section = displaySection,
-                        watchedKeys = watchedKeys,
-                        fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
-                        onViewAllClick = onCatalogClick?.takeIf { section.hasMore }?.let { open -> { open(section) } },
-                        onPosterClick = onPosterClick,
-                        onPosterLongClick = onPosterLongClick,
-                    )
-                }
-            } else if (shelf.failure != null) {
-                item(key = "server-shelf-error:${shelf.ref.connection.id}:${shelf.ref.library.id}") {
-                    HomeEmptyStateCard(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        title = stringResource(Res.string.library_server_load_failed, shelf.ref.title),
-                        message = stringResource(shelf.failure.message()),
-                        actionLabel = stringResource(Res.string.action_retry),
-                        onActionClick = onRetry,
-                    )
+        else -> {
+            val seenShelfKeys = HashSet<String>(shelves.size)
+            shelves.forEach { shelf ->
+                val section = shelf.section
+                if (section != null && section.items.isNotEmpty()) {
+                    val shelfKey = "server-shelf:${section.key}"
+                    if (!seenShelfKeys.add(shelfKey)) return@forEach
+                    val displaySection = if (section.availableItemCount > 0) {
+                        section.copy(title = "${section.title} (${section.availableItemCount})")
+                    } else {
+                        section
+                    }
+                    item(key = shelfKey) {
+                        HomeCatalogRowSection(
+                            section = displaySection,
+                            watchedKeys = watchedKeys,
+                            fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+                            onViewAllClick = onCatalogClick?.takeIf { section.hasMore }?.let { open -> { open(section) } },
+                            onPosterClick = onPosterClick,
+                            onPosterLongClick = onPosterLongClick,
+                        )
+                    }
+                } else if (shelf.failure != null) {
+                    val errKey = "server-shelf-error:${shelf.ref.connection.id}:${shelf.ref.library.id}"
+                    if (!seenShelfKeys.add(errKey)) return@forEach
+                    item(key = errKey) {
+                        HomeEmptyStateCard(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            title = stringResource(Res.string.library_server_load_failed, shelf.ref.title),
+                            message = stringResource(shelf.failure.message()),
+                            actionLabel = stringResource(Res.string.action_retry),
+                            onActionClick = onRetry,
+                        )
+                    }
                 }
             }
         }

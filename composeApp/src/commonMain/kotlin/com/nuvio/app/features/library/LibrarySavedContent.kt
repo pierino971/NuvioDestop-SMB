@@ -189,7 +189,7 @@ internal fun LazyListScope.libraryVerticalContent(
         items = projection.entries.chunked(columns),
         key = { rowEntries ->
             val firstEntry = rowEntries.first()
-            "library-vertical:${firstEntry.item.type}:${firstEntry.item.id}"
+            "library-vertical:${libraryDisplayItemKey(firstEntry.item)}"
         },
     ) { rowEntries ->
         val resolvedItems = remember(rowEntries, posterPattern) {

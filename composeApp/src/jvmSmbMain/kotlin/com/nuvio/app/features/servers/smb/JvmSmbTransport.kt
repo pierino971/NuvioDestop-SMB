@@ -136,7 +136,6 @@ internal class JvmSmbTransport(
         val smbPath = toSmbPath(fullShareRel)
         try {
             withShare(location, credentials, job = currentCoroutineContext()[Job]) { share ->
-                if (!share.fileExists(smbPath)) return@withShare null
                 share.openFile(
                     smbPath,
                     EnumSet.of(AccessMask.GENERIC_READ),
@@ -750,7 +749,7 @@ internal class JvmSmbTransport(
     }
 
     companion object {
-        private const val POOL_IDLE_TTL_MS = 60_000L
+        private const val POOL_IDLE_TTL_MS = 300_000L
         private const val SHARE_ENUM_TOTAL_TIMEOUT_MS = 12_000L
         private val AUTH_NT_STATUS_CODES = setOf(
             0xC0000064L, // STATUS_NO_SUCH_USER

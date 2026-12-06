@@ -1,21 +1,33 @@
 package com.nuvio.app.features.servers.smb
 
 import co.touchlab.kermit.Logger
-import com.nuvio.app.features.addons.httpGetText
+import com.nuvio.app.features.addons.httpRequestRaw
 import com.nuvio.app.features.tmdb.TmdbSettingsRepository
 import com.nuvio.app.features.tmdb.buildTmdbUrl
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlin.math.abs
+import kotlin.time.Clock
 
 internal data class SmbEnrichedResult(
     val externalIds: SmbExternalIds,
     val metadata: SmbRichMetadata,
 )
+
+internal sealed interface SmbEnrichAttempt {
+    data class Enriched(val result: SmbEnrichedResult) : SmbEnrichAttempt
+    data object NotFound : SmbEnrichAttempt
+    data object TransientFailure : SmbEnrichAttempt
+}
 
 internal data class SmbEpisodeMetadata(
     val title: String?,
@@ -26,16 +38,29 @@ internal data class SmbEpisodeMetadata(
     val rating: Double?,
 )
 
+internal data class SmbHttpResponse(
+    val status: Int,
+    val body: String,
+    val headers: Map<String, String> = emptyMap(),
+)
+
 internal class SmbMetadataEnricher(
-    private val httpGet: suspend (String) -> String = { url -> httpGetText(url) },
+    private val httpGet: (suspend (String) -> String)? = null,
     private val apiKeyProvider: () -> String = { TmdbSettingsRepository.effectiveApiKey() },
     private val languageProvider: () -> String = {
         TmdbSettingsRepository.snapshot().language.ifBlank { "en" }
     },
+    private val httpRawGet: suspend (String) -> SmbHttpResponse = ::defaultHttpRawGet,
+    private val minRequestIntervalMs: Long = DEFAULT_MIN_REQUEST_INTERVAL_MS,
+    private val requestTimeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS,
+    private val delayFn: suspend (Long) -> Unit = { delay(it) },
+    private val nowMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) {
     private val log = Logger.withTag("SmbMetadataEnricher")
     private val json = Json { ignoreUnknownKeys = true }
     private val semaphore = Semaphore(4)
+    private val paceMutex = Mutex()
+    private var lastRequestAtMs = 0L
 
     fun isConfigured(): Boolean = apiKeyProvider().trim().isNotEmpty()
 
@@ -44,15 +69,23 @@ internal class SmbMetadataEnricher(
         year: Int?,
         existingIds: SmbExternalIds,
         existingMetadata: SmbRichMetadata,
-    ): SmbEnrichedResult? {
-        val apiKey = apiKeyProvider().trim().ifEmpty { return null }
+    ): SmbEnrichedResult? =
+        (enrichMovieAttempt(title, year, existingIds, existingMetadata) as? SmbEnrichAttempt.Enriched)?.result
+
+    suspend fun enrichMovieAttempt(
+        title: String,
+        year: Int?,
+        existingIds: SmbExternalIds,
+        existingMetadata: SmbRichMetadata,
+    ): SmbEnrichAttempt {
+        val apiKey = apiKeyProvider().trim().ifEmpty { return SmbEnrichAttempt.TransientFailure }
         val language = languageProvider().trim().ifEmpty { "en" }
         return semaphore.withPermit {
             try {
                 val tmdbId = existingIds.tmdb
                     ?: existingIds.imdb?.let { findTmdbIdByImdb(it, isMovie = true, apiKey = apiKey) }
                     ?: searchMovieTmdbId(title, year, apiKey, language)
-                    ?: return@withPermit null
+                    ?: return@withPermit SmbEnrichAttempt.NotFound
 
                 val details = fetch<TmdbMovieDetailWire>(
                     endpoint = "movie/$tmdbId",
@@ -62,7 +95,7 @@ internal class SmbMetadataEnricher(
                         "append_to_response" to "external_ids,credits,images",
                         "include_image_language" to "${language.substringBefore('-')},en,null",
                     ),
-                ) ?: return@withPermit null
+                ) ?: return@withPermit SmbEnrichAttempt.NotFound
 
                 val ids = existingIds.mergeMissing(
                     SmbExternalIds(
@@ -94,33 +127,42 @@ internal class SmbMetadataEnricher(
                     }
                 val logoPath = selectLogoPath(details.images?.logos.orEmpty(), language)
 
-                SmbEnrichedResult(
-                    externalIds = ids,
-                    metadata = existingMetadata.copy(
-                        title = details.title?.takeIf(String::isNotBlank) ?: existingMetadata.title,
-                        originalTitle = details.originalTitle?.takeIf(String::isNotBlank) ?: existingMetadata.originalTitle,
-                        year = releaseYear ?: existingMetadata.year,
-                        releaseDate = details.releaseDate?.take(10)?.takeIf(String::isNotBlank) ?: existingMetadata.releaseDate,
-                        status = details.status?.takeIf(String::isNotBlank) ?: existingMetadata.status,
-                        overview = details.overview?.takeIf(String::isNotBlank) ?: existingMetadata.overview,
-                        rating = details.voteAverage?.takeIf { it > 0.0 } ?: existingMetadata.rating,
-                        runtimeMinutes = details.runtime?.takeIf { it > 0 } ?: existingMetadata.runtimeMinutes,
-                        genres = details.genres.mapNotNull { it.name?.takeIf(String::isNotBlank) }
-                            .ifEmpty { existingMetadata.genres },
-                        directors = directors.ifEmpty { existingMetadata.directors },
-                        writers = writers.ifEmpty { existingMetadata.writers },
-                        cast = cast.ifEmpty { existingMetadata.cast },
-                        posterUrl = tmdbImage(details.posterPath, "w500") ?: existingMetadata.posterUrl,
-                        backdropUrl = tmdbImage(details.backdropPath, "w1280") ?: existingMetadata.backdropUrl,
-                        logoUrl = tmdbImage(logoPath, "w500") ?: existingMetadata.logoUrl,
-                        tmdbEnriched = true,
+                SmbEnrichAttempt.Enriched(
+                    SmbEnrichedResult(
+                        externalIds = ids,
+                        metadata = existingMetadata.copy(
+                            title = details.title?.takeIf(String::isNotBlank) ?: existingMetadata.title,
+                            originalTitle = details.originalTitle?.takeIf(String::isNotBlank) ?: existingMetadata.originalTitle,
+                            year = releaseYear ?: existingMetadata.year,
+                            releaseDate = details.releaseDate?.take(10)?.takeIf(String::isNotBlank) ?: existingMetadata.releaseDate,
+                            status = details.status?.takeIf(String::isNotBlank) ?: existingMetadata.status,
+                            overview = details.overview?.takeIf(String::isNotBlank) ?: existingMetadata.overview,
+                            rating = details.voteAverage?.takeIf { it > 0.0 } ?: existingMetadata.rating,
+                            runtimeMinutes = details.runtime?.takeIf { it > 0 } ?: existingMetadata.runtimeMinutes,
+                            genres = details.genres.mapNotNull { it.name?.takeIf(String::isNotBlank) }
+                                .ifEmpty { existingMetadata.genres },
+                            directors = directors.ifEmpty { existingMetadata.directors },
+                            writers = writers.ifEmpty { existingMetadata.writers },
+                            cast = cast.ifEmpty { existingMetadata.cast },
+                            posterUrl = tmdbImage(details.posterPath, "w500") ?: existingMetadata.posterUrl,
+                            backdropUrl = tmdbImage(details.backdropPath, "w1280") ?: existingMetadata.backdropUrl,
+                            logoUrl = tmdbImage(logoPath, "w500") ?: existingMetadata.logoUrl,
+                            tmdbEnriched = true,
+                            tmdbLastAttemptEpochMs = null,
+                        ),
                     ),
                 )
+            } catch (timeout: TimeoutCancellationException) {
+                log.w { "TMDB movie enrich timed out for '$title': ${timeout.message}" }
+                SmbEnrichAttempt.TransientFailure
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (transient: TmdbTransientHttpException) {
+                log.w { "TMDB movie enrich transient HTTP error for '$title': ${transient.message}" }
+                SmbEnrichAttempt.TransientFailure
             } catch (error: Exception) {
                 log.w { "TMDB movie enrich failed for '$title': ${error.message}" }
-                null
+                SmbEnrichAttempt.TransientFailure
             }
         }
     }
@@ -130,8 +172,16 @@ internal class SmbMetadataEnricher(
         year: Int?,
         existingIds: SmbExternalIds,
         existingMetadata: SmbRichMetadata,
-    ): SmbEnrichedResult? {
-        val apiKey = apiKeyProvider().trim().ifEmpty { return null }
+    ): SmbEnrichedResult? =
+        (enrichSeriesAttempt(title, year, existingIds, existingMetadata) as? SmbEnrichAttempt.Enriched)?.result
+
+    suspend fun enrichSeriesAttempt(
+        title: String,
+        year: Int?,
+        existingIds: SmbExternalIds,
+        existingMetadata: SmbRichMetadata,
+    ): SmbEnrichAttempt {
+        val apiKey = apiKeyProvider().trim().ifEmpty { return SmbEnrichAttempt.TransientFailure }
         val language = languageProvider().trim().ifEmpty { "en" }
         return semaphore.withPermit {
             try {
@@ -139,7 +189,7 @@ internal class SmbMetadataEnricher(
                     ?: existingIds.imdb?.let { findTmdbIdByImdb(it, isMovie = false, apiKey = apiKey) }
                     ?: existingIds.tvdb?.let { findTmdbIdByTvdb(it, apiKey = apiKey) }
                     ?: searchTvTmdbId(title, year, apiKey, language)
-                    ?: return@withPermit null
+                    ?: return@withPermit SmbEnrichAttempt.NotFound
 
                 val details = fetch<TmdbTvDetailWire>(
                     endpoint = "tv/$tmdbId",
@@ -149,7 +199,7 @@ internal class SmbMetadataEnricher(
                         "append_to_response" to "external_ids,credits,images",
                         "include_image_language" to "${language.substringBefore('-')},en,null",
                     ),
-                ) ?: return@withPermit null
+                ) ?: return@withPermit SmbEnrichAttempt.NotFound
 
                 val ids = existingIds.mergeMissing(
                     SmbExternalIds(
@@ -174,33 +224,42 @@ internal class SmbMetadataEnricher(
                     }
                 val logoPath = selectLogoPath(details.images?.logos.orEmpty(), language)
 
-                SmbEnrichedResult(
-                    externalIds = ids,
-                    metadata = existingMetadata.copy(
-                        title = details.name?.takeIf(String::isNotBlank) ?: existingMetadata.title,
-                        originalTitle = details.originalName?.takeIf(String::isNotBlank) ?: existingMetadata.originalTitle,
-                        year = firstYear ?: existingMetadata.year,
-                        releaseDate = details.firstAirDate?.take(10)?.takeIf(String::isNotBlank) ?: existingMetadata.releaseDate,
-                        endYear = lastYear ?: existingMetadata.endYear,
-                        status = details.status?.takeIf(String::isNotBlank) ?: existingMetadata.status,
-                        overview = details.overview?.takeIf(String::isNotBlank) ?: existingMetadata.overview,
-                        rating = details.voteAverage?.takeIf { it > 0.0 } ?: existingMetadata.rating,
-                        runtimeMinutes = details.episodeRunTime.firstOrNull { it > 0 } ?: existingMetadata.runtimeMinutes,
-                        genres = details.genres.mapNotNull { it.name?.takeIf(String::isNotBlank) }
-                            .ifEmpty { existingMetadata.genres },
-                        directors = creators.ifEmpty { existingMetadata.directors },
-                        cast = cast.ifEmpty { existingMetadata.cast },
-                        posterUrl = tmdbImage(details.posterPath, "w500") ?: existingMetadata.posterUrl,
-                        backdropUrl = tmdbImage(details.backdropPath, "w1280") ?: existingMetadata.backdropUrl,
-                        logoUrl = tmdbImage(logoPath, "w500") ?: existingMetadata.logoUrl,
-                        tmdbEnriched = true,
+                SmbEnrichAttempt.Enriched(
+                    SmbEnrichedResult(
+                        externalIds = ids,
+                        metadata = existingMetadata.copy(
+                            title = details.name?.takeIf(String::isNotBlank) ?: existingMetadata.title,
+                            originalTitle = details.originalName?.takeIf(String::isNotBlank) ?: existingMetadata.originalTitle,
+                            year = firstYear ?: existingMetadata.year,
+                            releaseDate = details.firstAirDate?.take(10)?.takeIf(String::isNotBlank) ?: existingMetadata.releaseDate,
+                            endYear = lastYear ?: existingMetadata.endYear,
+                            status = details.status?.takeIf(String::isNotBlank) ?: existingMetadata.status,
+                            overview = details.overview?.takeIf(String::isNotBlank) ?: existingMetadata.overview,
+                            rating = details.voteAverage?.takeIf { it > 0.0 } ?: existingMetadata.rating,
+                            runtimeMinutes = details.episodeRunTime.firstOrNull { it > 0 } ?: existingMetadata.runtimeMinutes,
+                            genres = details.genres.mapNotNull { it.name?.takeIf(String::isNotBlank) }
+                                .ifEmpty { existingMetadata.genres },
+                            directors = creators.ifEmpty { existingMetadata.directors },
+                            cast = cast.ifEmpty { existingMetadata.cast },
+                            posterUrl = tmdbImage(details.posterPath, "w500") ?: existingMetadata.posterUrl,
+                            backdropUrl = tmdbImage(details.backdropPath, "w1280") ?: existingMetadata.backdropUrl,
+                            logoUrl = tmdbImage(logoPath, "w500") ?: existingMetadata.logoUrl,
+                            tmdbEnriched = true,
+                            tmdbLastAttemptEpochMs = null,
+                        ),
                     ),
                 )
+            } catch (timeout: TimeoutCancellationException) {
+                log.w { "TMDB series enrich timed out for '$title': ${timeout.message}" }
+                SmbEnrichAttempt.TransientFailure
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (transient: TmdbTransientHttpException) {
+                log.w { "TMDB series enrich transient HTTP error for '$title': ${transient.message}" }
+                SmbEnrichAttempt.TransientFailure
             } catch (error: Exception) {
                 log.w { "TMDB series enrich failed for '$title': ${error.message}" }
-                null
+                SmbEnrichAttempt.TransientFailure
             }
         }
     }
@@ -227,6 +286,9 @@ internal class SmbMetadataEnricher(
                         rating = ep.voteAverage?.takeIf { it > 0.0 },
                     )
                 }.toMap()
+            } catch (timeout: TimeoutCancellationException) {
+                log.w { "TMDB season $seasonNumber fetch timed out for tv/$tmdbId" }
+                emptyMap()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -345,8 +407,76 @@ internal class SmbMetadataEnricher(
         query: Map<String, String> = emptyMap(),
     ): T? {
         val url = buildTmdbUrl(endpoint = endpoint, apiKey = apiKey, query = query)
-        val body = httpGet(url)
+        val body = performGet(url) ?: return null
         return runCatching { json.decodeFromString<T>(body) }.getOrNull()
+    }
+
+    private suspend fun performGet(url: String): String? {
+        val legacyGet = httpGet
+        if (legacyGet != null) {
+            return withTimeout(requestTimeoutMs) {
+                legacyGet(url)
+            }
+        }
+        var attempt = 0
+        while (true) {
+            paceRequest()
+            val response = withTimeout(requestTimeoutMs) {
+                httpRawGet(url)
+            }
+            when (response.status) {
+                in 200..299 -> return response.body
+                404 -> return null
+                429 -> {
+                    if (attempt >= MAX_RATE_LIMIT_RETRIES) {
+                        throw TmdbTransientHttpException("TMDB rate limited (429) after $MAX_RATE_LIMIT_RETRIES retries")
+                    }
+                    val retryAfterMs = parseRetryAfterMs(response.headers, attempt)
+                    delayFn(retryAfterMs)
+                    attempt++
+                }
+                in 500..599 -> {
+                    if (attempt >= 1) {
+                        throw TmdbTransientHttpException("TMDB server error (${response.status})")
+                    }
+                    delayFn(1_000L)
+                    attempt++
+                }
+                else -> throw TmdbTransientHttpException("TMDB HTTP ${response.status}")
+            }
+        }
+    }
+
+    private suspend fun paceRequest() {
+        if (minRequestIntervalMs <= 0L) return
+        val waitMs = paceMutex.withLock {
+            val now = nowMs()
+            val earliest = lastRequestAtMs + minRequestIntervalMs
+            if (now < earliest) {
+                lastRequestAtMs = earliest
+                earliest - now
+            } else {
+                lastRequestAtMs = now
+                0L
+            }
+        }
+        if (waitMs > 0L) {
+            delayFn(waitMs)
+        }
+    }
+
+    private fun parseRetryAfterMs(headers: Map<String, String>, attempt: Int): Long {
+        val headerValue = headers.entries
+            .firstOrNull { it.key.equals("retry-after", ignoreCase = true) }
+            ?.value
+            ?.trim()
+        val parsedSeconds = headerValue?.toLongOrNull()?.takeIf { it > 0L }
+        val rawMs = if (parsedSeconds != null) {
+            parsedSeconds * 1_000L
+        } else {
+            1_000L * (1L shl attempt.coerceAtMost(3))
+        }
+        return rawMs.coerceIn(MIN_RETRY_AFTER_MS, MAX_RETRY_AFTER_MS)
     }
 
     private fun selectLogoPath(logos: List<TmdbImageWire>, language: String): String? {
@@ -371,6 +501,30 @@ internal class SmbMetadataEnricher(
 
     private fun tmdbImage(path: String?, size: String): String? =
         path?.trim()?.takeIf { it.startsWith("/") }?.let { "https://image.tmdb.org/t/p/$size$it" }
+
+    private class TmdbTransientHttpException(message: String) : Exception(message)
+
+    companion object {
+        internal const val DEFAULT_REQUEST_TIMEOUT_MS = 15_000L
+        internal const val DEFAULT_MIN_REQUEST_INTERVAL_MS = 50L
+        private const val MAX_RATE_LIMIT_RETRIES = 3
+        private const val MIN_RETRY_AFTER_MS = 500L
+        private const val MAX_RETRY_AFTER_MS = 15_000L
+
+        private suspend fun defaultHttpRawGet(url: String): SmbHttpResponse {
+            val raw = httpRequestRaw(
+                method = "GET",
+                url = url,
+                headers = mapOf("Accept" to "application/json"),
+                body = "",
+            )
+            return SmbHttpResponse(
+                status = raw.status,
+                body = raw.body,
+                headers = raw.headers,
+            )
+        }
+    }
 }
 
 internal data class SearchCandidate(

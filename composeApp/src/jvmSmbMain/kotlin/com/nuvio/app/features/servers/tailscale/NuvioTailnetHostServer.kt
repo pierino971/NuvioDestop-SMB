@@ -99,7 +99,7 @@ internal class NuvioTailnetHostServer(
         }
 
         val socket = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
-        val pool = Executors.newCachedThreadPool { runnable ->
+        val pool = Executors.newFixedThreadPool(MAX_WORKER_THREADS) { runnable ->
             Thread(runnable, "nuvio-tailnet-host-${threadCounter.getAndIncrement()}").apply {
                 isDaemon = true
             }
@@ -152,7 +152,7 @@ internal class NuvioTailnetHostServer(
             conn.soTimeout = 30_000
             conn.tcpNoDelay = true
             val input = BufferedInputStream(conn.getInputStream(), 8192)
-            val output = BufferedOutputStream(conn.getOutputStream(), STREAM_CHUNK_SIZE)
+            val output = BufferedOutputStream(conn.getOutputStream(), OUTPUT_BUFFER_SIZE)
 
             val requestLine = readAsciiLine(input) ?: return
             val parts = requestLine.split(' ')
@@ -340,33 +340,58 @@ internal class NuvioTailnetHostServer(
             }
 
             lib.series.firstOrNull { it.id == itemId }?.let { primarySeries ->
-                // Merge seasons from all libraries in the same connection if needed
-                var combined = primarySeries
-                index.libraries.values.forEach { otherLib ->
-                    otherLib.series.forEach { other ->
-                        val baseSeasons = combined.episodes.mapTo(mutableSetOf()) { it.season }
-                        if (other.id != primarySeries.id && smbSeriesCanMerge(
-                                aIds = combined.externalIds,
-                                aTitle = combined.displayTitle,
-                                aYear = combined.displayYear,
+                // Merge seasons from all libraries in the same connection in O(N)
+                val baseSeasons = primarySeries.episodes.mapTo(mutableSetOf()) { it.season }
+                val baseNormTitle = SmbFilenameParser.normalizeSeriesTitleKey(primarySeries.displayTitle)
+                val episodeMap = linkedMapOf<Pair<Int, Int>, SmbIndexedEpisode>()
+                primarySeries.episodes.forEach { ep -> episodeMap.putIfAbsent(ep.season to ep.episode, ep) }
+                var localPoster = primarySeries.localPosterPath
+                var localBackdrop = primarySeries.localBackdropPath
+                var localLogo = primarySeries.localLogoPath
+                var mergedIds = primarySeries.externalIds
+                var mergedAny = false
+                for (otherLib in index.libraries.values) {
+                    for (other in otherLib.series) {
+                        if (other.id == primarySeries.id) continue
+                        val fastIdMatch = (mergedIds.tmdb != null && mergedIds.tmdb == other.externalIds.tmdb) ||
+                            (mergedIds.tvdb != null && mergedIds.tvdb == other.externalIds.tvdb) ||
+                            (mergedIds.imdb != null && mergedIds.imdb.equals(other.externalIds.imdb, ignoreCase = true))
+                        if (!fastIdMatch) {
+                            val otherNorm = SmbFilenameParser.normalizeSeriesTitleKey(other.displayTitle)
+                            if (baseNormTitle.isEmpty() || baseNormTitle != otherNorm) continue
+                        }
+                        val otherSeasons = other.episodes.mapTo(mutableSetOf()) { it.season }
+                        if (smbSeriesCanMerge(
+                                aIds = mergedIds,
+                                aTitle = primarySeries.displayTitle,
+                                aYear = primarySeries.displayYear,
                                 aSeasons = baseSeasons,
                                 bIds = other.externalIds,
                                 bTitle = other.displayTitle,
                                 bYear = other.displayYear,
-                                bSeasons = other.episodes.mapTo(mutableSetOf()) { it.season },
+                                bSeasons = otherSeasons,
                             )
                         ) {
-                            val mergedEps = (combined.episodes + other.episodes)
-                                .distinctBy { it.season to it.episode }
-                                .sortedWith(compareBy<SmbIndexedEpisode> { it.season }.thenBy { it.episode })
-                            combined = combined.copy(
-                                episodes = mergedEps,
-                                localPosterPath = combined.localPosterPath ?: other.localPosterPath,
-                                localBackdropPath = combined.localBackdropPath ?: other.localBackdropPath,
-                                localLogoPath = combined.localLogoPath ?: other.localLogoPath,
-                            )
+                            mergedAny = true
+                            mergedIds = mergedIds.mergeMissing(other.externalIds)
+                            baseSeasons.addAll(otherSeasons)
+                            other.episodes.forEach { ep -> episodeMap.putIfAbsent(ep.season to ep.episode, ep) }
+                            if (localPoster == null) localPoster = other.localPosterPath
+                            if (localBackdrop == null) localBackdrop = other.localBackdropPath
+                            if (localLogo == null) localLogo = other.localLogoPath
                         }
                     }
+                }
+                val combined = if (mergedAny) {
+                    primarySeries.copy(
+                        externalIds = mergedIds,
+                        episodes = episodeMap.values.sortedWith(compareBy<SmbIndexedEpisode> { it.season }.thenBy { it.episode }),
+                        localPosterPath = localPoster,
+                        localBackdropPath = localBackdrop,
+                        localLogoPath = localLogo,
+                    )
+                } else {
+                    primarySeries
                 }
                 val episodeDtos = combined.episodes.mapNotNull { ep ->
                     val primaryFile = ep.files.firstOrNull() ?: return@mapNotNull null
@@ -490,23 +515,67 @@ internal class NuvioTailnetHostServer(
                 }
             }
         }
-        val mergedSeries = mutableListOf<Triple<String, String, SmbIndexedSeries>>()
+        val mergedSeries = ArrayList<Triple<String, String, SmbIndexedSeries>>()
+        val seasonsByIdx = ArrayList<MutableSet<Int>>()
+        val byTmdb = HashMap<Pair<String, Long>, MutableList<Int>>()
+        val byTvdb = HashMap<Pair<String, Long>, MutableList<Int>>()
+        val byImdb = HashMap<Pair<String, String>, MutableList<Int>>()
+        val byTitle = HashMap<Pair<String, String>, MutableList<Int>>()
+
+        fun indexMerged(idx: Int, connId: String, series: SmbIndexedSeries) {
+            series.externalIds.tmdb?.let { id ->
+                val list = byTmdb.getOrPut(connId to id) { mutableListOf() }
+                if (idx !in list) list += idx
+            }
+            series.externalIds.tvdb?.let { id ->
+                val list = byTvdb.getOrPut(connId to id) { mutableListOf() }
+                if (idx !in list) list += idx
+            }
+            series.externalIds.imdb?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let { id ->
+                val list = byImdb.getOrPut(connId to id) { mutableListOf() }
+                if (idx !in list) list += idx
+            }
+            val norm = SmbFilenameParser.normalizeSeriesTitleKey(series.displayTitle)
+            if (norm.isNotEmpty()) {
+                val list = byTitle.getOrPut(connId to norm) { mutableListOf() }
+                if (idx !in list) list += idx
+            }
+        }
+
         for ((connId, libId, incoming) in matchedSeries) {
             val incSeasons = incoming.episodes.mapTo(mutableSetOf()) { it.season }
-            val existingIdx = mergedSeries.indexOfFirst { (exConnId, _, ex) ->
-                exConnId == connId && smbSeriesCanMerge(
-                    aIds = ex.externalIds,
-                    aTitle = ex.displayTitle,
-                    aYear = ex.displayYear,
-                    aSeasons = ex.episodes.mapTo(mutableSetOf()) { it.season },
-                    bIds = incoming.externalIds,
-                    bTitle = incoming.displayTitle,
-                    bYear = incoming.displayYear,
-                    bSeasons = incSeasons,
-                )
+            val incNorm = SmbFilenameParser.normalizeSeriesTitleKey(incoming.displayTitle)
+            var existingIdx = Int.MAX_VALUE
+            fun consider(candidates: List<Int>?) {
+                if (candidates == null) return
+                for (idx in candidates) {
+                    if (idx >= existingIdx) continue
+                    val (_, _, ex) = mergedSeries[idx]
+                    if (smbSeriesCanMerge(
+                            aIds = ex.externalIds,
+                            aTitle = ex.displayTitle,
+                            aYear = ex.displayYear,
+                            aSeasons = seasonsByIdx[idx],
+                            bIds = incoming.externalIds,
+                            bTitle = incoming.displayTitle,
+                            bYear = incoming.displayYear,
+                            bSeasons = incSeasons,
+                        )
+                    ) {
+                        existingIdx = idx
+                    }
+                }
             }
-            if (existingIdx < 0) {
+            incoming.externalIds.tmdb?.let { consider(byTmdb[connId to it]) }
+            incoming.externalIds.tvdb?.let { consider(byTvdb[connId to it]) }
+            incoming.externalIds.imdb?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let { consider(byImdb[connId to it]) }
+            if (incNorm.isNotEmpty()) consider(byTitle[connId to incNorm])
+
+            if (existingIdx == Int.MAX_VALUE) {
+                val newIdx = mergedSeries.size
                 mergedSeries += Triple(connId, libId, incoming)
+                seasonsByIdx += incSeasons
+                indexMerged(newIdx, connId, incoming)
             } else {
                 val (exConnId, exLibId, ex) = mergedSeries[existingIdx]
                 val preferIncoming = (!ex.metadata.tmdbEnriched && incoming.metadata.tmdbEnriched) ||
@@ -516,17 +585,17 @@ internal class NuvioTailnetHostServer(
                 val combinedEps = (primary.episodes + secondary.episodes)
                     .distinctBy { it.season to it.episode }
                     .sortedWith(compareBy<SmbIndexedEpisode> { it.season }.thenBy { it.episode })
-                mergedSeries[existingIdx] = Triple(
-                    exConnId,
-                    exLibId,
-                    primary.copy(
-                        id = ex.id,
-                        episodes = combinedEps,
-                        localPosterPath = primary.localPosterPath ?: secondary.localPosterPath,
-                        localBackdropPath = primary.localBackdropPath ?: secondary.localBackdropPath,
-                        localLogoPath = primary.localLogoPath ?: secondary.localLogoPath,
-                    ),
+                val combined = primary.copy(
+                    id = ex.id,
+                    externalIds = primary.externalIds.mergeMissing(secondary.externalIds),
+                    episodes = combinedEps,
+                    localPosterPath = primary.localPosterPath ?: secondary.localPosterPath,
+                    localBackdropPath = primary.localBackdropPath ?: secondary.localBackdropPath,
+                    localLogoPath = primary.localLogoPath ?: secondary.localLogoPath,
                 )
+                mergedSeries[existingIdx] = Triple(exConnId, exLibId, combined)
+                seasonsByIdx[existingIdx].addAll(incSeasons)
+                indexMerged(existingIdx, exConnId, combined)
             }
         }
         val results = movieResults + mergedSeries.map { (connId, libId, series) -> series.toTailnetDto(connId, libId) }
@@ -785,6 +854,8 @@ internal class NuvioTailnetHostServer(
     }
 
     companion object {
+        private const val MAX_WORKER_THREADS = 8
+        private const val OUTPUT_BUFFER_SIZE = 16 * 1024
         private const val STREAM_CHUNK_SIZE = 256 * 1024
         private const val MAX_HEADER_LINE_LENGTH = 8192
         private const val MAX_HEADER_COUNT = 100

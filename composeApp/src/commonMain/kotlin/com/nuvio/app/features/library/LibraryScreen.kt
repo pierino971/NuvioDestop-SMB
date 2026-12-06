@@ -50,6 +50,7 @@ import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -96,9 +97,14 @@ import com.nuvio.app.features.cloud.CloudLibraryItemType
 import com.nuvio.app.features.cloud.CloudLibraryRepository
 import com.nuvio.app.features.cloud.CloudLibraryUiState
 import com.nuvio.app.features.debrid.DebridSettingsRepository
+import com.nuvio.app.features.favorites.FavoriteItem
+import com.nuvio.app.features.favorites.FavoritesRepository
+import com.nuvio.app.features.favorites.toLibraryItem
+import com.nuvio.app.features.favorites.toMetaPreview
 import com.nuvio.app.features.home.HomeCatalogSection
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.components.HomeEmptyStateCard
+import com.nuvio.app.features.home.components.PosterGridRow
 import com.nuvio.app.features.servers.ServerItemRef
 import com.nuvio.app.features.servers.ServerProviders
 import com.nuvio.app.features.servers.ServerRepository
@@ -146,6 +152,10 @@ fun LibraryScreen(
     val uiState by remember {
         LibraryRepository.ensureLoaded()
         LibraryRepository.uiState
+    }.collectAsStateWithLifecycle()
+    val favoritesUiState by remember {
+        FavoritesRepository.ensureLoaded()
+        FavoritesRepository.uiState
     }.collectAsStateWithLifecycle()
     val libraryPosterPattern by remember {
         CustomPosterUrlRepository.ensureLoaded()
@@ -197,6 +207,10 @@ fun LibraryScreen(
     val libraryWatchedFilter = remember(libraryWatchedFilterName) {
         runCatching { LibraryWatchedFilter.valueOf(libraryWatchedFilterName) }.getOrDefault(LibraryWatchedFilter.ALL)
     }
+    var favoritesFilterName by rememberSaveable { mutableStateOf(FavoritesTypeFilter.ALL.name) }
+    val favoritesFilter = remember(favoritesFilterName) {
+        runCatching { FavoritesTypeFilter.valueOf(favoritesFilterName) }.getOrDefault(FavoritesTypeFilter.ALL)
+    }
     var isUpdatingAll by remember { mutableStateOf(false) }
     var isCleaningLibrary by remember { mutableStateOf(false) }
     var showCleanConfirm by remember { mutableStateOf(false) }
@@ -208,28 +222,39 @@ fun LibraryScreen(
     val smbIndexFailures by smbProvider.indexFailures.collectAsStateWithLifecycle()
     val tailscaleUiState by TailscaleRepository.uiState.collectAsStateWithLifecycle()
     val activeSmbProgress = remember(smbProgressMap) { smbProgressMap.values.firstOrNull() }
-    val unifiedSummaryStats = remember(uiState.items, serversUiState.connections, smbSummariesMap) {
-        val enabledSmbIds = serversUiState.connections
-            .asSequence()
-            .filter { it.enabled && it.providerId == SmbProvider.ID }
-            .map { it.id }
-            .toSet()
-        val uniqueItems = uiState.items.distinctBy { libraryDisplayItemKey(it) }
-        val savedSmbConnectionIds = uniqueItems
-            .asSequence()
-            .mapNotNull { ServerItemRef.parse(it.id)?.connectionId }
-            .filter { it in enabledSmbIds }
-            .toSet()
-        val smbUnified = smbProvider.unifiedStatsFor(serversUiState.connections, savedSmbConnectionIds)
-        val movies = uniqueItems.count { it.type.equals("movie", ignoreCase = true) }
-        val series = uniqueItems.count { it.type.equals("series", ignoreCase = true) || it.type.equals("tv", ignoreCase = true) || it.type.equals("show", ignoreCase = true) }
-        UnifiedLibraryStats(
-            totalTitles = uniqueItems.size,
-            movieCount = movies,
-            seriesCount = series,
-            episodeCount = smbUnified.episodeCount,
-            fileCount = smbUnified.fileCount,
-        )
+    val unifiedSummaryStats by produceState(
+        initialValue = UnifiedLibraryStats(),
+        key1 = uiState.items,
+        key2 = serversUiState.connections,
+        key3 = smbSummariesMap,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val enabledSmbIds = serversUiState.connections
+                .asSequence()
+                .filter { it.enabled && it.providerId == SmbProvider.ID }
+                .map { it.id }
+                .toSet()
+            val uniqueItems = uiState.items.distinctBy { libraryDisplayItemKey(it) }
+            val savedSmbConnectionIds = uniqueItems
+                .asSequence()
+                .mapNotNull { ServerItemRef.parse(it.id)?.connectionId }
+                .filter { it in enabledSmbIds }
+                .toSet()
+            val smbUnified = smbProvider.unifiedStatsFor(serversUiState.connections, savedSmbConnectionIds)
+            val movies = uniqueItems.count { it.type.equals("movie", ignoreCase = true) }
+            val series = uniqueItems.count {
+                it.type.equals("series", ignoreCase = true) ||
+                    it.type.equals("tv", ignoreCase = true) ||
+                    it.type.equals("show", ignoreCase = true)
+            }
+            UnifiedLibraryStats(
+                totalTitles = uniqueItems.size,
+                movieCount = movies,
+                seriesCount = series,
+                episodeCount = smbUnified.episodeCount,
+                fileCount = smbUnified.fileCount,
+            )
+        }
     }
     val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -242,6 +267,27 @@ fun LibraryScreen(
         }
     }
     val effectiveCloudSort = effectiveCloudSortOption(displaySettings.sortOption)
+    val effectiveFavoritesSort = effectiveLibrarySortOption(
+        selected = displaySettings.sortOption,
+        sourceMode = LibrarySourceMode.LOCAL,
+    )
+    val filteredFavoriteItems = remember(favoritesUiState.items, favoritesFilter, effectiveFavoritesSort) {
+        val filtered = favoritesUiState.items.filter { item ->
+            when (favoritesFilter) {
+                FavoritesTypeFilter.ALL -> true
+                FavoritesTypeFilter.MOVIES -> item.canonicalType == "movie"
+                FavoritesTypeFilter.SERIES -> item.canonicalType == "series"
+            }
+        }
+        val asLibrary = filtered.map { it.toLibraryItem() }
+        val sortedLibrary = sortLibraryItems(
+            items = asLibrary,
+            selected = effectiveFavoritesSort,
+            sourceMode = LibrarySourceMode.LOCAL,
+        )
+        val byKey = filtered.associateBy { "${it.type}:${it.id}" }
+        sortedLibrary.mapNotNull { byKey["${it.type}:${it.id}"] }
+    }
 
     ScreenActivityEffect(listState) { screenActive ->
         if (!screenActive) listState.stopScroll()
@@ -353,9 +399,21 @@ fun LibraryScreen(
         }
     }
 
-    LaunchedEffect(serversUiState.revision, tailscaleUiState.state) {
-        withContext(Dispatchers.Default) {
-            runCatching { smbProvider.syncAllEnabledConnectionsToSaved() }
+    val enabledSmbConfigSignature = remember(serversUiState.connections) {
+        serversUiState.connections
+            .filter { it.enabled && it.providerId == SmbProvider.ID }
+            .joinToString("|") { conn ->
+                "${conn.id}:${conn.selectedLibraries.joinToString(",") { it.id }}"
+            }
+    }
+    var lastSyncedSmbSignature by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(enabledSmbConfigSignature, tailscaleUiState.state) {
+        if (lastSyncedSmbSignature != enabledSmbConfigSignature) {
+            lastSyncedSmbSignature = enabledSmbConfigSignature
+            withContext(Dispatchers.Default) {
+                runCatching { smbProvider.syncAllEnabledConnectionsToSaved() }
+            }
         }
         if (sourceMode == LibraryViewMode.Servers && tailscaleUiState.state == TailscaleConnectionState.CONNECTED) {
             serverShelvesRequest++
@@ -440,6 +498,8 @@ fun LibraryScreen(
                             actions = {
                                 if (sourceMode == LibraryViewMode.Saved) {
                                     LibraryListManagementButton()
+                                }
+                                if (sourceMode == LibraryViewMode.Saved || sourceMode == LibraryViewMode.Favorites) {
                                     val targetLayout = if (displaySettings.layoutMode == LibraryLayoutMode.HORIZONTAL) {
                                         LibraryLayoutMode.VERTICAL
                                     } else {
@@ -491,11 +551,13 @@ fun LibraryScreen(
                         )
                         val activeSortOptions = when (sourceMode) {
                             LibraryViewMode.Saved -> availableLibrarySortOptions(uiState.sourceMode)
+                            LibraryViewMode.Favorites -> availableLibrarySortOptions(LibrarySourceMode.LOCAL)
                             LibraryViewMode.Servers -> ServerLibrarySortOptions
                             LibraryViewMode.Cloud -> CloudLibrarySortOptions
                         }
                         val activeSortOption = when (sourceMode) {
                             LibraryViewMode.Saved -> visibleSortOption
+                            LibraryViewMode.Favorites -> effectiveFavoritesSort
                             LibraryViewMode.Servers -> effectiveServerSortOption(displaySettings.sortOption)
                             LibraryViewMode.Cloud -> effectiveCloudSort
                         }
@@ -539,7 +601,7 @@ fun LibraryScreen(
                             },
                             sortOptions = activeSortOptions,
                             selectedSortOption = activeSortOption,
-                            isServerOrCloudSort = sourceMode != LibraryViewMode.Saved,
+                            isServerOrCloudSort = sourceMode != LibraryViewMode.Saved && sourceMode != LibraryViewMode.Favorites,
                             onSortSelected = LibraryDisplaySettingsRepository::setSortOption,
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
@@ -563,7 +625,40 @@ fun LibraryScreen(
                 }
             }
 
-            if (sourceMode == LibraryViewMode.Cloud) {
+            if (sourceMode == LibraryViewMode.Favorites) {
+                favoritesLibraryContent(
+                    allFavorites = favoritesUiState.items,
+                    filteredFavorites = filteredFavoriteItems,
+                    selectedFilter = favoritesFilter,
+                    layoutMode = displaySettings.layoutMode,
+                    columns = gridColumns,
+                    watchedKeys = watchedUiState.watchedKeys,
+                    fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+                    posterPattern = effectivePosterPattern,
+                    onFilterSelected = { filter -> favoritesFilterName = filter.name },
+                    onFavoriteClick = { fav ->
+                        val libItem = fav.toLibraryItem()
+                        when {
+                            onPosterClick != null -> onPosterClick(libItem)
+                            onPreviewClick != null -> onPreviewClick(fav.toMetaPreview())
+                        }
+                    },
+                    onFavoriteLongClick = { fav ->
+                        val preview = fav.toMetaPreview()
+                        when {
+                            onPreviewLongClick != null -> onPreviewLongClick(preview)
+                            onPosterLongClick != null -> onPosterLongClick(
+                                fav.toLibraryItem(),
+                                LibrarySection(
+                                    type = fav.canonicalType,
+                                    displayTitle = fav.canonicalType.toLibraryDisplayTitle(),
+                                    items = emptyList(),
+                                ),
+                            )
+                        }
+                    },
+                )
+            } else if (sourceMode == LibraryViewMode.Cloud) {
                 cloudLibraryContent(
                     uiState = cloudUiState,
                     selectedProviderId = selectedProviderId,
@@ -1055,6 +1150,12 @@ private fun LibrarySourceToolbar(
                 selected = selectedMode == LibraryViewMode.Saved,
                 focusId = "library_tab_saved",
                 onClick = { onModeSelected(LibraryViewMode.Saved) },
+            )
+            LibraryChip(
+                label = stringResource(Res.string.library_source_favorites),
+                selected = selectedMode == LibraryViewMode.Favorites,
+                focusId = "library_tab_favorites",
+                onClick = { onModeSelected(LibraryViewMode.Favorites) },
             )
             LibraryChip(
                 label = stringResource(Res.string.library_source_cloud),
@@ -1723,8 +1824,160 @@ private fun CloudLibrarySkeletonRow(
 
 private enum class LibraryViewMode {
     Saved,
+    Favorites,
     Cloud,
     Servers,
+}
+
+private enum class FavoritesTypeFilter {
+    ALL,
+    MOVIES,
+    SERIES,
+}
+
+private fun LazyListScope.favoritesLibraryContent(
+    allFavorites: List<FavoriteItem>,
+    filteredFavorites: List<FavoriteItem>,
+    selectedFilter: FavoritesTypeFilter,
+    layoutMode: LibraryLayoutMode,
+    columns: Int,
+    watchedKeys: Set<String>,
+    fullyWatchedSeriesKeys: Set<String>,
+    posterPattern: String,
+    onFilterSelected: (FavoritesTypeFilter) -> Unit,
+    onFavoriteClick: (FavoriteItem) -> Unit,
+    onFavoriteLongClick: (FavoriteItem) -> Unit,
+) {
+    if (allFavorites.isEmpty()) {
+        item(key = "favorites-empty") {
+            HomeEmptyStateCard(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                title = stringResource(Res.string.library_favorites_empty_title),
+                message = stringResource(Res.string.library_favorites_empty_message),
+            )
+        }
+        return
+    }
+
+    val movieCount = allFavorites.count { it.canonicalType == "movie" }
+    val seriesCount = allFavorites.count { it.canonicalType == "series" }
+    item(key = "favorites-filter-bar") {
+        val scrollState = rememberScrollState()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .nuvioDesktopDragScroll(scrollState)
+                .horizontalScroll(scrollState),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LibraryChip(
+                label = "${stringResource(Res.string.library_favorites_filter_all)} (${allFavorites.size})",
+                selected = selectedFilter == FavoritesTypeFilter.ALL,
+                focusId = "library_favorites_filter_all",
+                onClick = { onFilterSelected(FavoritesTypeFilter.ALL) },
+            )
+            LibraryChip(
+                label = "${stringResource(Res.string.library_favorites_filter_movies)} ($movieCount)",
+                selected = selectedFilter == FavoritesTypeFilter.MOVIES,
+                focusId = "library_favorites_filter_movies",
+                onClick = { onFilterSelected(FavoritesTypeFilter.MOVIES) },
+            )
+            LibraryChip(
+                label = "${stringResource(Res.string.library_favorites_filter_series)} ($seriesCount)",
+                selected = selectedFilter == FavoritesTypeFilter.SERIES,
+                focusId = "library_favorites_filter_series",
+                onClick = { onFilterSelected(FavoritesTypeFilter.SERIES) },
+            )
+        }
+    }
+
+    if (filteredFavorites.isEmpty()) {
+        item(key = "favorites-filter-empty") {
+            HomeEmptyStateCard(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                title = stringResource(Res.string.library_favorites_empty_title),
+                message = stringResource(Res.string.library_favorites_empty_message),
+            )
+        }
+        return
+    }
+
+    val deduped = filteredFavorites.distinctBy { it.canonicalKey }
+    if (layoutMode == LibraryLayoutMode.HORIZONTAL) {
+        val groups = buildList {
+            val movies = deduped.filter { it.canonicalType == "movie" }
+            val series = deduped.filter { it.canonicalType == "series" }
+            if (movies.isNotEmpty()) add("movie" to movies)
+            if (series.isNotEmpty()) add("series" to series)
+        }
+        items(
+            items = groups,
+            key = { (type, _) -> "favorites-horizontal:$type" },
+        ) { (type, groupItems) ->
+            val label = if (type == "movie") {
+                stringResource(Res.string.library_favorites_filter_movies)
+            } else {
+                stringResource(Res.string.library_favorites_filter_series)
+            }
+            NuvioShelfSection(
+                title = "$label (${groupItems.size})",
+                entries = groupItems,
+                modifier = libraryContentTransitionModifier(),
+                headerHorizontalPadding = 16.dp,
+                rowContentPadding = PaddingValues(horizontal = 16.dp),
+                key = { fav -> "fav-card:${fav.canonicalKey}" },
+                animatePlacement = true,
+            ) { fav ->
+                val posterItem = remember(fav, posterPattern) {
+                    fav.toMetaPreview().let {
+                        if (posterPattern.isNotBlank()) it.withCustomPosterUrl(posterPattern) else it
+                    }
+                }
+                HomePosterCard(
+                    item = posterItem,
+                    isWatched = WatchingState.isPosterWatched(
+                        watchedKeys = watchedKeys,
+                        item = posterItem,
+                        fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+                    ),
+                    onClick = { onFavoriteClick(fav) },
+                    onLongClick = { onFavoriteLongClick(fav) },
+                    focusId = "fav:$type:${fav.canonicalKey}",
+                )
+            }
+        }
+    } else {
+        items(
+            items = deduped.chunked(columns),
+            key = { row -> "favorites-vertical:${row.first().canonicalKey}" },
+        ) { rowItems ->
+            val previews = remember(rowItems, posterPattern) {
+                rowItems.map { fav ->
+                    fav.toMetaPreview().let {
+                        if (posterPattern.isNotBlank()) it.withCustomPosterUrl(posterPattern) else it
+                    }
+                }
+            }
+            PosterGridRow(
+                items = previews,
+                columns = columns,
+                modifier = libraryContentTransitionModifier()
+                    .padding(horizontal = 16.dp),
+                watchedKeys = watchedKeys,
+                fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+                onPosterClick = { preview ->
+                    rowItems.firstOrNull { it.id == preview.id && it.type == preview.type }
+                        ?.let(onFavoriteClick)
+                },
+                onPosterLongClick = { preview ->
+                    rowItems.firstOrNull { it.id == preview.id && it.type == preview.type }
+                        ?.let(onFavoriteLongClick)
+                },
+            )
+        }
+    }
 }
 
 private data class UnifiedLibraryStats(
@@ -1920,19 +2173,23 @@ private class LibraryDisintegrationHolder {
         val result = ArrayList<LibraryDisplaySection>(sections.size + 1)
 
         for (section in sections) {
-            seenTypes += section.type
+            if (!seenTypes.add(section.type)) continue
             val entries = ArrayList<LibraryDisplayEntry>(previewLimit + 1)
+            val seenEntryKeys = HashSet<String>(previewLimit + 1)
             section.items.take(previewLimit).forEach { item ->
-                entries += LibraryDisplayEntry(
-                    globalKey = librarySectionItemKey(section.type, item),
-                    item = item,
-                    section = section,
-                    exiting = false,
-                )
+                val key = librarySectionItemKey(section.type, item)
+                if (seenEntryKeys.add(key)) {
+                    entries += LibraryDisplayEntry(
+                        globalKey = key,
+                        item = item,
+                        section = section,
+                        exiting = false,
+                    )
+                }
             }
             exitingBySection[section.type]?.sortedBy { it.index }?.forEach { ex ->
                 val key = librarySectionItemKey(section.type, ex.item)
-                if (entries.none { it.globalKey == key }) {
+                if (seenEntryKeys.add(key)) {
                     entries.add(
                         ex.index.coerceIn(0, entries.size),
                         LibraryDisplayEntry(key, ex.item, section, exiting = true),

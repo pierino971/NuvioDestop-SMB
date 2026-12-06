@@ -12,6 +12,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.FolderShared
+import androidx.compose.material.icons.rounded.ImportExport
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +53,8 @@ import com.nuvio.app.features.servers.tailscale.TailscaleRepository
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_cancel
+import nuvio.composeapp.generated.resources.backup_quick_link_description
+import nuvio.composeapp.generated.resources.backup_quick_link_title
 import nuvio.composeapp.generated.resources.emby_logo
 import nuvio.composeapp.generated.resources.jellyfin_logo
 import nuvio.composeapp.generated.resources.plex_add_description
@@ -85,6 +88,7 @@ import org.jetbrains.compose.resources.stringResource
 internal fun LazyListScope.mediaServersSettingsContent(
     isTablet: Boolean,
     onServerClick: () -> Unit,
+    onBackupTransferClick: (() -> Unit)? = null,
 ) {
     item {
         val uiState by remember {
@@ -301,6 +305,19 @@ internal fun LazyListScope.mediaServersSettingsContent(
                         )
                     }
                 }
+            }
+        }
+
+        if (onBackupTransferClick != null) {
+            Spacer(modifier = Modifier.height(NuvioTokens.Space.s16))
+            SettingsGroup(isTablet = isTablet) {
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.backup_quick_link_title),
+                    description = stringResource(Res.string.backup_quick_link_description),
+                    icon = Icons.Rounded.ImportExport,
+                    isTablet = isTablet,
+                    onClick = onBackupTransferClick,
+                )
             }
         }
 

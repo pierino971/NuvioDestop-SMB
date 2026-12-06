@@ -4,10 +4,15 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.features.servers.ServerLibrary
 import com.nuvio.app.features.servers.ServerMediaKind
 import kotlinx.atomicfu.atomic
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlin.time.Clock
 
 internal class SmbIndexer(
@@ -28,26 +33,56 @@ internal class SmbIndexer(
         onScanComplete: suspend (SmbIndexedLibrary) -> Unit = {},
     ): SmbIndexedLibrary {
         val libraryRoot = normalizeSmbRelativePath(library.id)
+        val walkStateLock = SynchronizedObject()
+        val walkSemaphore = Semaphore(WALK_CONCURRENCY)
         val scannedVideos = mutableListOf<ScannedVideo>()
         val directoryNfoCache = mutableMapOf<String, ParsedNfoMetadata?>()
         val directoryArtCache = mutableMapOf<String, LocalArt>()
         val auxiliaryFingerprints = linkedMapOf<String, SmbFileFingerprint>()
+        val currentNfoCache = linkedMapOf<String, ParsedNfoMetadata>()
         val visitedDirs = mutableSetOf<String>()
         val seenVideoPaths = mutableSetOf<String>()
-        var scannedDirs = 0
+        val scannedDirsCounter = atomic(0)
+        val foundVideosCounter = atomic(0)
 
-        suspend fun readNfo(relativePath: String): ParsedNfoMetadata? =
-            runCatching { transport.readTextFile(location, credentials, relativePath)?.let(SmbNfoParser::parse) }
-                .onFailure { if (it is CancellationException) throw it }
-                .getOrNull()
+        val previousFingerprints = previous?.fileFingerprints.orEmpty()
+        val previousNfoCache = previous?.nfoCache.orEmpty()
+
+        suspend fun readOrReuseNfo(entry: SmbFileEntry): ParsedNfoMetadata? {
+            val fp = SmbFileFingerprint(entry.sizeBytes, entry.lastModifiedEpochMs)
+            val prevFp = previousFingerprints[entry.relativePath]
+            if (prevFp != null && prevFp == fp && entry.relativePath in previousNfoCache) {
+                val cached = previousNfoCache[entry.relativePath]
+                if (cached != null) {
+                    synchronized(walkStateLock) {
+                        currentNfoCache[entry.relativePath] = cached
+                    }
+                }
+                return cached
+            }
+            val parsed = walkSemaphore.withPermit {
+                runCatching { transport.readTextFile(location, credentials, entry.relativePath)?.let(SmbNfoParser::parse) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
+            }
+            if (parsed != null) {
+                synchronized(walkStateLock) {
+                    currentNfoCache[entry.relativePath] = parsed
+                }
+            }
+            return parsed
+        }
 
         suspend fun walk(relativeDir: String, depth: Int) {
             if (depth > MAX_SCAN_DEPTH) return
             val dirKey = relativeDir.lowercase()
-            if (!visitedDirs.add(dirKey)) return
+            val shouldVisit = synchronized(walkStateLock) { visitedDirs.add(dirKey) }
+            if (!shouldVisit) return
 
             val entries = try {
-                transport.listDirectory(location, credentials, relativeDir)
+                walkSemaphore.withPermit {
+                    transport.listDirectory(location, credentials, relativeDir)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -57,7 +92,6 @@ internal class SmbIndexer(
                 return
             }
 
-            scannedDirs++
             val dirs = entries.filter { it.isDirectory }
             val files = entries.filterNot { it.isDirectory }
 
@@ -66,47 +100,39 @@ internal class SmbIndexer(
             val nfoFiles = files.filter { it.name.endsWith(".nfo", ignoreCase = true) }
             val imageFiles = files.filter { it.name.substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS }
 
-            // Track sidecar/NFO/artwork fingerprints so adding subtitles, NFOs, or posters triggers incremental re-index.
-            siblingSubs.forEach { auxiliaryFingerprints[it.relativePath] = SmbFileFingerprint(it.sizeBytes, it.lastModifiedEpochMs) }
-            nfoFiles.forEach { auxiliaryFingerprints[it.relativePath] = SmbFileFingerprint(it.sizeBytes, it.lastModifiedEpochMs) }
-            imageFiles.forEach { auxiliaryFingerprints[it.relativePath] = SmbFileFingerprint(it.sizeBytes, it.lastModifiedEpochMs) }
-
-            // Collect directory-generic local artwork (poster.jpg, fanart.jpg, clearlogo.png)
-            directoryArtCache[relativeDir] = detectDirectoryLocalArt(imageFiles)
+            val localDirArt = detectDirectoryLocalArt(imageFiles)
 
             // Collect directory-level NFO (tvshow.nfo or movie.nfo)
             val showNfoEntry = nfoFiles.firstOrNull { it.name.equals("tvshow.nfo", ignoreCase = true) }
-            if (showNfoEntry != null) {
-                directoryNfoCache["show:$relativeDir"] = readNfo(showNfoEntry.relativePath)
-            }
+            val showNfo = showNfoEntry?.let { readOrReuseNfo(it) }
             val movieNfoEntry = nfoFiles.firstOrNull { it.name.equals("movie.nfo", ignoreCase = true) }
-            if (movieNfoEntry != null) {
-                directoryNfoCache["movie:$relativeDir"] = readNfo(movieNfoEntry.relativePath)
-            }
+            val movieNfo = movieNfoEntry?.let { readOrReuseNfo(it) }
 
             // Collect sidecar subtitles from Subs/ or Subtitles/ subdirectories
             val subDirSubtitles = mutableListOf<SmbFileEntry>()
             if (videos.isNotEmpty()) {
-                dirs.filter { it.name.trim().lowercase() in SmbFilenameParser.SUBTITLE_DIR_NAMES }.forEach { subDir ->
-                    runCatching { transport.listDirectory(location, credentials, subDir.relativePath) }
-                        .onFailure { if (it is CancellationException) throw it }
-                        .getOrNull()
-                        .orEmpty()
+                for (subDir in dirs.filter { it.name.trim().lowercase() in SmbFilenameParser.SUBTITLE_DIR_NAMES }) {
+                    val subEntries = walkSemaphore.withPermit {
+                        runCatching { transport.listDirectory(location, credentials, subDir.relativePath) }
+                            .onFailure { if (it is CancellationException) throw it }
+                            .getOrNull()
+                            .orEmpty()
+                    }
+                    subEntries
                         .filter { !it.isDirectory && SmbFilenameParser.isSubtitleFile(it.name) }
-                        .forEach { sub ->
-                            subDirSubtitles += sub
-                            auxiliaryFingerprints[sub.relativePath] = SmbFileFingerprint(sub.sizeBytes, sub.lastModifiedEpochMs)
-                        }
+                        .forEach { sub -> subDirSubtitles += sub }
                 }
             }
 
+            val localScannedVideos = mutableListOf<ScannedVideo>()
             for (video in videos) {
                 val videoPathKey = normalizeSmbRelativePath(video.relativePath).lowercase()
-                if (!seenVideoPaths.add(videoPathKey)) continue
+                val added = synchronized(walkStateLock) { seenVideoPaths.add(videoPathKey) }
+                if (!added) continue
                 val stem = video.name.substringBeforeLast('.')
                 val matchingNfo = nfoFiles.firstOrNull {
                     it.name.substringBeforeLast('.').equals(stem, ignoreCase = true)
-                }?.let { readNfo(it.relativePath) }
+                }?.let { readOrReuseNfo(it) }
 
                 val subtitles = SmbFilenameParser.matchSidecarSubtitles(
                     videoFileName = video.name,
@@ -117,7 +143,7 @@ internal class SmbIndexer(
 
                 val fileArt = detectFileLocalArt(stem, imageFiles)
 
-                scannedVideos += ScannedVideo(
+                localScannedVideos += ScannedVideo(
                     entry = video,
                     dirPath = relativeDir,
                     relativeToLibrary = relativeToRoot(video.relativePath, libraryRoot),
@@ -127,42 +153,69 @@ internal class SmbIndexer(
                 )
             }
 
+            synchronized(walkStateLock) {
+                siblingSubs.forEach { auxiliaryFingerprints[it.relativePath] = SmbFileFingerprint(it.sizeBytes, it.lastModifiedEpochMs) }
+                nfoFiles.forEach { auxiliaryFingerprints[it.relativePath] = SmbFileFingerprint(it.sizeBytes, it.lastModifiedEpochMs) }
+                imageFiles.forEach { auxiliaryFingerprints[it.relativePath] = SmbFileFingerprint(it.sizeBytes, it.lastModifiedEpochMs) }
+                subDirSubtitles.forEach { auxiliaryFingerprints[it.relativePath] = SmbFileFingerprint(it.sizeBytes, it.lastModifiedEpochMs) }
+                directoryArtCache[relativeDir] = localDirArt
+                if (showNfoEntry != null) directoryNfoCache["show:$relativeDir"] = showNfo
+                if (movieNfoEntry != null) directoryNfoCache["movie:$relativeDir"] = movieNfo
+                scannedVideos.addAll(localScannedVideos)
+            }
+
+            val dirsDone = scannedDirsCounter.incrementAndGet()
+            val videosDone = foundVideosCounter.addAndGet(localScannedVideos.size)
+
             onProgress(
                 SmbIndexProgress(
                     connectionId = connectionId,
                     phase = SmbIndexPhase.SCANNING,
-                    scannedDirs = scannedDirs,
-                    foundVideos = scannedVideos.size,
+                    scannedDirs = dirsDone,
+                    foundVideos = videosDone,
                 ),
             )
 
-            for (dir in dirs) {
-                if (!SmbFilenameParser.isIgnoredDirectory(dir.name)) {
-                    walk(dir.relativePath, depth + 1)
+            val childDirs = dirs.filter { !SmbFilenameParser.isIgnoredDirectory(it.name) }
+            if (childDirs.isNotEmpty() && depth < MAX_SCAN_DEPTH) {
+                coroutineScope {
+                    childDirs.map { dir ->
+                        async { walk(dir.relativePath, depth + 1) }
+                    }.awaitAll()
                 }
             }
         }
 
         walk(libraryRoot, depth = 0)
 
+        // Sort deterministically regardless of concurrent directory walk completion order.
+        scannedVideos.sortBy { it.entry.relativePath }
+        val scannedDirs = scannedDirsCounter.value
+
         val currentFingerprints = linkedMapOf<String, SmbFileFingerprint>().apply {
             scannedVideos.forEach {
                 put(it.entry.relativePath, SmbFileFingerprint(it.entry.sizeBytes, it.entry.lastModifiedEpochMs))
             }
-            putAll(auxiliaryFingerprints)
+            auxiliaryFingerprints.entries.sortedBy { it.key }.forEach { (k, v) -> put(k, v) }
         }
 
-        // Fast path: if fingerprints are identical and previous index already has TMDB enrichment (or TMDB isn't configured), reuse!
+        val scanCompletedNow = nowMs()
+
+        // Fast path: if fingerprints are identical and previous index is already settled (or TMDB isn't configured), reuse!
         if (!forceRefresh &&
             previous != null &&
             previous.kind == library.kind &&
             previous.fileFingerprints == currentFingerprints &&
-            (!enricher.isConfigured() || allEnriched(previous))
+            (!enricher.isConfigured() || allSettled(previous, scanCompletedNow))
         ) {
-            return previous.copy(name = library.name, indexedAtEpochMs = nowMs())
+            return previous.copy(
+                name = library.name,
+                nfoCache = currentNfoCache.ifEmpty { previous.nfoCache },
+                indexedAtEpochMs = scanCompletedNow,
+            )
         }
 
-        // Index previous movies and series by ID and by normalized key for incremental reuse
+        // Index previous movies and series by ID for incremental reuse
         val previousMoviesById = previous?.movies.orEmpty().associateBy { it.id }
         val previousSeriesById = previous?.series.orEmpty().associateBy { it.id }
 
@@ -280,11 +333,16 @@ internal class SmbIndexer(
             }
         }
 
-        // Build base movies & series, carrying over already-enriched TMDB metadata for unchanged items
+        // Build base movies & series, carrying over already-enriched TMDB metadata & negative lookup timestamps
         val baseMovies = movieBuckets.values.map { acc ->
             val prev = previousMoviesById[acc.id]
             val nfoMeta = acc.nfo?.toRichMetadata() ?: SmbRichMetadata()
-            val metadata = if (prev != null && prev.metadata.tmdbEnriched) prev.metadata else nfoMeta
+            val metadata = when {
+                prev != null && prev.metadata.tmdbEnriched -> prev.metadata
+                prev != null && prev.metadata.tmdbLastAttemptEpochMs != null ->
+                    nfoMeta.copy(tmdbLastAttemptEpochMs = prev.metadata.tmdbLastAttemptEpochMs)
+                else -> nfoMeta
+            }
             val ids = acc.externalIds.mergeMissing(prev?.externalIds ?: SmbExternalIds())
             SmbIndexedMovie(
                 id = acc.id,
@@ -306,7 +364,12 @@ internal class SmbIndexer(
             val prev = previousSeriesById[acc.id]
             val prevEpisodes = prev?.episodes.orEmpty().associateBy { it.season to it.episode }
             val nfoMeta = acc.nfo?.toRichMetadata() ?: SmbRichMetadata()
-            val metadata = if (prev != null && prev.metadata.tmdbEnriched) prev.metadata else nfoMeta
+            val metadata = when {
+                prev != null && prev.metadata.tmdbEnriched -> prev.metadata
+                prev != null && prev.metadata.tmdbLastAttemptEpochMs != null ->
+                    nfoMeta.copy(tmdbLastAttemptEpochMs = prev.metadata.tmdbLastAttemptEpochMs)
+                else -> nfoMeta
+            }
             val ids = acc.externalIds.mergeMissing(prev?.externalIds ?: SmbExternalIds())
             val episodes = acc.episodes.values
                 .sortedWith(compareBy<EpisodeAccumulator> { it.season }.thenBy { it.episode })
@@ -345,10 +408,25 @@ internal class SmbIndexer(
             )
         }
 
-        // Enrich un-enriched items with TMDB (bounded concurrency inside enricher)
-        val moviesToEnrich = baseMovies.count { !it.metadata.tmdbEnriched }
-        val seriesToEnrich = baseSeries.count { !it.metadata.tmdbEnriched }
-        val totalToEnrich = if (enricher.isConfigured()) moviesToEnrich + seriesToEnrich else 0
+        // Enrich un-enriched items with TMDB using a single fixed worker pool across movies & series
+        val enrichNow = nowMs()
+        val tasks = if (enricher.isConfigured()) {
+            buildList {
+                baseMovies.forEachIndexed { idx, movie ->
+                    if (needsTmdbEnrichment(movie.metadata, enrichNow)) {
+                        add(EnrichTask(isMovie = true, index = idx))
+                    }
+                }
+                baseSeries.forEachIndexed { idx, series ->
+                    if (needsTmdbEnrichment(series.metadata, enrichNow)) {
+                        add(EnrichTask(isMovie = false, index = idx))
+                    }
+                }
+            }
+        } else {
+            emptyList()
+        }
+        val totalToEnrich = tasks.size
         val enrichedDone = atomic(0)
 
         if (totalToEnrich > 0) {
@@ -360,6 +438,7 @@ internal class SmbIndexer(
                     movies = mergeEnrichedMovies(baseMovies).sortedBy { it.displayTitle.lowercase() },
                     series = mergeEnrichedSeries(baseSeries).sortedBy { it.displayTitle.lowercase() },
                     fileFingerprints = currentFingerprints,
+                    nfoCache = currentNfoCache,
                     indexedAtEpochMs = nowMs(),
                 ),
             )
@@ -375,72 +454,73 @@ internal class SmbIndexer(
             )
         }
 
-        val enrichedMovies = if (enricher.isConfigured()) {
+        val enrichedMovies = baseMovies.toMutableList()
+        val enrichedSeries = baseSeries.toMutableList()
+        if (tasks.isNotEmpty()) {
+            val resultLock = SynchronizedObject()
+            val nextTaskIndex = atomic(0)
+            val workerCount = minOf(ENRICH_WORKER_COUNT, tasks.size)
             coroutineScope {
-                baseMovies.map { movie ->
-                    async {
-                        if (movie.metadata.tmdbEnriched) return@async movie
-                        val enriched = enricher.enrichMovie(
-                            title = movie.parsedTitle,
-                            year = movie.parsedYear,
-                            existingIds = movie.externalIds,
-                            existingMetadata = movie.metadata,
-                        )
-                        val done = enrichedDone.incrementAndGet()
-                        onProgress(
-                            SmbIndexProgress(
-                                connectionId = connectionId,
-                                phase = SmbIndexPhase.ENRICHING,
-                                scannedDirs = scannedDirs,
-                                foundVideos = scannedVideos.size,
-                                enrichedItems = done,
-                                totalToEnrich = totalToEnrich,
-                            ),
-                        )
-                        if (enriched != null) {
-                            movie.copy(externalIds = enriched.externalIds, metadata = enriched.metadata)
-                        } else {
-                            movie
+                repeat(workerCount) {
+                    launch {
+                        while (true) {
+                            val taskIdx = nextTaskIndex.getAndIncrement()
+                            if (taskIdx >= tasks.size) break
+                            val task = tasks[taskIdx]
+                            if (task.isMovie) {
+                                val movie = baseMovies[task.index]
+                                val attempt = enricher.enrichMovieAttempt(
+                                    title = movie.parsedTitle,
+                                    year = movie.parsedYear,
+                                    existingIds = movie.externalIds,
+                                    existingMetadata = movie.metadata,
+                                )
+                                val updated = when (attempt) {
+                                    is SmbEnrichAttempt.Enriched -> movie.copy(
+                                        externalIds = attempt.result.externalIds,
+                                        metadata = attempt.result.metadata,
+                                    )
+                                    SmbEnrichAttempt.NotFound -> movie.copy(
+                                        metadata = movie.metadata.copy(tmdbLastAttemptEpochMs = nowMs()),
+                                    )
+                                    SmbEnrichAttempt.TransientFailure -> movie
+                                }
+                                synchronized(resultLock) { enrichedMovies[task.index] = updated }
+                            } else {
+                                val series = baseSeries[task.index]
+                                val attempt = enricher.enrichSeriesAttempt(
+                                    title = series.parsedTitle,
+                                    year = series.parsedYear,
+                                    existingIds = series.externalIds,
+                                    existingMetadata = series.metadata,
+                                )
+                                val updated = when (attempt) {
+                                    is SmbEnrichAttempt.Enriched -> series.copy(
+                                        externalIds = attempt.result.externalIds,
+                                        metadata = attempt.result.metadata,
+                                    )
+                                    SmbEnrichAttempt.NotFound -> series.copy(
+                                        metadata = series.metadata.copy(tmdbLastAttemptEpochMs = nowMs()),
+                                    )
+                                    SmbEnrichAttempt.TransientFailure -> series
+                                }
+                                synchronized(resultLock) { enrichedSeries[task.index] = updated }
+                            }
+                            val done = enrichedDone.incrementAndGet()
+                            onProgress(
+                                SmbIndexProgress(
+                                    connectionId = connectionId,
+                                    phase = SmbIndexPhase.ENRICHING,
+                                    scannedDirs = scannedDirs,
+                                    foundVideos = scannedVideos.size,
+                                    enrichedItems = done,
+                                    totalToEnrich = totalToEnrich,
+                                ),
+                            )
                         }
                     }
-                }.awaitAll()
+                }
             }
-        } else {
-            baseMovies
-        }
-
-        val enrichedSeries = if (enricher.isConfigured()) {
-            coroutineScope {
-                baseSeries.map { series ->
-                    async {
-                        if (series.metadata.tmdbEnriched) return@async series
-                        val enriched = enricher.enrichSeries(
-                            title = series.parsedTitle,
-                            year = series.parsedYear,
-                            existingIds = series.externalIds,
-                            existingMetadata = series.metadata,
-                        )
-                        val done = enrichedDone.incrementAndGet()
-                        onProgress(
-                            SmbIndexProgress(
-                                connectionId = connectionId,
-                                phase = SmbIndexPhase.ENRICHING,
-                                scannedDirs = scannedDirs,
-                                foundVideos = scannedVideos.size,
-                                enrichedItems = done,
-                                totalToEnrich = totalToEnrich,
-                            ),
-                        )
-                        if (enriched != null) {
-                            series.copy(externalIds = enriched.externalIds, metadata = enriched.metadata)
-                        } else {
-                            series
-                        }
-                    }
-                }.awaitAll()
-            }
-        } else {
-            baseSeries
         }
 
         val finalMovies = mergeEnrichedMovies(enrichedMovies)
@@ -453,12 +533,20 @@ internal class SmbIndexer(
             movies = finalMovies.sortedBy { it.displayTitle.lowercase() },
             series = finalSeries.sortedBy { it.displayTitle.lowercase() },
             fileFingerprints = currentFingerprints,
+            nfoCache = currentNfoCache,
             indexedAtEpochMs = nowMs(),
         )
     }
 
-    private fun allEnriched(library: SmbIndexedLibrary): Boolean =
-        library.movies.all { it.metadata.tmdbEnriched } && library.series.all { it.metadata.tmdbEnriched }
+    private fun needsTmdbEnrichment(metadata: SmbRichMetadata, now: Long): Boolean {
+        if (metadata.tmdbEnriched) return false
+        val lastAttempt = metadata.tmdbLastAttemptEpochMs ?: return true
+        return now < lastAttempt || (now - lastAttempt) >= TMDB_NEGATIVE_CACHE_TTL_MS
+    }
+
+    private fun allSettled(library: SmbIndexedLibrary, now: Long): Boolean =
+        library.movies.none { needsTmdbEnrichment(it.metadata, now) } &&
+            library.series.none { needsTmdbEnrichment(it.metadata, now) }
 
     private fun relativeToRoot(fullPath: String, rootPath: String): String {
         val normFull = normalizeSmbRelativePath(fullPath)
@@ -531,6 +619,11 @@ internal class SmbIndexer(
         tmdbEnriched = false,
     )
 
+    private data class EnrichTask(
+        val isMovie: Boolean,
+        val index: Int,
+    )
+
     private data class ScannedVideo(
         val entry: SmbFileEntry,
         val dirPath: String,
@@ -554,29 +647,77 @@ internal class SmbIndexer(
 
     private fun mergeSeriesBuckets(buckets: Collection<SeriesAccumulator>): List<SeriesAccumulator> {
         if (buckets.size <= 1) return buckets.toList()
-        val merged = mutableListOf<SeriesAccumulator>()
+        val merged = ArrayList<SeriesAccumulator>(buckets.size)
+        val seasonsByIdx = ArrayList<MutableSet<Int>>(buckets.size)
+        val byTmdb = HashMap<Long, MutableList<Int>>()
+        val byTvdb = HashMap<Long, MutableList<Int>>()
+        val byImdb = HashMap<String, MutableList<Int>>()
+        val byTitle = HashMap<String, MutableList<Int>>()
+
+        fun indexBucket(idx: Int, acc: SeriesAccumulator) {
+            acc.externalIds.tmdb?.let { id ->
+                val list = byTmdb.getOrPut(id) { mutableListOf() }
+                if (idx !in list) list += idx
+            }
+            acc.externalIds.tvdb?.let { id ->
+                val list = byTvdb.getOrPut(id) { mutableListOf() }
+                if (idx !in list) list += idx
+            }
+            acc.externalIds.imdb?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let { id ->
+                val list = byImdb.getOrPut(id) { mutableListOf() }
+                if (idx !in list) list += idx
+            }
+            val normTitle = SmbFilenameParser.normalizeSeriesTitleKey(acc.nfo?.title ?: acc.parsedTitle)
+            if (normTitle.isNotEmpty()) {
+                val list = byTitle.getOrPut(normTitle) { mutableListOf() }
+                if (idx !in list) list += idx
+            }
+        }
+
         for (incoming in buckets) {
             val incSeasons = incoming.episodes.keys.mapTo(mutableSetOf()) { it.first }
-            val existing = merged.firstOrNull { target ->
-                val targetSeasons = target.episodes.keys.mapTo(mutableSetOf()) { it.first }
-                smbSeriesCanMerge(
-                    aIds = target.externalIds,
-                    aTitle = target.nfo?.title ?: target.parsedTitle,
-                    aYear = target.nfo?.year ?: target.parsedYear,
-                    aSeasons = targetSeasons,
-                    bIds = incoming.externalIds,
-                    bTitle = incoming.nfo?.title ?: incoming.parsedTitle,
-                    bYear = incoming.nfo?.year ?: incoming.parsedYear,
-                    bSeasons = incSeasons,
-                )
+            val incTitle = incoming.nfo?.title ?: incoming.parsedTitle
+            val incYear = incoming.nfo?.year ?: incoming.parsedYear
+            val incNormTitle = SmbFilenameParser.normalizeSeriesTitleKey(incTitle)
+
+            var matchIdx = Int.MAX_VALUE
+            fun consider(candidates: List<Int>?) {
+                if (candidates == null) return
+                for (idx in candidates) {
+                    if (idx >= matchIdx) continue
+                    val target = merged[idx]
+                    if (smbSeriesCanMerge(
+                            aIds = target.externalIds,
+                            aTitle = target.nfo?.title ?: target.parsedTitle,
+                            aYear = target.nfo?.year ?: target.parsedYear,
+                            aSeasons = seasonsByIdx[idx],
+                            bIds = incoming.externalIds,
+                            bTitle = incTitle,
+                            bYear = incYear,
+                            bSeasons = incSeasons,
+                        )
+                    ) {
+                        matchIdx = idx
+                    }
+                }
             }
-            if (existing == null) {
+            incoming.externalIds.tmdb?.let { consider(byTmdb[it]) }
+            incoming.externalIds.tvdb?.let { consider(byTvdb[it]) }
+            incoming.externalIds.imdb?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let { consider(byImdb[it]) }
+            if (incNormTitle.isNotEmpty()) consider(byTitle[incNormTitle])
+
+            if (matchIdx == Int.MAX_VALUE) {
+                val newIdx = merged.size
                 merged += incoming
+                seasonsByIdx += incSeasons
+                indexBucket(newIdx, incoming)
             } else {
+                val existing = merged[matchIdx]
                 existing.parsedYear = listOfNotNull(existing.parsedYear, incoming.parsedYear).minOrNull()
                 existing.externalIds = existing.externalIds.mergeMissing(incoming.externalIds)
                 if (existing.nfo == null && incoming.nfo != null) existing.nfo = incoming.nfo
                 existing.art = existing.art.mergeMissing(incoming.art)
+                seasonsByIdx[matchIdx].addAll(incSeasons)
                 for ((epKey, incEp) in incoming.episodes) {
                     val targetEp = existing.episodes[epKey]
                     if (targetEp == null) {
@@ -597,165 +738,11 @@ internal class SmbIndexer(
                         }
                     }
                 }
+                indexBucket(matchIdx, existing)
             }
         }
         return merged
     }
-
-    private fun mergeEnrichedSeries(series: List<SmbIndexedSeries>): List<SmbIndexedSeries> {
-        if (series.size <= 1) return series
-        val merged = mutableListOf<SmbIndexedSeries>()
-        for (incoming in series) {
-            val incSeasons = incoming.episodes.mapTo(mutableSetOf()) { it.season }
-            val incomingTitles = listOfNotNull(
-                incoming.displayTitle,
-                incoming.parsedTitle,
-                incoming.metadata.originalTitle,
-            ).distinct()
-            val matchIndex = merged.indexOfFirst { existing ->
-                val exSeasons = existing.episodes.mapTo(mutableSetOf()) { it.season }
-                val existingTitles = listOfNotNull(
-                    existing.displayTitle,
-                    existing.parsedTitle,
-                    existing.metadata.originalTitle,
-                ).distinct()
-                existingTitles.any { exTitle ->
-                    incomingTitles.any { incTitle ->
-                        smbSeriesCanMerge(
-                            aIds = existing.externalIds,
-                            aTitle = exTitle,
-                            aYear = existing.displayYear,
-                            aSeasons = exSeasons,
-                            bIds = incoming.externalIds,
-                            bTitle = incTitle,
-                            bYear = incoming.displayYear,
-                            bSeasons = incSeasons,
-                        )
-                    }
-                }
-            }
-            if (matchIndex < 0) {
-                merged += incoming
-            } else {
-                merged[matchIndex] = combineIndexedSeries(merged[matchIndex], incoming)
-            }
-        }
-        return merged
-    }
-
-    private fun combineIndexedSeries(first: SmbIndexedSeries, second: SmbIndexedSeries): SmbIndexedSeries {
-        val preferSecond = !first.metadata.tmdbEnriched && second.metadata.tmdbEnriched ||
-            (first.metadata.tmdbEnriched == second.metadata.tmdbEnriched && second.episodes.size > first.episodes.size)
-        val primary = if (preferSecond) second else first
-        val secondary = if (preferSecond) first else second
-        val primaryId = first.id
-
-        val epMap = linkedMapOf<Pair<Int, Int>, SmbIndexedEpisode>()
-        fun absorbEpisode(ep: SmbIndexedEpisode) {
-            val key = ep.season to ep.episode
-            val current = epMap[key]
-            if (current == null) {
-                epMap[key] = ep.copy(id = "${primaryId}:s${ep.season}e${ep.episode}", seriesId = primaryId)
-            } else {
-                val combinedFiles = (current.files + ep.files)
-                    .distinctBy { normalizeSmbRelativePath(it.relativePath).lowercase() }
-                    .sortedWith(MEDIA_FILE_ORDER)
-                val endEp = listOfNotNull(current.endEpisode, ep.endEpisode).maxOrNull()
-                epMap[key] = current.copy(
-                    endEpisode = endEp,
-                    title = current.title?.takeIf { it.isNotBlank() } ?: ep.title,
-                    overview = current.overview?.takeIf { it.isNotBlank() } ?: ep.overview,
-                    airDate = current.airDate?.takeIf { it.isNotBlank() } ?: ep.airDate,
-                    thumbnailUrl = current.thumbnailUrl ?: ep.thumbnailUrl,
-                    runtimeMinutes = current.runtimeMinutes ?: ep.runtimeMinutes,
-                    rating = current.rating ?: ep.rating,
-                    files = combinedFiles,
-                )
-            }
-        }
-        primary.episodes.forEach(::absorbEpisode)
-        secondary.episodes.forEach(::absorbEpisode)
-
-        val firstSeasons = first.episodes.mapTo(mutableSetOf()) { it.season }
-        val secondSeasons = second.episodes.mapTo(mutableSetOf()) { it.season }
-        val combinedEnrichedSeasons = buildSet {
-            for (s in firstSeasons + secondSeasons) {
-                val okFirst = s !in firstSeasons || s in first.enrichedSeasons
-                val okSecond = s !in secondSeasons || s in second.enrichedSeasons
-                if (okFirst && okSecond) add(s)
-            }
-        }
-
-        return primary.copy(
-            id = primaryId,
-            parsedYear = listOfNotNull(first.parsedYear, second.parsedYear).minOrNull(),
-            externalIds = primary.externalIds.mergeMissing(secondary.externalIds),
-            metadata = primary.metadata.mergeMissingMetadata(secondary.metadata),
-            episodes = epMap.values.sortedWith(compareBy<SmbIndexedEpisode> { it.season }.thenBy { it.episode }),
-            enrichedSeasons = combinedEnrichedSeasons,
-            localPosterPath = primary.localPosterPath ?: secondary.localPosterPath,
-            localBackdropPath = primary.localBackdropPath ?: secondary.localBackdropPath,
-            localLogoPath = primary.localLogoPath ?: secondary.localLogoPath,
-        )
-    }
-
-    private fun mergeEnrichedMovies(movies: List<SmbIndexedMovie>): List<SmbIndexedMovie> {
-        if (movies.size <= 1) return movies
-        val merged = mutableListOf<SmbIndexedMovie>()
-        for (incoming in movies) {
-            val matchIndex = merged.indexOfFirst { existing ->
-                val conflict = (existing.externalIds.tmdb != null && incoming.externalIds.tmdb != null && existing.externalIds.tmdb != incoming.externalIds.tmdb) ||
-                    (existing.externalIds.imdb != null && incoming.externalIds.imdb != null && !existing.externalIds.imdb.equals(incoming.externalIds.imdb, ignoreCase = true))
-                !conflict && (
-                    (existing.externalIds.tmdb != null && existing.externalIds.tmdb == incoming.externalIds.tmdb) ||
-                        (existing.externalIds.imdb != null && existing.externalIds.imdb.equals(incoming.externalIds.imdb, ignoreCase = true))
-                    )
-            }
-            if (matchIndex < 0) {
-                merged += incoming
-            } else {
-                val existing = merged[matchIndex]
-                val preferIncoming = !existing.metadata.tmdbEnriched && incoming.metadata.tmdbEnriched
-                val primary = if (preferIncoming) incoming else existing
-                val secondary = if (preferIncoming) existing else incoming
-                val combinedFiles = (existing.files + incoming.files)
-                    .distinctBy { normalizeSmbRelativePath(it.relativePath).lowercase() }
-                    .sortedWith(MEDIA_FILE_ORDER)
-                merged[matchIndex] = primary.copy(
-                    id = existing.id,
-                    parsedYear = listOfNotNull(existing.parsedYear, incoming.parsedYear).minOrNull(),
-                    externalIds = primary.externalIds.mergeMissing(secondary.externalIds),
-                    metadata = primary.metadata.mergeMissingMetadata(secondary.metadata),
-                    files = combinedFiles,
-                    localPosterPath = primary.localPosterPath ?: secondary.localPosterPath,
-                    localBackdropPath = primary.localBackdropPath ?: secondary.localBackdropPath,
-                    localLogoPath = primary.localLogoPath ?: secondary.localLogoPath,
-                )
-            }
-        }
-        return merged
-    }
-
-    private fun SmbRichMetadata.mergeMissingMetadata(other: SmbRichMetadata): SmbRichMetadata = copy(
-        title = title?.takeIf { it.isNotBlank() } ?: other.title,
-        originalTitle = originalTitle?.takeIf { it.isNotBlank() } ?: other.originalTitle,
-        year = year ?: other.year,
-        releaseDate = releaseDate?.takeIf { it.isNotBlank() } ?: other.releaseDate,
-        endYear = endYear ?: other.endYear,
-        status = status?.takeIf { it.isNotBlank() } ?: other.status,
-        overview = overview?.takeIf { it.isNotBlank() } ?: other.overview,
-        rating = rating ?: other.rating,
-        ageRating = ageRating?.takeIf { it.isNotBlank() } ?: other.ageRating,
-        runtimeMinutes = runtimeMinutes ?: other.runtimeMinutes,
-        genres = genres.ifEmpty { other.genres },
-        directors = directors.ifEmpty { other.directors },
-        writers = writers.ifEmpty { other.writers },
-        cast = cast.ifEmpty { other.cast },
-        posterUrl = posterUrl ?: other.posterUrl,
-        backdropUrl = backdropUrl ?: other.backdropUrl,
-        logoUrl = logoUrl ?: other.logoUrl,
-        tmdbEnriched = tmdbEnriched || other.tmdbEnriched,
-    )
 
     private class MovieAccumulator(
         val id: String,
@@ -791,12 +778,15 @@ internal class SmbIndexer(
 
     companion object {
         private const val MAX_SCAN_DEPTH = 8
+        private const val WALK_CONCURRENCY = 3
+        private const val ENRICH_WORKER_COUNT = 4
+        internal const val TMDB_NEGATIVE_CACHE_TTL_MS = 24L * 60L * 60L * 1000L
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
         private val POSTER_STEMS = setOf("poster", "folder", "cover", "movie")
         private val BACKDROP_STEMS = setOf("fanart", "backdrop", "background")
         private val LOGO_STEMS = setOf("clearlogo", "logo")
 
-        private val MEDIA_FILE_ORDER = compareByDescending<SmbMediaFile> { resolutionRank(it.resolution) }
+        internal val MEDIA_FILE_ORDER = compareByDescending<SmbMediaFile> { resolutionRank(it.resolution) }
             .thenByDescending { it.sizeBytes }
             .thenBy { it.fileName.lowercase() }
 
@@ -821,5 +811,243 @@ internal class SmbIndexer(
             }
             return hash
         }
+
+        internal fun mergeEnrichedSeries(series: List<SmbIndexedSeries>): List<SmbIndexedSeries> {
+            if (series.size <= 1) return series
+            val merged = ArrayList<SmbIndexedSeries>(series.size)
+            val seasonsByIdx = ArrayList<MutableSet<Int>>(series.size)
+            val titlesByIdx = ArrayList<List<String>>(series.size)
+            val byTmdb = HashMap<Long, MutableList<Int>>()
+            val byTvdb = HashMap<Long, MutableList<Int>>()
+            val byImdb = HashMap<String, MutableList<Int>>()
+            val byTitle = HashMap<String, MutableList<Int>>()
+
+            fun seriesTitles(item: SmbIndexedSeries): List<String> =
+                listOfNotNull(item.displayTitle, item.parsedTitle, item.metadata.originalTitle).distinct()
+
+            fun indexSeries(idx: Int, item: SmbIndexedSeries, titles: List<String>) {
+                item.externalIds.tmdb?.let { id ->
+                    val list = byTmdb.getOrPut(id) { mutableListOf() }
+                    if (idx !in list) list += idx
+                }
+                item.externalIds.tvdb?.let { id ->
+                    val list = byTvdb.getOrPut(id) { mutableListOf() }
+                    if (idx !in list) list += idx
+                }
+                item.externalIds.imdb?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let { id ->
+                    val list = byImdb.getOrPut(id) { mutableListOf() }
+                    if (idx !in list) list += idx
+                }
+                for (t in titles) {
+                    val norm = SmbFilenameParser.normalizeSeriesTitleKey(t)
+                    if (norm.isNotEmpty()) {
+                        val list = byTitle.getOrPut(norm) { mutableListOf() }
+                        if (idx !in list) list += idx
+                    }
+                }
+            }
+
+            for (incoming in series) {
+                val incSeasons = incoming.episodes.mapTo(mutableSetOf()) { it.season }
+                val incomingTitles = seriesTitles(incoming)
+
+                var matchIndex = Int.MAX_VALUE
+                fun consider(candidates: List<Int>?) {
+                    if (candidates == null) return
+                    for (idx in candidates) {
+                        if (idx >= matchIndex) continue
+                        val existing = merged[idx]
+                        val exSeasons = seasonsByIdx[idx]
+                        val existingTitles = titlesByIdx[idx]
+                        val canMerge = existingTitles.any { exTitle ->
+                            incomingTitles.any { incTitle ->
+                                smbSeriesCanMerge(
+                                    aIds = existing.externalIds,
+                                    aTitle = exTitle,
+                                    aYear = existing.displayYear,
+                                    aSeasons = exSeasons,
+                                    bIds = incoming.externalIds,
+                                    bTitle = incTitle,
+                                    bYear = incoming.displayYear,
+                                    bSeasons = incSeasons,
+                                )
+                            }
+                        }
+                        if (canMerge) {
+                            matchIndex = idx
+                        }
+                    }
+                }
+
+                incoming.externalIds.tmdb?.let { consider(byTmdb[it]) }
+                incoming.externalIds.tvdb?.let { consider(byTvdb[it]) }
+                incoming.externalIds.imdb?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let { consider(byImdb[it]) }
+                for (t in incomingTitles) {
+                    val norm = SmbFilenameParser.normalizeSeriesTitleKey(t)
+                    if (norm.isNotEmpty()) consider(byTitle[norm])
+                }
+
+                if (matchIndex == Int.MAX_VALUE) {
+                    val newIdx = merged.size
+                    merged += incoming
+                    seasonsByIdx += incSeasons
+                    titlesByIdx += incomingTitles
+                    indexSeries(newIdx, incoming, incomingTitles)
+                } else {
+                    val combined = combineIndexedSeries(merged[matchIndex], incoming)
+                    val combinedTitles = seriesTitles(combined)
+                    merged[matchIndex] = combined
+                    seasonsByIdx[matchIndex].addAll(incSeasons)
+                    titlesByIdx[matchIndex] = combinedTitles
+                    indexSeries(matchIndex, combined, combinedTitles)
+                }
+            }
+            return merged
+        }
+
+        internal fun combineIndexedSeries(first: SmbIndexedSeries, second: SmbIndexedSeries): SmbIndexedSeries {
+            val preferSecond = !first.metadata.tmdbEnriched && second.metadata.tmdbEnriched ||
+                (first.metadata.tmdbEnriched == second.metadata.tmdbEnriched && second.episodes.size > first.episodes.size)
+            val primary = if (preferSecond) second else first
+            val secondary = if (preferSecond) first else second
+            val primaryId = first.id
+
+            val epMap = linkedMapOf<Pair<Int, Int>, SmbIndexedEpisode>()
+            fun absorbEpisode(ep: SmbIndexedEpisode) {
+                val key = ep.season to ep.episode
+                val current = epMap[key]
+                if (current == null) {
+                    epMap[key] = ep.copy(id = "${primaryId}:s${ep.season}e${ep.episode}", seriesId = primaryId)
+                } else {
+                    val combinedFiles = (current.files + ep.files)
+                        .distinctBy { normalizeSmbRelativePath(it.relativePath).lowercase() }
+                        .sortedWith(MEDIA_FILE_ORDER)
+                    val endEp = listOfNotNull(current.endEpisode, ep.endEpisode).maxOrNull()
+                    epMap[key] = current.copy(
+                        endEpisode = endEp,
+                        title = current.title?.takeIf { it.isNotBlank() } ?: ep.title,
+                        overview = current.overview?.takeIf { it.isNotBlank() } ?: ep.overview,
+                        airDate = current.airDate?.takeIf { it.isNotBlank() } ?: ep.airDate,
+                        thumbnailUrl = current.thumbnailUrl ?: ep.thumbnailUrl,
+                        runtimeMinutes = current.runtimeMinutes ?: ep.runtimeMinutes,
+                        rating = current.rating ?: ep.rating,
+                        files = combinedFiles,
+                    )
+                }
+            }
+            primary.episodes.forEach(::absorbEpisode)
+            secondary.episodes.forEach(::absorbEpisode)
+
+            val firstSeasons = first.episodes.mapTo(mutableSetOf()) { it.season }
+            val secondSeasons = second.episodes.mapTo(mutableSetOf()) { it.season }
+            val combinedEnrichedSeasons = buildSet {
+                for (s in firstSeasons + secondSeasons) {
+                    val okFirst = s !in firstSeasons || s in first.enrichedSeasons
+                    val okSecond = s !in secondSeasons || s in second.enrichedSeasons
+                    if (okFirst && okSecond) add(s)
+                }
+            }
+
+            return primary.copy(
+                id = primaryId,
+                parsedYear = listOfNotNull(first.parsedYear, second.parsedYear).minOrNull(),
+                externalIds = primary.externalIds.mergeMissing(secondary.externalIds),
+                metadata = primary.metadata.mergeMissingMetadata(secondary.metadata),
+                episodes = epMap.values.sortedWith(compareBy<SmbIndexedEpisode> { it.season }.thenBy { it.episode }),
+                enrichedSeasons = combinedEnrichedSeasons,
+                localPosterPath = primary.localPosterPath ?: secondary.localPosterPath,
+                localBackdropPath = primary.localBackdropPath ?: secondary.localBackdropPath,
+                localLogoPath = primary.localLogoPath ?: secondary.localLogoPath,
+            )
+        }
+
+        internal fun mergeEnrichedMovies(movies: List<SmbIndexedMovie>): List<SmbIndexedMovie> {
+            if (movies.size <= 1) return movies
+            val merged = ArrayList<SmbIndexedMovie>(movies.size)
+            val byTmdb = HashMap<Long, MutableList<Int>>()
+            val byImdb = HashMap<String, MutableList<Int>>()
+
+            fun indexMovie(idx: Int, movie: SmbIndexedMovie) {
+                movie.externalIds.tmdb?.let { id ->
+                    val list = byTmdb.getOrPut(id) { mutableListOf() }
+                    if (idx !in list) list += idx
+                }
+                movie.externalIds.imdb?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let { id ->
+                    val list = byImdb.getOrPut(id) { mutableListOf() }
+                    if (idx !in list) list += idx
+                }
+            }
+
+            for (incoming in movies) {
+                var matchIndex = Int.MAX_VALUE
+                fun consider(candidates: List<Int>?) {
+                    if (candidates == null) return
+                    for (idx in candidates) {
+                        if (idx >= matchIndex) continue
+                        val existing = merged[idx]
+                        val conflict = (existing.externalIds.tmdb != null && incoming.externalIds.tmdb != null && existing.externalIds.tmdb != incoming.externalIds.tmdb) ||
+                            (existing.externalIds.imdb != null && incoming.externalIds.imdb != null && !existing.externalIds.imdb.equals(incoming.externalIds.imdb, ignoreCase = true))
+                        if (!conflict && (
+                                (existing.externalIds.tmdb != null && existing.externalIds.tmdb == incoming.externalIds.tmdb) ||
+                                    (existing.externalIds.imdb != null && existing.externalIds.imdb.equals(incoming.externalIds.imdb, ignoreCase = true))
+                                )
+                        ) {
+                            matchIndex = idx
+                        }
+                    }
+                }
+                incoming.externalIds.tmdb?.let { consider(byTmdb[it]) }
+                incoming.externalIds.imdb?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let { consider(byImdb[it]) }
+
+                if (matchIndex == Int.MAX_VALUE) {
+                    val newIdx = merged.size
+                    merged += incoming
+                    indexMovie(newIdx, incoming)
+                } else {
+                    val existing = merged[matchIndex]
+                    val preferIncoming = !existing.metadata.tmdbEnriched && incoming.metadata.tmdbEnriched
+                    val primary = if (preferIncoming) incoming else existing
+                    val secondary = if (preferIncoming) existing else incoming
+                    val combinedFiles = (existing.files + incoming.files)
+                        .distinctBy { normalizeSmbRelativePath(it.relativePath).lowercase() }
+                        .sortedWith(MEDIA_FILE_ORDER)
+                    val combined = primary.copy(
+                        id = existing.id,
+                        parsedYear = listOfNotNull(existing.parsedYear, incoming.parsedYear).minOrNull(),
+                        externalIds = primary.externalIds.mergeMissing(secondary.externalIds),
+                        metadata = primary.metadata.mergeMissingMetadata(secondary.metadata),
+                        files = combinedFiles,
+                        localPosterPath = primary.localPosterPath ?: secondary.localPosterPath,
+                        localBackdropPath = primary.localBackdropPath ?: secondary.localBackdropPath,
+                        localLogoPath = primary.localLogoPath ?: secondary.localLogoPath,
+                    )
+                    merged[matchIndex] = combined
+                    indexMovie(matchIndex, combined)
+                }
+            }
+            return merged
+        }
+
+        private fun SmbRichMetadata.mergeMissingMetadata(other: SmbRichMetadata): SmbRichMetadata = copy(
+            title = title?.takeIf { it.isNotBlank() } ?: other.title,
+            originalTitle = originalTitle?.takeIf { it.isNotBlank() } ?: other.originalTitle,
+            year = year ?: other.year,
+            releaseDate = releaseDate?.takeIf { it.isNotBlank() } ?: other.releaseDate,
+            endYear = endYear ?: other.endYear,
+            status = status?.takeIf { it.isNotBlank() } ?: other.status,
+            overview = overview?.takeIf { it.isNotBlank() } ?: other.overview,
+            rating = rating ?: other.rating,
+            ageRating = ageRating?.takeIf { it.isNotBlank() } ?: other.ageRating,
+            runtimeMinutes = runtimeMinutes ?: other.runtimeMinutes,
+            genres = genres.ifEmpty { other.genres },
+            directors = directors.ifEmpty { other.directors },
+            writers = writers.ifEmpty { other.writers },
+            cast = cast.ifEmpty { other.cast },
+            posterUrl = posterUrl ?: other.posterUrl,
+            backdropUrl = backdropUrl ?: other.backdropUrl,
+            logoUrl = logoUrl ?: other.logoUrl,
+            tmdbEnriched = tmdbEnriched || other.tmdbEnriched,
+            tmdbLastAttemptEpochMs = if (tmdbEnriched || other.tmdbEnriched) null else (tmdbLastAttemptEpochMs ?: other.tmdbLastAttemptEpochMs),
+        )
     }
 }

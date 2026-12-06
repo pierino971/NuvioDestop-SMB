@@ -37,6 +37,8 @@ internal data class LibraryStateTransition(
 internal data class LibraryLocalMutation(
     val snapshot: LibraryLocalSnapshot,
     val affectedCount: Int,
+    val needsPersist: Boolean = affectedCount > 0,
+    val nonServerAffected: Boolean = false,
 )
 
 internal data class LibraryLocalToggleResult(
@@ -288,10 +290,12 @@ internal class LibraryLocalState {
     fun removeById(id: String): LibraryLocalMutation = synchronized(lock) {
         val removedEntries = itemsById
             .filterValues { item -> item.id == id }
+        var nonServerRemoved = false
         removedEntries.forEach { (key, item) ->
             itemsById.remove(key)
             pendingUpsertKeysByKey.remove(key)
             pendingDeleteKeysByKey[key] = item.toLibrarySyncKey()
+            if (!ServerItemRef.isServerId(item.id)) nonServerRemoved = true
         }
         val affectedCount = removedEntries.size
         if (affectedCount > 0) {
@@ -301,6 +305,7 @@ internal class LibraryLocalState {
         LibraryLocalMutation(
             snapshot = snapshotLocked(),
             affectedCount = affectedCount,
+            nonServerAffected = nonServerRemoved,
         )
     }
 
@@ -317,6 +322,7 @@ internal class LibraryLocalState {
         LibraryLocalMutation(
             snapshot = snapshotLocked(),
             affectedCount = affectedCount,
+            nonServerAffected = removedItem != null && !ServerItemRef.isServerId(removedItem.id),
         )
     }
 
@@ -334,12 +340,14 @@ internal class LibraryLocalState {
             .map { it.key }
 
         var affectedCount = 0
+        var durableChangedCount = 0
         for (existingKey in existingConnectionKeys) {
             if (existingKey !in incomingByKey) {
                 itemsById.remove(existingKey)
                 pendingUpsertKeysByKey.remove(existingKey)
                 pendingDeleteKeysByKey.remove(existingKey)
                 affectedCount++
+                durableChangedCount++
             }
         }
         for ((key, item) in incomingByKey) {
@@ -350,10 +358,15 @@ internal class LibraryLocalState {
                 item
             }
             if (existing != nextItem) {
+                val durableChanged = existing == null ||
+                    existing.normalizedForDurableComparison() != nextItem.normalizedForDurableComparison()
                 itemsById[key] = nextItem
                 pendingUpsertKeysByKey.remove(key)
                 pendingDeleteKeysByKey.remove(key)
                 affectedCount++
+                if (durableChanged) {
+                    durableChangedCount++
+                }
             }
         }
         if (affectedCount > 0) {
@@ -363,6 +376,7 @@ internal class LibraryLocalState {
         LibraryLocalMutation(
             snapshot = snapshotLocked(),
             affectedCount = affectedCount,
+            needsPersist = durableChangedCount > 0,
         )
     }
 
@@ -412,10 +426,12 @@ internal class LibraryLocalState {
             )
         }
         val removedCount = itemsById.size
+        var nonServerRemoved = false
         for ((key, item) in itemsById) {
             pendingUpsertKeysByKey.remove(key)
             if (!ServerItemRef.isServerId(item.id)) {
                 pendingDeleteKeysByKey[key] = item.toLibrarySyncKey()
+                nonServerRemoved = true
             }
         }
         itemsById.clear()
@@ -424,6 +440,7 @@ internal class LibraryLocalState {
         LibraryLocalMutation(
             snapshot = snapshotLocked(),
             affectedCount = removedCount,
+            nonServerAffected = nonServerRemoved,
         )
     }
 
@@ -516,6 +533,61 @@ internal class LibraryLocalState {
         revision += 1L
         snapshotLocked()
     }
+
+    fun importBackupItems(
+        importedItems: List<LibraryItem>,
+        replace: Boolean,
+    ): LibraryLocalMutation = synchronized(lock) {
+        val next = if (replace) {
+            LinkedHashMap<String, LibraryItem>(importedItems.size)
+        } else {
+            LinkedHashMap(itemsById)
+        }
+        var affected = 0
+        var nonServerAffected = false
+        if (replace) {
+            for ((key, oldItem) in itemsById) {
+                pendingUpsertKeysByKey.remove(key)
+                if (!ServerItemRef.isServerId(oldItem.id)) {
+                    pendingDeleteKeysByKey[key] = oldItem.toLibrarySyncKey()
+                    nonServerAffected = true
+                }
+            }
+            affected += itemsById.size
+        }
+        for (item in importedItems) {
+            val key = libraryItemKey(item.id, item.type)
+            val existing = next[key]
+            val shouldWrite = existing == null || replace || item.savedAtEpochMs >= existing.savedAtEpochMs
+            if (shouldWrite) {
+                next[key] = item
+                if (!ServerItemRef.isServerId(item.id)) {
+                    pendingUpsertKeysByKey[key] = item.toLibrarySyncKey()
+                    pendingDeleteKeysByKey.remove(key)
+                    nonServerAffected = true
+                } else {
+                    pendingUpsertKeysByKey.remove(key)
+                    pendingDeleteKeysByKey.remove(key)
+                }
+                affected++
+            }
+        }
+        if (itemsById != next) {
+            itemsById = next
+            revision += 1L
+            contentRevision += 1L
+        } else if (affected > 0) {
+            revision += 1L
+        }
+        hasLoaded = true
+        isLoading = false
+        LibraryLocalMutation(
+            snapshot = snapshotLocked(),
+            affectedCount = affected,
+            needsPersist = affected > 0 || replace,
+            nonServerAffected = nonServerAffected,
+        )
+    }
 }
 
 private fun MutableMap<String, LibrarySyncKey>.filterToExistingItems(
@@ -527,3 +599,20 @@ private fun MutableMap<String, LibrarySyncKey>.filterToExistingItems(
 
 internal fun libraryItemKey(id: String, type: String): String =
     "${type.trim().lowercase()}:${id.trim()}"
+
+private val EPHEMERAL_SMB_LOCAL_ART_REGEX = Regex("""^http://127\.0\.0\.1:\d+/smb/[^/]+/(.+)$""")
+
+private fun normalizeEphemeralArtUrl(url: String?): String? {
+    if (url.isNullOrBlank()) return url
+    val match = EPHEMERAL_SMB_LOCAL_ART_REGEX.matchEntire(url) ?: return url
+    return "smb-ephemeral://${match.groupValues[1]}"
+}
+
+private fun LibraryItem.normalizedForDurableComparison(): LibraryItem =
+    copy(
+        poster = normalizeEphemeralArtUrl(poster),
+        banner = normalizeEphemeralArtUrl(banner),
+        logo = normalizeEphemeralArtUrl(logo),
+        rawPosterUrl = normalizeEphemeralArtUrl(rawPosterUrl),
+        landscapePoster = normalizeEphemeralArtUrl(landscapePoster),
+    )

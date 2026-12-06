@@ -116,7 +116,7 @@ internal class SmbHttpStreamServer {
         if (started.get() && serverSocket?.isClosed == false) return
 
         val socket = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
-        val pool = Executors.newCachedThreadPool { runnable ->
+        val pool = Executors.newFixedThreadPool(MAX_WORKER_THREADS) { runnable ->
             Thread(runnable, "nuvio-smb-http-${threadCounter.getAndIncrement()}").apply {
                 isDaemon = true
             }
@@ -154,7 +154,7 @@ internal class SmbHttpStreamServer {
             conn.soTimeout = 30_000
             conn.tcpNoDelay = true
             val input = BufferedInputStream(conn.getInputStream(), 8192)
-            val output = BufferedOutputStream(conn.getOutputStream(), STREAM_CHUNK_SIZE)
+            val output = BufferedOutputStream(conn.getOutputStream(), OUTPUT_BUFFER_SIZE)
 
             val requestLine = readAsciiLine(input) ?: return
             val parts = requestLine.split(' ')
@@ -277,7 +277,13 @@ internal class SmbHttpStreamServer {
             output.write(responseHeaders.toByteArray(Charsets.US_ASCII))
             output.flush()
 
-            val buffer = ByteArray(STREAM_CHUNK_SIZE)
+            val isSmallOrAsset = contentLength <= SMALL_ASSET_THRESHOLD_BYTES ||
+                stream.mimeType.startsWith("image/") ||
+                stream.mimeType.startsWith("text/") ||
+                stream.mimeType.startsWith("application/x-subrip")
+            val maxChunk = if (isSmallOrAsset) SMALL_STREAM_CHUNK_SIZE else STREAM_CHUNK_SIZE
+            val bufferSize = minOf(contentLength, maxChunk.toLong()).toInt().coerceAtLeast(1)
+            val buffer = ByteArray(bufferSize)
             var offset = range.start
             var remaining = contentLength
             try {
@@ -359,6 +365,10 @@ internal class SmbHttpStreamServer {
     }
 
     companion object {
+        private const val MAX_WORKER_THREADS = 8
+        private const val OUTPUT_BUFFER_SIZE = 16 * 1024
+        private const val SMALL_STREAM_CHUNK_SIZE = 64 * 1024
+        private const val SMALL_ASSET_THRESHOLD_BYTES = 1024L * 1024L
         private const val STREAM_CHUNK_SIZE = 256 * 1024
         private const val MAX_HEADER_LINE_LENGTH = 8192
         private const val MAX_HEADER_COUNT = 100

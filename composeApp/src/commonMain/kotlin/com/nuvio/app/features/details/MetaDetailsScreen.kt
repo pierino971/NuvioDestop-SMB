@@ -150,6 +150,9 @@ import com.nuvio.app.features.details.components.TabletDetailHero
 import com.nuvio.app.features.details.components.TrailerPlayerPopup
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.mdblist.MdbListSettingsRepository
+import com.nuvio.app.features.favorites.FavoritesRepository
+import com.nuvio.app.features.favorites.isFavoriteSupportedType
+import com.nuvio.app.features.favorites.toFavoriteItem
 import com.nuvio.app.features.library.LibraryRepository
 import com.nuvio.app.features.library.PendingTrackingMembershipRemoval
 import com.nuvio.app.features.library.TrackingMembershipRemovalConfirmationHost
@@ -276,6 +279,10 @@ fun MetaDetailsScreen(
     val libraryUiState by remember {
         LibraryRepository.ensureLoaded()
         LibraryRepository.uiState
+    }.collectAsStateWithLifecycle()
+    val favoritesUiState by remember {
+        FavoritesRepository.ensureLoaded()
+        FavoritesRepository.uiState
     }.collectAsStateWithLifecycle()
     val watchedUiState by remember {
         WatchedRepository.ensureLoaded()
@@ -565,6 +572,44 @@ fun MetaDetailsScreen(
                     meta.type,
                 ) {
                     LibraryRepository.isSaved(meta.id, meta.type)
+                }
+                val canFavorite = remember(meta.type) { isFavoriteSupportedType(meta.type) }
+                val savedLibraryMeta = remember(libraryUiState.items, meta.id) {
+                    LibraryRepository.savedItem(meta.id)
+                }
+                val resolvedFavoriteImdbId = meta.imdbId ?: savedLibraryMeta?.imdbId
+                val resolvedFavoriteTmdbId = savedLibraryMeta?.tmdbId
+                val isFavorite = remember(
+                    favoritesUiState.items,
+                    meta.id,
+                    meta.type,
+                    resolvedFavoriteImdbId,
+                    resolvedFavoriteTmdbId,
+                ) {
+                    canFavorite && FavoritesRepository.isFavorite(
+                        id = meta.id,
+                        type = meta.type,
+                        imdbId = resolvedFavoriteImdbId,
+                        tmdbId = resolvedFavoriteTmdbId,
+                    )
+                }
+                val favoriteAddedMessage = stringResource(Res.string.favorites_added_toast)
+                val favoriteRemovedMessage = stringResource(Res.string.favorites_removed_toast)
+                val toggleFavorite = remember(
+                    meta,
+                    resolvedFavoriteImdbId,
+                    resolvedFavoriteTmdbId,
+                    favoriteAddedMessage,
+                    favoriteRemovedMessage,
+                ) {
+                    {
+                        val favoriteItem = meta.toFavoriteItem(
+                            favoritedAtEpochMs = 0L,
+                            tmdbId = resolvedFavoriteTmdbId,
+                        ).copy(imdbId = resolvedFavoriteImdbId ?: meta.imdbId)
+                        val added = FavoritesRepository.toggle(favoriteItem)
+                        NuvioToastController.show(if (added) favoriteAddedMessage else favoriteRemovedMessage)
+                    }
                 }
                 val isWatched = remember(watchedUiState.watchedKeys, fullyWatchedSeriesKeys, metaPreview) {
                     WatchingState.isPosterWatched(
@@ -1356,6 +1401,7 @@ fun MetaDetailsScreen(
                                             isPrimaryPlayEnabled = isPrimaryPlayEnabled,
                                             isSaved = isSaved,
                                             isWatched = isWatched,
+                                            isFavorite = isFavorite,
                                             onHeightChanged = { heroHeightPx.intValue = it },
                                             heroTrailerSourceUrl = heroTrailerSourceUrl,
                                             heroTrailerReady = heroTrailerReady,
@@ -1372,6 +1418,7 @@ fun MetaDetailsScreen(
                                             onWatchedClick = toggleWatched,
                                             onSaveClick = toggleSaved,
                                             onSaveLongClick = openLibraryListPicker,
+                                            onFavoriteClick = if (canFavorite) toggleFavorite else null,
                                         )
                                     }
                                     configuredMetaSectionItems(
@@ -1389,6 +1436,7 @@ fun MetaDetailsScreen(
                                         isPrimaryPlayEnabled = isPrimaryPlayEnabled,
                                         isSaved = isSaved,
                                         isWatched = isWatched,
+                                        isFavorite = isFavorite,
                                         onPrimaryPlayClick = onPrimaryPlayClick,
                                         onShuffleClick = if (showShuffleButton) ({
                                             if (shuffleSettings.enabled) saveShuffle(shuffleSettings.copy(enabled = false)) else showShuffle = true
@@ -1398,6 +1446,7 @@ fun MetaDetailsScreen(
                                         onSaveClick = toggleSaved,
                                         onSaveLongClick = openLibraryListPicker,
                                         onWatchedClick = toggleWatched,
+                                        onFavoriteClick = if (canFavorite) toggleFavorite else null,
                                         showManualPlayOption = showManualPlayOption,
                                         preferredEpisodeSeasonNumber = seriesAction?.seasonNumber,
                                         preferredEpisodeNumber = seriesAction?.episodeNumber,
@@ -1492,6 +1541,7 @@ fun MetaDetailsScreen(
                                                             playEnabled = isPrimaryPlayEnabled,
                                                             isSaved = isSaved,
                                                             isWatched = isWatched,
+                                                            isFavorite = isFavorite,
                                                             isTablet = true,
                                                             shuffleEnabled = shuffleSettings.enabled,
                                                             primaryFocusRequester = detailPrimaryFocusRequester,
@@ -1502,6 +1552,7 @@ fun MetaDetailsScreen(
                                                             onWatchedClick = toggleWatched,
                                                             onSaveClick = toggleSaved,
                                                             onSaveLongClick = openLibraryListPicker,
+                                                            onFavoriteClick = if (canFavorite) toggleFavorite else null,
                                                         )
                                                     }
                                                 } else {
@@ -1564,6 +1615,7 @@ fun MetaDetailsScreen(
                                         isPrimaryPlayEnabled = isPrimaryPlayEnabled,
                                         isSaved = isSaved,
                                         isWatched = isWatched,
+                                        isFavorite = isFavorite,
                                         primaryActionFocusRequester = detailPrimaryFocusRequester,
                                         onPrimaryActionFocusAttached = { primaryActionsAttached = it },
                                         onShuffleClick = if (showShuffleButton) ({
@@ -1575,6 +1627,7 @@ fun MetaDetailsScreen(
                                         onSaveClick = toggleSaved,
                                         onSaveLongClick = openLibraryListPicker,
                                         onWatchedClick = toggleWatched,
+                                        onFavoriteClick = if (canFavorite) toggleFavorite else null,
                                         showManualPlayOption = showManualPlayOption,
                                         preferredEpisodeSeasonNumber = seriesAction?.seasonNumber,
                                         preferredEpisodeNumber = seriesAction?.episodeNumber,
@@ -2305,6 +2358,7 @@ private fun LazyListScope.configuredMetaSectionItems(
     isPrimaryPlayEnabled: Boolean,
     isSaved: Boolean,
     isWatched: Boolean,
+    isFavorite: Boolean = false,
     primaryActionFocusRequester: FocusRequester? = null,
     onPrimaryActionFocusAttached: ((Boolean) -> Unit)? = null,
     onPrimaryPlayClick: () -> Unit,
@@ -2314,6 +2368,7 @@ private fun LazyListScope.configuredMetaSectionItems(
     onSaveClick: () -> Unit,
     onSaveLongClick: (() -> Unit)?,
     onWatchedClick: () -> Unit,
+    onFavoriteClick: (() -> Unit)? = null,
     showManualPlayOption: Boolean,
     preferredEpisodeSeasonNumber: Int?,
     preferredEpisodeNumber: Int?,
@@ -2392,6 +2447,7 @@ private fun LazyListScope.configuredMetaSectionItems(
                     isPrimaryPlayEnabled = isPrimaryPlayEnabled,
                     isSaved = isSaved,
                     isWatched = isWatched,
+                    isFavorite = isFavorite,
                     primaryActionFocusRequester = primaryActionFocusRequester,
                     onPrimaryActionFocusAttached = onPrimaryActionFocusAttached,
                     onPrimaryPlayClick = onPrimaryPlayClick,
@@ -2401,6 +2457,7 @@ private fun LazyListScope.configuredMetaSectionItems(
                     onSaveClick = onSaveClick,
                     onSaveLongClick = onSaveLongClick,
                     onWatchedClick = onWatchedClick,
+                    onFavoriteClick = onFavoriteClick,
                     showManualPlayOption = showManualPlayOption,
                     preferredEpisodeSeasonNumber = preferredEpisodeSeasonNumber,
                     preferredEpisodeNumber = preferredEpisodeNumber,
@@ -2623,6 +2680,7 @@ private fun ConfiguredMetaSections(
     isPrimaryPlayEnabled: Boolean,
     isSaved: Boolean,
     isWatched: Boolean,
+    isFavorite: Boolean = false,
     primaryActionFocusRequester: FocusRequester? = null,
     onPrimaryActionFocusAttached: ((Boolean) -> Unit)? = null,
     onPrimaryPlayClick: () -> Unit,
@@ -2632,6 +2690,7 @@ private fun ConfiguredMetaSections(
     onSaveClick: () -> Unit,
     onSaveLongClick: (() -> Unit)?,
     onWatchedClick: () -> Unit,
+    onFavoriteClick: (() -> Unit)? = null,
     showManualPlayOption: Boolean,
     preferredEpisodeSeasonNumber: Int?,
     preferredEpisodeNumber: Int?,
@@ -2693,6 +2752,7 @@ private fun ConfiguredMetaSections(
                     playEnabled = isPrimaryPlayEnabled,
                     isSaved = isSaved,
                     isWatched = isWatched,
+                    isFavorite = isFavorite,
                     isTablet = isTablet,
                     shuffleEnabled = shuffleEnabled,
                     primaryFocusRequester = primaryActionFocusRequester,
@@ -2703,6 +2763,7 @@ private fun ConfiguredMetaSections(
                     onWatchedClick = onWatchedClick,
                     onSaveClick = onSaveClick,
                     onSaveLongClick = onSaveLongClick,
+                    onFavoriteClick = onFavoriteClick,
                 )
             }
             MetaScreenSectionKey.OVERVIEW -> {

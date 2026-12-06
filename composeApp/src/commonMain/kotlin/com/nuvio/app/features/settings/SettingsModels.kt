@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.ImportExport
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Link
@@ -104,6 +105,11 @@ internal enum class SettingsPage(
     ),
     MariaDbSync(
         titleRes = Res.string.compose_settings_page_mariadb,
+        category = SettingsCategory.You,
+        parentPage = Root,
+    ),
+    BackupTransfer(
+        titleRes = Res.string.compose_settings_page_backup_transfer,
         category = SettingsCategory.You,
         parentPage = Root,
     ),
@@ -286,6 +292,7 @@ internal val SettingsPage.icon: ImageVector
         SettingsPage.Root -> Icons.Rounded.Settings
         SettingsPage.Account -> Icons.Default.Person
         SettingsPage.MariaDbSync -> Icons.Default.Storage
+        SettingsPage.BackupTransfer -> Icons.Default.ImportExport
         SettingsPage.SupportersContributors -> Icons.Default.Favorite
         SettingsPage.LicensesAttributions -> Icons.Default.Info
         SettingsPage.Playback -> Icons.Rounded.PlayArrow

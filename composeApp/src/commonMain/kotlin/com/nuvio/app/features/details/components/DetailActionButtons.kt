@@ -24,6 +24,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -40,6 +42,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -56,9 +59,11 @@ import com.nuvio.app.core.ui.backdropControlColor
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_play
 import nuvio.composeapp.generated.resources.details_actions_menu_label
+import nuvio.composeapp.generated.resources.hero_add_to_favorites
 import nuvio.composeapp.generated.resources.hero_add_to_library
 import nuvio.composeapp.generated.resources.hero_mark_unwatched
 import nuvio.composeapp.generated.resources.hero_mark_watched
+import nuvio.composeapp.generated.resources.hero_remove_from_favorites
 import nuvio.composeapp.generated.resources.hero_remove_from_library
 import nuvio.composeapp.generated.resources.playback_unavailable
 import nuvio.composeapp.generated.resources.random_episode_title
@@ -79,6 +84,7 @@ fun DetailActionButtons(
     modifier: Modifier = Modifier,
     playLabel: String = stringResource(Res.string.action_play),
     playEnabled: Boolean = true,
+    favoriteAction: DetailSecondaryAction? = null,
     pinnedAction: DetailSecondaryAction? = null,
     secondaryActions: List<DetailSecondaryAction> = emptyList(),
     actionsMenuLabel: String = stringResource(Res.string.details_actions_menu_label),
@@ -172,6 +178,22 @@ fun DetailActionButtons(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+
+            if (favoriteAction != null) {
+                Spacer(modifier = Modifier.width(12.dp))
+                DetailIconAction(
+                    label = favoriteAction.label,
+                    icon = favoriteAction.icon,
+                    active = favoriteAction.isActive,
+                    progress = 1f,
+                    size = iconButtonSize,
+                    activeContentTint = FavoriteHeartTint,
+                    onClick = {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                        favoriteAction.onClick()
+                    },
+                )
             }
 
             if (pinnedAction != null) {
@@ -276,6 +298,7 @@ fun DetailActions(
     playEnabled: Boolean,
     isSaved: Boolean,
     isWatched: Boolean,
+    isFavorite: Boolean = false,
     isTablet: Boolean,
     shuffleEnabled: Boolean,
     primaryFocusRequester: FocusRequester? = null,
@@ -286,7 +309,16 @@ fun DetailActions(
     onWatchedClick: () -> Unit,
     onSaveClick: () -> Unit,
     onSaveLongClick: (() -> Unit)?,
+    onFavoriteClick: (() -> Unit)? = null,
 ) {
+    val favoriteAction = onFavoriteClick?.let { onClick ->
+        DetailSecondaryAction(
+            label = stringResource(if (isFavorite) Res.string.hero_remove_from_favorites else Res.string.hero_add_to_favorites),
+            icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+            isActive = isFavorite,
+            onClick = onClick,
+        )
+    }
     val shuffleAction = onShuffleClick?.let { onClick ->
         DetailSecondaryAction(
             label = stringResource(if (shuffleEnabled) Res.string.shuffle_stop else Res.string.random_episode_title),
@@ -298,6 +330,7 @@ fun DetailActions(
     DetailActionButtons(
         playLabel = if (playEnabled) playLabel else stringResource(Res.string.playback_unavailable),
         playEnabled = playEnabled,
+        favoriteAction = favoriteAction,
         pinnedAction = shuffleAction?.takeIf { shuffleEnabled },
         secondaryActions = buildList {
             if (!shuffleEnabled) shuffleAction?.let(::add)
@@ -327,6 +360,8 @@ fun DetailActions(
     )
 }
 
+private val FavoriteHeartTint = Color(0xFFE53935)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun DetailIconAction(
@@ -337,6 +372,7 @@ internal fun DetailIconAction(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     size: Dp,
+    activeContentTint: Color? = null,
     onLongClick: (() -> Unit)? = null,
 ) {
     Surface(
@@ -355,15 +391,15 @@ internal fun DetailIconAction(
             )
             .secondaryClick(onLongClick),
         shape = CircleShape,
-        color = if (active) {
+        color = if (active && activeContentTint == null) {
             MaterialTheme.colorScheme.onBackground
         } else {
             backdropControlColor(MaterialTheme.colorScheme.surfaceVariant)
         },
-        contentColor = if (active) {
-            MaterialTheme.colorScheme.background
-        } else {
-            MaterialTheme.colorScheme.onSurface
+        contentColor = when {
+            active && activeContentTint != null -> activeContentTint
+            active -> MaterialTheme.colorScheme.background
+            else -> MaterialTheme.colorScheme.onSurface
         },
         tonalElevation = 6.dp,
     ) {

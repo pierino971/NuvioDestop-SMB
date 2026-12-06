@@ -7,6 +7,7 @@ import com.nuvio.app.features.addons.AddonRepository
 import com.nuvio.app.features.collection.Collection
 import com.nuvio.app.features.collection.CollectionRepository
 import com.nuvio.app.features.collection.CollectionSyncService
+import com.nuvio.app.features.favorites.FavoritesRepository
 import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.library.LibraryRepository
 import com.nuvio.app.features.library.libraryItemKey
@@ -56,6 +57,7 @@ internal object MariaDbSyncRepository {
 
     private const val KEY_PROFILE_SETTINGS_BLOB = "profile_settings_blob"
     private const val KEY_HOME_CATALOG_SETTINGS = "home_catalog_settings"
+    private const val KEY_FAVORITES_V1 = "favorites_v1"
     private const val KEY_COLLECTIONS_LIST = "collections_list"
     private const val KEY_ADDONS_LIST = "addons_list"
     private const val AUTO_PUSH_DEBOUNCE_MS = 1800L
@@ -268,7 +270,8 @@ internal object MariaDbSyncRepository {
         if (autoObserveJob?.isActive == true) return
         autoObserveJob = scope.launch {
             merge(
-                LibraryRepository.uiState.drop(1).map { Unit },
+                LibraryRepository.localMutationEvents,
+                FavoritesRepository.localMutationEvents,
                 WatchProgressRepository.uiState.drop(1).map { Unit },
                 WatchedRepository.uiState.drop(1).map { Unit },
                 AddonRepository.uiState.drop(1).map { Unit },
@@ -355,6 +358,9 @@ internal object MariaDbSyncRepository {
                     HomeCatalogSettingsSyncService.applyFromMariaDb(homeRow.payloadJson)
                 }
             }
+            settingsRows.firstOrNull { it.itemKey == KEY_FAVORITES_V1 }?.let { favoritesRow ->
+                FavoritesRepository.mergeFromMariaDbJson(profileId, favoritesRow.payloadJson)
+            }
             pushEntities += MariaDbEntityDto(
                 category = CATEGORY_SETTINGS,
                 profileId = profileId,
@@ -367,6 +373,13 @@ internal object MariaDbSyncRepository {
                 profileId = profileId,
                 itemKey = KEY_HOME_CATALOG_SETTINGS,
                 payloadJson = HomeCatalogSettingsSyncService.exportForMariaDb(),
+                updatedAt = nowMs,
+            )
+            pushEntities += MariaDbEntityDto(
+                category = CATEGORY_SETTINGS,
+                profileId = profileId,
+                itemKey = KEY_FAVORITES_V1,
+                payloadJson = FavoritesRepository.exportForMariaDbJson(profileId),
                 updatedAt = nowMs,
             )
 
@@ -572,6 +585,13 @@ internal object MariaDbSyncRepository {
             profileId = profileId,
             itemKey = KEY_HOME_CATALOG_SETTINGS,
             payloadJson = HomeCatalogSettingsSyncService.exportForMariaDb(),
+            updatedAt = nowMs,
+        )
+        entities += MariaDbEntityDto(
+            category = CATEGORY_SETTINGS,
+            profileId = profileId,
+            itemKey = KEY_FAVORITES_V1,
+            payloadJson = FavoritesRepository.exportForMariaDbJson(profileId),
             updatedAt = nowMs,
         )
         entities += MariaDbEntityDto(

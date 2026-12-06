@@ -1,5 +1,8 @@
 package com.nuvio.app.features.servers.smb
 
+import kotlinx.serialization.Serializable
+
+@Serializable
 internal data class ParsedNfoMetadata(
     val title: String? = null,
     val originalTitle: String? = null,

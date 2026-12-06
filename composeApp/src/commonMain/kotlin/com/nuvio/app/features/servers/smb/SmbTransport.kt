@@ -55,5 +55,7 @@ internal expect object SmbPlatformBackend {
 internal expect object SmbIndexStorage {
     fun read(connectionId: String): String?
     fun write(connectionId: String, value: String?)
+    fun readIndex(connectionId: String, json: kotlinx.serialization.json.Json): SmbConnectionIndex?
+    fun writeIndex(connectionId: String, index: SmbConnectionIndex?, json: kotlinx.serialization.json.Json)
     fun clearAll()
 }

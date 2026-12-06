@@ -16,24 +16,30 @@ internal data class StoredLibraryPayload(
 )
 
 internal object LibraryStoragePayloadCodec {
-    private val json = Json {
+    internal val json = Json {
         ignoreUnknownKeys = true
-        encodeDefaults = true
+        encodeDefaults = false
     }
 
     fun decode(payload: String): StoredLibraryPayload =
-        runCatching {
+        try {
             json.decodeFromString<StoredLibraryPayload>(payload)
-        }.getOrDefault(StoredLibraryPayload())
+        } catch (_: Throwable) {
+            StoredLibraryPayload()
+        }
+
+    fun toStoredPayload(snapshot: LibraryLocalSnapshot): StoredLibraryPayload =
+        StoredLibraryPayload(
+            items = snapshot.items.sortedByDescending(LibraryItem::savedAtEpochMs),
+            deltaCursorEventId = snapshot.deltaCursorEventId,
+            deltaInitialized = snapshot.deltaInitialized,
+            pendingUpsertKeys = snapshot.pendingUpsertKeys,
+            pendingDeleteKeys = snapshot.pendingDeleteKeys,
+        )
+
+    fun encode(payload: StoredLibraryPayload): String =
+        json.encodeToString(payload)
 
     fun encode(snapshot: LibraryLocalSnapshot): String =
-        json.encodeToString(
-            StoredLibraryPayload(
-                items = snapshot.items.sortedByDescending(LibraryItem::savedAtEpochMs),
-                deltaCursorEventId = snapshot.deltaCursorEventId,
-                deltaInitialized = snapshot.deltaInitialized,
-                pendingUpsertKeys = snapshot.pendingUpsertKeys,
-                pendingDeleteKeys = snapshot.pendingDeleteKeys,
-            ),
-        )
+        encode(toStoredPayload(snapshot))
 }

@@ -263,13 +263,37 @@ internal class TailnetPeerProvider(
             return
         }
         val movies = mutableListOf<ServerTitle>()
-        val mergedSeries = mutableListOf<Pair<SmbExternalIds, ServerTitle>>()
+        val mergedSeries = ArrayList<Pair<SmbExternalIds, ServerTitle>>()
+        val byTmdb = HashMap<Long, MutableList<Int>>()
+        val byTvdb = HashMap<Long, MutableList<Int>>()
+        val byImdb = HashMap<String, MutableList<Int>>()
+        val byTitle = HashMap<String, MutableList<Int>>()
         val seenMovies = mutableSetOf<String>()
         fun metadataRichness(title: ServerTitle): Int =
             (if (title.externalIds.tmdb != null) 4 else 0) +
                 (if (!title.externalIds.imdb.isNullOrBlank()) 2 else 0) +
                 (if (!title.preview.poster.isNullOrBlank()) 2 else 0) +
                 (if (!title.preview.description.isNullOrBlank()) 1 else 0)
+
+        fun indexSeries(idx: Int, ids: SmbExternalIds, titleName: String) {
+            ids.tmdb?.let { id ->
+                val list = byTmdb.getOrPut(id) { mutableListOf() }
+                if (idx !in list) list += idx
+            }
+            ids.tvdb?.let { id ->
+                val list = byTvdb.getOrPut(id) { mutableListOf() }
+                if (idx !in list) list += idx
+            }
+            ids.imdb?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let { id ->
+                val list = byImdb.getOrPut(id) { mutableListOf() }
+                if (idx !in list) list += idx
+            }
+            val norm = SmbFilenameParser.normalizeSeriesTitleKey(titleName)
+            if (norm.isNotEmpty()) {
+                val list = byTitle.getOrPut(norm) { mutableListOf() }
+                if (idx !in list) list += idx
+            }
+        }
 
         for (title in allTitles) {
             val year = title.preview.releaseInfo?.toIntOrNull()
@@ -279,24 +303,46 @@ internal class TailnetPeerProvider(
                 tvdb = title.externalIds.tvdb?.toLongOrNull(),
             )
             if (title.preview.type == ServerMediaKind.SERIES.contentType) {
-                val matchIdx = mergedSeries.indexOfFirst { (exIds, exTitle) ->
-                    smbSeriesCanMerge(
-                        aIds = exIds,
-                        aTitle = exTitle.preview.name,
-                        aYear = exTitle.preview.releaseInfo?.toIntOrNull(),
-                        aSeasons = emptySet(),
-                        bIds = smbIds,
-                        bTitle = title.preview.name,
-                        bYear = year,
-                        bSeasons = emptySet(),
-                    )
+                val normTitle = SmbFilenameParser.normalizeSeriesTitleKey(title.preview.name)
+                var matchIdx = Int.MAX_VALUE
+                fun consider(candidates: List<Int>?) {
+                    if (candidates == null) return
+                    for (idx in candidates) {
+                        if (idx >= matchIdx) continue
+                        val (exIds, exTitle) = mergedSeries[idx]
+                        if (smbSeriesCanMerge(
+                                aIds = exIds,
+                                aTitle = exTitle.preview.name,
+                                aYear = exTitle.preview.releaseInfo?.toIntOrNull(),
+                                aSeasons = emptySet(),
+                                bIds = smbIds,
+                                bTitle = title.preview.name,
+                                bYear = year,
+                                bSeasons = emptySet(),
+                            )
+                        ) {
+                            matchIdx = idx
+                        }
+                    }
                 }
-                if (matchIdx < 0) {
+                smbIds.tmdb?.let { consider(byTmdb[it]) }
+                smbIds.tvdb?.let { consider(byTvdb[it]) }
+                smbIds.imdb?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let { consider(byImdb[it]) }
+                if (normTitle.isNotEmpty()) consider(byTitle[normTitle])
+
+                if (matchIdx == Int.MAX_VALUE) {
+                    val newIdx = mergedSeries.size
                     mergedSeries += smbIds to title
+                    indexSeries(newIdx, smbIds, title.preview.name)
                 } else {
                     val (exIds, exTitle) = mergedSeries[matchIdx]
+                    val mergedIds = smbIds.mergeMissing(exIds)
                     if (metadataRichness(title) > metadataRichness(exTitle)) {
-                        mergedSeries[matchIdx] = smbIds.mergeMissing(exIds) to title
+                        mergedSeries[matchIdx] = mergedIds to title
+                        indexSeries(matchIdx, mergedIds, title.preview.name)
+                    } else if (mergedIds != exIds) {
+                        mergedSeries[matchIdx] = mergedIds to exTitle
+                        indexSeries(matchIdx, mergedIds, exTitle.preview.name)
                     }
                 }
             } else {
@@ -316,7 +362,7 @@ internal class TailnetPeerProvider(
                 poster = p.poster,
                 banner = p.banner,
                 logo = p.logo,
-                description = p.description,
+                description = null,
                 releaseInfo = p.releaseInfo,
                 imdbRating = p.imdbRating,
                 genres = p.genres,

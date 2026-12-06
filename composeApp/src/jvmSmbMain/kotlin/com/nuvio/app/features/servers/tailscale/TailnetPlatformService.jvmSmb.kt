@@ -16,6 +16,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -46,6 +47,7 @@ internal actual object TailnetPlatformService {
     private var lastDiscoveryProbeAtMs: Long = 0L
 
     private const val PEER_REFRESH_INTERVAL_MS = 15_000L
+    private const val LOCAL_SMB_CHANGE_DEBOUNCE_MS = 500L
 
     actual fun extraProviders(): List<ServerProvider> = listOf(TailnetPeerProvider.shared)
 
@@ -108,7 +110,7 @@ internal actual object TailnetPlatformService {
     actual fun onLocalSmbChanged() {
         if (lastUiState?.state == TailscaleConnectionState.CONNECTED) {
             lastRegisteredSignature = null
-            scheduleHostRegistration(forceRestart = true)
+            scheduleHostRegistration(forceRestart = true, debounceMs = LOCAL_SMB_CHANGE_DEBOUNCE_MS)
         }
     }
 
@@ -144,7 +146,7 @@ internal actual object TailnetPlatformService {
         }
     }
 
-    private fun scheduleHostRegistration(forceRestart: Boolean) {
+    private fun scheduleHostRegistration(forceRestart: Boolean, debounceMs: Long = 0L) {
         val client = lastBridgeClient ?: return
         if (!forceRestart && registerJob?.isActive == true) return
         if (!forceRestart && lastRegisteredSignature != null) return
@@ -152,6 +154,9 @@ internal actual object TailnetPlatformService {
             registerJob?.cancel()
         }
         registerJob = scope.launch(Dispatchers.IO) {
+            if (debounceMs > 0L) {
+                delay(debounceMs)
+            }
             runCatching {
                 ServerRepository.ensureLoaded()
                 val port = NuvioTailnetHostServer.shared.ensureStarted()

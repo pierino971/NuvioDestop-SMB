@@ -4,6 +4,7 @@ package com.nuvio.app.features.servers.smb
 
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.serialization.json.Json
 import platform.Foundation.NSCachesDirectory
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSHomeDirectory
@@ -63,6 +64,23 @@ internal actual object SmbIndexStorage {
                 NSUTF8StringEncoding,
                 null,
             )
+        }
+    }
+
+    actual fun readIndex(connectionId: String, json: Json): SmbConnectionIndex? {
+        val raw = read(connectionId) ?: return null
+        return runCatching { json.decodeFromString(SmbConnectionIndex.serializer(), raw) }
+            .onFailure { write(connectionId, null) }
+            .getOrNull()
+    }
+
+    actual fun writeIndex(connectionId: String, index: SmbConnectionIndex?, json: Json) {
+        if (index == null) {
+            write(connectionId, null)
+            return
+        }
+        runCatching {
+            write(connectionId, json.encodeToString(SmbConnectionIndex.serializer(), index))
         }
     }
 
