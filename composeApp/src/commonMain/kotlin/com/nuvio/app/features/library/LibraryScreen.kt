@@ -2204,8 +2204,10 @@ private class LibraryDisintegrationHolder {
             val sorted = list.sortedBy { it.index }
             val entries = sorted.map { ex ->
                 LibraryDisplayEntry(librarySectionItemKey(type, ex.item), ex.item, section = null, exiting = true)
+            }.distinctBy { it.globalKey }
+            if (entries.isNotEmpty()) {
+                result += LibraryDisplaySection(null, type, sorted.first().sectionTitle, entries)
             }
-            result += LibraryDisplaySection(null, type, sorted.first().sectionTitle, entries)
         }
 
         return result

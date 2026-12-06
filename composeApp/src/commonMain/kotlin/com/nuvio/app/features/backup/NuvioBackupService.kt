@@ -140,6 +140,9 @@ internal object NuvioBackupService {
             ?.filterNot { it.providerId == TAILNET_PEER_PROVIDER_ID }
         if (incomingServers != null) {
             val currentConnections = connectionsProvider()
+            val preImportTokensByConnId = currentConnections
+                .filterNot { it.providerId == TAILNET_PEER_PROVIDER_ID }
+                .associate { conn -> conn.id to tokenProvider(conn.id) }
             if (replace) {
                 currentConnections
                     .filterNot { it.providerId == TAILNET_PEER_PROVIDER_ID }
@@ -148,12 +151,18 @@ internal object NuvioBackupService {
             val existingAfterReplace = if (replace) emptyList() else currentConnections
             val usedIds = existingAfterReplace.mapTo(mutableSetOf()) { it.id }
 
+            fun findMatchingConnection(
+                candidates: List<ServerConnection>,
+                entry: NuvioBackupServerEntry,
+            ): ServerConnection? = candidates.firstOrNull { conn ->
+                conn.providerId == entry.providerId &&
+                    ((conn.remoteServerId == entry.remoteServerId && conn.remoteUserId == entry.remoteUserId) ||
+                        (conn.address.equals(entry.address, ignoreCase = true) && conn.remoteUserId == entry.remoteUserId))
+            }
+
             for (entry in incomingServers) {
-                val match = existingAfterReplace.firstOrNull { conn ->
-                    conn.providerId == entry.providerId &&
-                        ((conn.remoteServerId == entry.remoteServerId && conn.remoteUserId == entry.remoteUserId) ||
-                            (conn.address.equals(entry.address, ignoreCase = true) && conn.remoteUserId == entry.remoteUserId))
-                }
+                val match = findMatchingConnection(existingAfterReplace, entry)
+                val preImportMatch = match ?: findMatchingConnection(currentConnections, entry)
                 val targetId = when {
                     match != null -> match.id
                     entry.originalConnectionId.isNotBlank() && entry.originalConnectionId !in usedIds ->
@@ -162,9 +171,10 @@ internal object NuvioBackupService {
                 }
                 usedIds += targetId
                 val credentialRef = match?.credentialRef ?: generateId("k", emptySet())
+                val preservedToken = preImportMatch?.let { preImportTokensByConnId[it.id] }
                 val resolvedToken = when {
                     entry.token != null -> entry.token
-                    match != null -> tokenProvider(match.id).orEmpty()
+                    !preservedToken.isNullOrEmpty() -> preservedToken
                     entry.providerId == SmbProvider.ID && entry.remoteUserId.equals("guest", ignoreCase = true) ->
                         SmbCredentials(guest = true).encode()
                     else -> ""

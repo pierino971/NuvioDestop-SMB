@@ -105,8 +105,9 @@ class NuvioBackupServiceTest {
         assertTrue(withCredsPayload.includesCredentials)
         assertNotNull(withCredsPayload.mediaServers!!.single().token)
 
-        // Codec round-trip & invalid JSON rejection
+        // Codec round-trip, explicit version field & invalid JSON rejection
         val encoded = NuvioBackupCodec.encode(withCredsPayload)
+        assertTrue("\"version\": 1" in encoded, "Exported backup JSON must explicitly include version field")
         val decoded = NuvioBackupCodec.decode(encoded)
         assertEquals(withCredsPayload, decoded)
         assertNull(NuvioBackupCodec.decode("not valid json"))
@@ -257,6 +258,11 @@ class NuvioBackupServiceTest {
         assertTrue(importedLibraryReplace)
         assertTrue(importedFavoritesReplace)
         assertEquals(1, replaceSummary.serversImported)
+        assertEquals(
+            "existing-secret-token",
+            targetTokens[targetConnections.single().id],
+            "Replace import without credentials must still preserve existing local credential for matching server",
+        )
         assertEquals(listOf("https://imported.example/manifest.json"), currentAddons.map { it.manifestUrl })
     }
 }

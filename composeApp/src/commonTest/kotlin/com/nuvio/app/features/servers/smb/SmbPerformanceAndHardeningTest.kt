@@ -334,6 +334,20 @@ class SmbPerformanceAndHardeningTest {
         val durableMutation = state.replaceServerConnectionItems("c1", listOf(renamedItem))
         assertEquals(1, durableMutation.affectedCount)
         assertTrue(durableMutation.needsPersist)
+
+        // Interleaved ephemeral rotation on another connection advances revision but keeps token current
+        // so an in-flight persist of durableMutation is NOT silently dropped!
+        val ephemeralMutation = state.replaceServerConnectionItems(
+            "c1",
+            listOf(renamedItem.copy(poster = "http://127.0.0.1:53000/smb/cccc3333/poster.jpg")),
+        )
+        assertFalse(ephemeralMutation.needsPersist)
+        assertFalse(state.isCurrent(durableMutation.snapshot))
+        assertTrue(state.isCurrent(durableMutation.snapshot.token))
+
+        // Resetting/wiping state invalidates the token so stale persists cannot resurrect wiped data
+        state.reset()
+        assertFalse(state.isCurrent(durableMutation.snapshot.token))
     }
 
     @Test

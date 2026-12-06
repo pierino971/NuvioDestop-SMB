@@ -2,6 +2,7 @@ package com.nuvio.app.features.library
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import co.touchlab.kermit.Logger
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.decodeFromStream
@@ -19,19 +20,22 @@ internal actual object LibraryStorage {
 
     private val log = Logger.withTag("LibraryStorage")
     private val lock = Any()
+    private var appContext: Context? = null
     private var rootDir: File? = null
     private var legacyPreferences: SharedPreferences? = null
 
     fun initialize(context: Context) {
         synchronized(lock) {
             val appCtx = context.applicationContext
+            appContext = appCtx
             rootDir = File(appCtx.filesDir, "library")
-            legacyPreferences = appCtx.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
+            legacyPreferences = null
         }
     }
 
     internal fun initializeForDirectory(directory: File) {
         synchronized(lock) {
+            appContext = null
             rootDir = directory
             legacyPreferences = null
         }
@@ -94,18 +98,23 @@ internal actual object LibraryStorage {
         val legacyRaw = loadAndMigrateLegacyRaw(profileId)?.trim().orEmpty()
         if (legacyRaw.isEmpty()) return@synchronized StoredLibraryPayload()
         val decoded = LibraryStoragePayloadCodec.decode(legacyRaw)
-        if (dir != null) {
+        val migrated = if (dir != null) {
             writeStoredPayloadLocked(dir, profileId, decoded)
+        } else {
+            false
         }
-        clearLegacyKey(profileId)
+        if (migrated) {
+            clearLegacyKey(profileId)
+        }
         decoded
     }
 
     actual fun saveStoredPayload(profileId: Int, payload: StoredLibraryPayload) {
         synchronized(lock) {
             val dir = rootDir ?: return
-            writeStoredPayloadLocked(dir, profileId, payload)
-            clearLegacyKey(profileId)
+            if (writeStoredPayloadLocked(dir, profileId, payload)) {
+                clearLegacyKey(profileId)
+            }
         }
     }
 
@@ -113,10 +122,10 @@ internal actual object LibraryStorage {
         dir: File,
         profileId: Int,
         payload: StoredLibraryPayload,
-    ) {
+    ): Boolean {
         val file = profileFile(dir, profileId)
         val temp = File(dir, "${file.name}.tmp")
-        try {
+        return try {
             if (!dir.exists()) dir.mkdirs()
             BufferedOutputStream(FileOutputStream(temp), STREAM_BUFFER_BYTES).use { stream ->
                 LibraryStoragePayloadCodec.json.encodeToStream(
@@ -127,31 +136,71 @@ internal actual object LibraryStorage {
                 stream.flush()
             }
             replaceAtomically(temp, file)
+            true
         } catch (err: Throwable) {
             log.w(err) { "Failed to persist library file for profile $profileId" }
             runCatching { temp.delete() }
+            false
+        }
+    }
+
+    private fun legacyPrefsFile(context: Context): File =
+        File(File(context.filesDir.parentFile, "shared_prefs"), "$preferencesName.xml")
+
+    private fun openLegacyPreferencesIfPresent(): SharedPreferences? {
+        legacyPreferences?.let { return it }
+        val ctx = appContext ?: return null
+        val xmlFile = legacyPrefsFile(ctx)
+        if (!xmlFile.isFile) return null
+        return try {
+            ctx.getSharedPreferences(preferencesName, Context.MODE_PRIVATE).also {
+                legacyPreferences = it
+            }
+        } catch (err: Throwable) {
+            log.w(err) { "Failed to open legacy library SharedPreferences; deleting corrupt/oversized legacy XML" }
+            deleteLegacyPreferencesLocked(ctx)
+            null
         }
     }
 
     private fun loadAndMigrateLegacyRaw(profileId: Int): String? {
-        val prefs = legacyPreferences ?: return null
+        val prefs = openLegacyPreferencesIfPresent() ?: return null
         val key = payloadKey(profileId)
         return try {
             if (!prefs.contains(key)) return null
             prefs.getString(key, null)
         } catch (err: Throwable) {
-            log.w(err) { "Failed to read legacy library SharedPreferences for profile $profileId; removing broken key" }
-            clearLegacyKey(profileId)
+            log.w(err) { "Failed to read legacy library SharedPreferences for profile $profileId; removing broken legacy store" }
+            val ctx = appContext
+            if (ctx != null) {
+                deleteLegacyPreferencesLocked(ctx)
+            } else {
+                clearLegacyKey(profileId)
+            }
             null
         }
     }
 
     private fun clearLegacyKey(profileId: Int) {
-        val prefs = legacyPreferences ?: return
+        val prefs = openLegacyPreferencesIfPresent() ?: return
         val key = payloadKey(profileId)
         runCatching {
             if (prefs.contains(key)) {
-                prefs.edit().remove(key).apply()
+                prefs.edit().remove(key).commit()
+            }
+            if (prefs.all.isEmpty()) {
+                appContext?.let(::deleteLegacyPreferencesLocked)
+            }
+        }
+    }
+
+    private fun deleteLegacyPreferencesLocked(context: Context) {
+        legacyPreferences = null
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                context.deleteSharedPreferences(preferencesName)
+            } else {
+                legacyPrefsFile(context).delete()
             }
         }
     }

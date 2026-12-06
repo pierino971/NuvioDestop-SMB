@@ -3,6 +3,7 @@ package com.nuvio.app.features.backup
 import com.nuvio.app.features.favorites.FavoriteItem
 import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.servers.ServerLibrary
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -75,11 +76,13 @@ data class BackupImportSummary(
     val remappedConnectionIds: Map<String, String> = emptyMap(),
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 internal object NuvioBackupCodec {
     private val encodeJson = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
-        encodeDefaults = false
+        encodeDefaults = true
+        explicitNulls = false
     }
 
     private val decodeJson = Json {

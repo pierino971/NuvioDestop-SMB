@@ -1,7 +1,10 @@
 package com.nuvio.app.features.settings
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -38,6 +41,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,6 +59,7 @@ import com.nuvio.app.features.backup.LocalBackupFileEntry
 import com.nuvio.app.features.backup.NuvioBackupCodec
 import com.nuvio.app.features.backup.NuvioBackupPayload
 import com.nuvio.app.features.backup.NuvioBackupService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -105,7 +111,7 @@ internal fun LazyListScope.backupTransferSettingsContent(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun BackupTransferSettingsBody(
     isTablet: Boolean,
@@ -113,6 +119,8 @@ private fun BackupTransferSettingsBody(
     val scope = rememberCoroutineScope()
     val tokens = MaterialTheme.nuvio
     val colorScheme = MaterialTheme.colorScheme
+    val previewBringIntoViewRequester = remember { BringIntoViewRequester() }
+    val previewConfirmFocusRequester = remember { FocusRequester() }
 
     var includeLibrary by rememberSaveable { mutableStateOf(true) }
     var includeFavorites by rememberSaveable { mutableStateOf(true) }
@@ -142,6 +150,13 @@ private fun BackupTransferSettingsBody(
 
     LaunchedEffect(Unit) {
         localBackups = BackupFilePlatform.listLocalBackups()
+    }
+
+    LaunchedEffect(pendingImportPayload) {
+        if (pendingImportPayload != null) {
+            runCatching { previewBringIntoViewRequester.bringIntoView() }
+            runCatching { previewConfirmFocusRequester.requestFocus() }
+        }
     }
 
     fun currentExportOptions(): BackupExportOptions = BackupExportOptions(
@@ -192,6 +207,12 @@ private fun BackupTransferSettingsBody(
                         NuvioToastController.show(msg)
                     }
                 }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                val msg = getString(Res.string.backup_export_failed, err.message ?: "Unknown error")
+                errorMessage = msg
+                NuvioToastController.show(msg)
             } finally {
                 isBusy = false
             }
@@ -227,6 +248,12 @@ private fun BackupTransferSettingsBody(
                         NuvioToastController.show(msg)
                     }
                 }
+            } catch (err: CancellationException) {
+                throw err
+            } catch (err: Throwable) {
+                val msg = getString(Res.string.backup_import_failed, err.message ?: "Unknown error")
+                errorMessage = msg
+                NuvioToastController.show(msg)
             } finally {
                 isBusy = false
             }
@@ -255,6 +282,8 @@ private fun BackupTransferSettingsBody(
                 )
                 statusMessage = msg
                 NuvioToastController.show(msg)
+            } catch (err: CancellationException) {
+                throw err
             } catch (err: Throwable) {
                 val msg = getString(Res.string.backup_import_failed, err.message ?: "Unknown error")
                 errorMessage = msg
@@ -289,7 +318,9 @@ private fun BackupTransferSettingsBody(
 
         // Import preview card (TV-remote & desktop friendly inline confirmation panel)
         pendingImportPayload?.let { preview ->
-            NuvioSurfaceCard {
+            NuvioSurfaceCard(
+                modifier = Modifier.bringIntoViewRequester(previewBringIntoViewRequester),
+            ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = stringResource(Res.string.backup_preview_title),
@@ -351,7 +382,9 @@ private fun BackupTransferSettingsBody(
                         Button(
                             onClick = { executePendingImport() },
                             enabled = !isBusy,
-                            modifier = Modifier.nuvioFocusBorder(RoundedCornerShape(20.dp)),
+                            modifier = Modifier
+                                .focusRequester(previewConfirmFocusRequester)
+                                .nuvioFocusBorder(RoundedCornerShape(20.dp)),
                         ) {
                             Text(stringResource(Res.string.backup_action_confirm_import))
                         }

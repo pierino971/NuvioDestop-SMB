@@ -11,6 +11,7 @@ import java.io.File
 import java.io.FilenameFilter
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import kotlin.coroutines.resume
 
 internal actual object BackupFilePlatform {
@@ -51,7 +52,13 @@ internal actual object BackupFilePlatform {
             Files.createDirectories(dir)
             val safeName = suggestedFileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
             val target = dir.resolve(if (safeName.endsWith(".json", ignoreCase = true)) safeName else "$safeName.json")
-            Files.writeString(target, content, Charsets.UTF_8)
+            val temp = dir.resolve("${target.fileName}.tmp")
+            Files.writeString(temp, content, Charsets.UTF_8)
+            try {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: Exception) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+            }
             BackupFileResult.Success(displayPath = target.toAbsolutePath().toString())
         }.getOrElse { err ->
             BackupFileResult.Error(err.message ?: "Unable to write backup file")
@@ -105,8 +112,15 @@ internal actual object BackupFilePlatform {
     ): File? = suspendCancellableCoroutine { cont ->
         EventQueue.invokeLater {
             try {
-                val dialog = FileDialog(null as Frame?, title, mode).apply {
-                    if (defaultFile != null) file = defaultFile
+                val owner = Frame.getFrames().firstOrNull { it.isShowing && it.isActive }
+                    ?: Frame.getFrames().firstOrNull { it.isShowing }
+                val isWindows = System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true)
+                val dialog = FileDialog(owner, title, mode).apply {
+                    if (defaultFile != null) {
+                        file = defaultFile
+                    } else if (mode == FileDialog.LOAD && isWindows) {
+                        file = "*.json"
+                    }
                     filenameFilter = FilenameFilter { _, name -> name.endsWith(".json", ignoreCase = true) }
                     isVisible = true
                 }

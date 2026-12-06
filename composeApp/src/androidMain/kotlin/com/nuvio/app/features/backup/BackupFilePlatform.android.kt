@@ -1,7 +1,6 @@
 package com.nuvio.app.features.backup
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -22,9 +21,15 @@ internal actual object BackupFilePlatform {
     private var createDocumentLauncher: ActivityResultLauncher<Intent>? = null
     private var openDocumentLauncher: ActivityResultLauncher<Intent>? = null
 
+    private sealed interface PickerOutcome {
+        data class Picked(val uri: Uri) : PickerOutcome
+        data object Cancelled : PickerOutcome
+        data object LaunchFailed : PickerOutcome
+    }
+
     private val pendingLock = Any()
-    private var pendingCreateContinuation: CancellableContinuation<Uri?>? = null
-    private var pendingOpenContinuation: CancellableContinuation<Uri?>? = null
+    private var pendingCreateContinuation: CancellableContinuation<PickerOutcome>? = null
+    private var pendingOpenContinuation: CancellableContinuation<PickerOutcome>? = null
 
     fun initialize(context: Context) {
         appContext = context.applicationContext
@@ -37,19 +42,21 @@ internal actual object BackupFilePlatform {
             ActivityResultContracts.StartActivityForResult(),
         ) { result ->
             val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
+            val outcome = if (uri != null) PickerOutcome.Picked(uri) else PickerOutcome.Cancelled
             val cont = synchronized(pendingLock) {
                 pendingCreateContinuation.also { pendingCreateContinuation = null }
             }
-            if (cont != null && cont.isActive) cont.resume(uri)
+            if (cont != null && cont.isActive) cont.resume(outcome)
         }
         openDocumentLauncher = activity.registerForActivityResult(
             ActivityResultContracts.StartActivityForResult(),
         ) { result ->
             val uri = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
+            val outcome = if (uri != null) PickerOutcome.Picked(uri) else PickerOutcome.Cancelled
             val cont = synchronized(pendingLock) {
                 pendingOpenContinuation.also { pendingOpenContinuation = null }
             }
-            if (cont != null && cont.isActive) cont.resume(uri)
+            if (cont != null && cont.isActive) cont.resume(outcome)
         }
     }
 
@@ -149,36 +156,32 @@ internal actual object BackupFilePlatform {
         if (!hasHandler) {
             return exportToLocalFolder(suggestedFileName, content)
         }
-        val uri = try {
-            withContext(Dispatchers.Main) {
-                suspendCancellableCoroutine<Uri?> { cont ->
+        val outcome = withContext(Dispatchers.Main) {
+            suspendCancellableCoroutine<PickerOutcome> { cont ->
+                synchronized(pendingLock) {
+                    pendingCreateContinuation?.cancel()
+                    pendingCreateContinuation = cont
+                }
+                cont.invokeOnCancellation {
                     synchronized(pendingLock) {
-                        pendingCreateContinuation?.cancel()
-                        pendingCreateContinuation = cont
-                    }
-                    cont.invokeOnCancellation {
-                        synchronized(pendingLock) {
-                            if (pendingCreateContinuation === cont) pendingCreateContinuation = null
-                        }
-                    }
-                    try {
-                        launcher.launch(intent)
-                    } catch (err: ActivityNotFoundException) {
-                        synchronized(pendingLock) {
-                            if (pendingCreateContinuation === cont) pendingCreateContinuation = null
-                        }
-                        if (cont.isActive) cont.resume(null)
-                    } catch (err: Throwable) {
-                        synchronized(pendingLock) {
-                            if (pendingCreateContinuation === cont) pendingCreateContinuation = null
-                        }
-                        if (cont.isActive) cont.resume(null)
+                        if (pendingCreateContinuation === cont) pendingCreateContinuation = null
                     }
                 }
+                try {
+                    launcher.launch(intent)
+                } catch (_: Throwable) {
+                    synchronized(pendingLock) {
+                        if (pendingCreateContinuation === cont) pendingCreateContinuation = null
+                    }
+                    if (cont.isActive) cont.resume(PickerOutcome.LaunchFailed)
+                }
             }
-        } catch (_: ActivityNotFoundException) {
-            return exportToLocalFolder(suggestedFileName, content)
-        } ?: return BackupFileResult.Cancelled
+        }
+        val uri = when (outcome) {
+            is PickerOutcome.Picked -> outcome.uri
+            PickerOutcome.Cancelled -> return BackupFileResult.Cancelled
+            PickerOutcome.LaunchFailed -> return exportToLocalFolder(suggestedFileName, content)
+        }
 
         return withContext(Dispatchers.IO) {
             runCatching {
@@ -206,8 +209,8 @@ internal actual object BackupFilePlatform {
         if (!hasHandler) {
             return BackupFileResult.Error("System file picker is unavailable on this device. Place your backup in ${localBackupDirectoryPath()}.")
         }
-        val uri = withContext(Dispatchers.Main) {
-            suspendCancellableCoroutine<Uri?> { cont ->
+        val outcome = withContext(Dispatchers.Main) {
+            suspendCancellableCoroutine<PickerOutcome> { cont ->
                 synchronized(pendingLock) {
                     pendingOpenContinuation?.cancel()
                     pendingOpenContinuation = cont
@@ -223,10 +226,17 @@ internal actual object BackupFilePlatform {
                     synchronized(pendingLock) {
                         if (pendingOpenContinuation === cont) pendingOpenContinuation = null
                     }
-                    if (cont.isActive) cont.resume(null)
+                    if (cont.isActive) cont.resume(PickerOutcome.LaunchFailed)
                 }
             }
-        } ?: return BackupFileResult.Cancelled
+        }
+        val uri = when (outcome) {
+            is PickerOutcome.Picked -> outcome.uri
+            PickerOutcome.Cancelled -> return BackupFileResult.Cancelled
+            PickerOutcome.LaunchFailed -> return BackupFileResult.Error(
+                "System file picker is unavailable on this device. Place your backup in ${localBackupDirectoryPath()}.",
+            )
+        }
 
         return withContext(Dispatchers.IO) {
             runCatching {

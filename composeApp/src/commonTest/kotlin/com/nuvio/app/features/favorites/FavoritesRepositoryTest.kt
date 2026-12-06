@@ -161,4 +161,44 @@ class FavoritesRepositoryTest {
         FavoritesRepository.onProfileChanged(1)
         assertEquals(listOf("tt0133093"), FavoritesRepository.uiState.value.items.map { it.id })
     }
+
+    @Test
+    fun `replace import creates tombstones so MariaDB sync does not resurrect removed favorites and inactive profile sync does not leak into uiState`() {
+        setupIsolatedRepository()
+
+        clockMs = 1_000L
+        FavoritesRepository.toggle(
+            FavoriteItem(id = "tt0133093", type = "movie", name = "The Matrix", tmdbId = 603, favoritedAtEpochMs = 0L),
+        )
+        val remoteBeforeReplace = FavoritesRepository.exportForMariaDbJson(profileId = 1)
+
+        // Replace profile 1 favorites with a different movie at t=5000
+        clockMs = 5_000L
+        FavoritesRepository.importItems(
+            importedItems = listOf(
+                FavoriteItem(id = "tt1375666", type = "movie", name = "Inception", tmdbId = 27205, favoritedAtEpochMs = 4_000L),
+            ),
+            replace = true,
+            profileId = 1,
+        )
+        assertFalse(FavoritesRepository.isFavorite("tt0133093", "movie"))
+        assertTrue(FavoritesRepository.isFavorite("tt1375666", "movie"))
+
+        // Merging stale MariaDB payload that still contains The Matrix (t=1000) must NOT resurrect it!
+        FavoritesRepository.mergeFromMariaDbJson(profileId = 1, remoteJson = remoteBeforeReplace)
+        assertFalse(FavoritesRepository.isFavorite("tt0133093", "movie"), "Replaced favorite must not resurrect on MariaDB sync")
+        assertTrue(FavoritesRepository.isFavorite("tt1375666", "movie"))
+
+        // Merging remote favorites for inactive profile 2 must NOT leak into active profile 1's UI state
+        val profile2Payload = FavoritesPayloadCodec.encode(
+            StoredFavoritesPayload(
+                items = listOf(
+                    FavoriteItem(id = "tt0903747", type = "series", name = "Breaking Bad", tmdbId = 1396, favoritedAtEpochMs = 6_000L),
+                ),
+            ),
+        )
+        FavoritesRepository.mergeFromMariaDbJson(profileId = 2, remoteJson = profile2Payload)
+        assertEquals(listOf("tt1375666"), FavoritesRepository.uiState.value.items.map { it.id })
+        assertEquals(listOf("tt0903747"), FavoritesRepository.snapshotItems(profileId = 2).map { it.id })
+    }
 }

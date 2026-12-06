@@ -853,7 +853,7 @@ object LibraryRepository {
             val profileId = snapshot.token.profileId
             val lastPersistedRevision = lastPersistedRevisionByProfile[profileId] ?: Long.MIN_VALUE
             if (snapshot.revision <= lastPersistedRevision) return@synchronized
-            if (!localState.isCurrent(snapshot)) return@synchronized
+            if (!localState.isCurrent(snapshot.token)) return@synchronized
             try {
                 LibraryStorage.saveStoredPayload(profileId, storedPayload)
                 lastPersistedRevisionByProfile[profileId] = snapshot.revision
