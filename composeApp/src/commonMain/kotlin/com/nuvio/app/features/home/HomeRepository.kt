@@ -55,8 +55,44 @@ object HomeRepository {
     private var lastPublishedCatalogHeroEmpty: Boolean = true
     private var lastErrorMessage: String? = null
 
+    internal var fetchAddonCatalogPage: suspend (
+        manifestUrl: String,
+        type: String,
+        catalogId: String,
+        skip: Int,
+        maxItems: Int,
+        forceRefresh: Boolean,
+    ) -> CatalogPage = { manifestUrl, type, catalogId, skip, maxItems, forceRefresh ->
+        fetchCatalogPage(
+            manifestUrl = manifestUrl,
+            type = type,
+            catalogId = catalogId,
+            skip = skip,
+            maxItems = maxItems,
+            forceRefresh = forceRefresh,
+        )
+    }
+
+    private data class PreparedRefresh(
+        val activeAddons: List<ManagedAddon>,
+        val requests: List<HomeCatalogDefinition>,
+        val requestKey: String,
+        val force: Boolean,
+    )
+
     fun refresh(addons: List<ManagedAddon>, force: Boolean = false) {
-        val activeAddons = addons.enabledAddons()
+        val prepared = prepareRefresh(addons.enabledAddons(), force) ?: return
+        activeJob = scope.launch {
+            executeRefresh(prepared)
+        }
+    }
+
+    internal suspend fun refreshForTest(addons: List<ManagedAddon>, force: Boolean = false) {
+        val prepared = prepareRefresh(addons.enabledAddons(), force) ?: return
+        executeRefresh(prepared)
+    }
+
+    private fun prepareRefresh(activeAddons: List<ManagedAddon>, force: Boolean): PreparedRefresh? {
         val requests = buildHomeCatalogDefinitions(activeAddons)
         currentDefinitions = requests
         val requestCacheKeys = requests.mapTo(mutableSetOf(), HomeCatalogDefinition::cacheKey)
@@ -66,12 +102,12 @@ object HomeRepository {
         val requestKey = requests.map(HomeCatalogDefinition::cacheKey).sorted().joinToString(separator = "|")
         currentRequestKey = requestKey
 
-        if (!force && activeRequestKey == requestKey && _uiState.value.isLoading) return
+        if (!force && activeRequestKey == requestKey && _uiState.value.isLoading) return null
         if (!force && loadedRequestKey == requestKey && !_uiState.value.isLoading) {
             // Same catalogs as the rows already loaded, for example after an addon was renamed:
             // show the new names without fetching every catalog again.
             publishCurrentState(isLoading = false, requestKey = requestKey)
-            return
+            return null
         }
         loadedRequestKey = null
         activeRequestKey = requestKey
@@ -92,12 +128,22 @@ object HomeRepository {
                 refreshSources = true,
                 requestKey = requestKey,
             )
-            return
+            return null
         }
 
         activeJob?.cancel()
         _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-        activeJob = scope.launch {
+        return PreparedRefresh(
+            activeAddons = activeAddons,
+            requests = requests,
+            requestKey = requestKey,
+            force = force,
+        )
+    }
+
+    private suspend fun executeRefresh(prepared: PreparedRefresh) {
+        val (activeAddons, requests, requestKey, force) = prepared
+        coroutineScope {
             val settingsSnapshot = HomeCatalogSettingsRepository.snapshot()
             val prioritizedRequests = prioritizeDefinitions(
                 definitions = requests,
@@ -106,13 +152,43 @@ object HomeRepository {
             val loadedSections = linkedMapOf<String, HomeCatalogSection>().apply {
                 putAll(cachedSections)
             }
+            val reusedKeys = if (!force) {
+                prioritizedRequests
+                    .asSequence()
+                    .filter { it.cacheKey in loadedSections }
+                    .mapTo(mutableSetOf(), HomeCatalogDefinition::cacheKey)
+            } else {
+                emptySet()
+            }
+            val requestsToFetch = if (!force) {
+                prioritizedRequests.filter { it.cacheKey !in reusedKeys }
+            } else {
+                prioritizedRequests
+            }
+            if (requestsToFetch.isEmpty()) {
+                cachedSections = loadedSections.toMap()
+                lastErrorMessage = null
+                activeRequestKey = null
+                loadedRequestKey = requestKey
+                publishCurrentState(
+                    isLoading = false,
+                    requestKey = requestKey,
+                )
+                ensureCollectionHeroFallback(
+                    addons = activeAddons,
+                    forceRefresh = force,
+                    refreshSources = true,
+                    requestKey = requestKey,
+                )
+                return@coroutineScope
+            }
             val heroSourceKeys = prioritizedRequests
                 .filter { definition ->
                     settingsSnapshot.heroEnabled &&
                         settingsSnapshot.preferences[definition.key]?.heroSourceEnabled != false
                 }
                 .mapTo(mutableSetOf(), HomeCatalogDefinition::cacheKey)
-            val attemptedKeys = mutableSetOf<String>()
+            val attemptedKeys = reusedKeys.toMutableSet()
             val desktopContinuations = mutableMapOf<String, DesktopRowContinuation>()
             var heroSourcesPublished = false
             var firstErrorMessage: String? = null
@@ -127,7 +203,7 @@ object HomeRepository {
                 .mapTo(mutableSetOf(), HomeCatalogDefinition::cacheKey)
             val finished = Channel<Pair<HomeCatalogDefinition, Result<LoadedHomeRow>>>(Channel.UNLIMITED)
             val slots = Semaphore(HOME_CATALOG_FETCH_BATCH_SIZE)
-            val fetches = prioritizedRequests.map { request ->
+            val fetches = requestsToFetch.map { request ->
                 launch {
                     slots.withPermit {
                         finished.send(request to runCatching { request.toRow(forceRefresh = force) })
@@ -137,11 +213,11 @@ object HomeRepository {
             var firstRowsPublished = false
             var finishedSincePublish = 0
 
-            repeat(prioritizedRequests.size) {
+            repeat(requestsToFetch.size) {
                 val (request, result) = finished.receive()
                 if (activeRequestKey != requestKey) {
                     fetches.forEach(Job::cancel)
-                    return@launch
+                    return@coroutineScope
                 }
 
                 result.getOrNull()?.let { row ->
@@ -187,7 +263,7 @@ object HomeRepository {
                 }
             }
 
-            if (activeRequestKey != requestKey) return@launch
+            if (activeRequestKey != requestKey) return@coroutineScope
 
             cachedSections = loadedSections.toMap()
             lastErrorMessage = firstErrorMessage
@@ -324,12 +400,13 @@ object HomeRepository {
         serverConnectionId?.let { connectionId -> return LoadedHomeRow(toServerSection(connectionId)) }
         CustomPosterUrlRepository.ensureLoaded()
         val pattern = CustomPosterUrlRepository.patternForScreen(com.nuvio.app.core.poster.CustomPosterScreen.HOME)
-        val page = fetchCatalogPage(
-            manifestUrl = manifestUrl,
-            type = type,
-            catalogId = catalogId,
-            maxItems = if (isDesktop) DESKTOP_HOME_ROW_ITEM_LIMIT else HOME_CATALOG_PREVIEW_FETCH_LIMIT,
-            forceRefresh = forceRefresh,
+        val page = fetchAddonCatalogPage(
+            manifestUrl,
+            type,
+            catalogId,
+            0,
+            if (isDesktop) DESKTOP_HOME_ROW_ITEM_LIMIT else HOME_CATALOG_PREVIEW_FETCH_LIMIT,
+            forceRefresh,
         )
         val items = if (pattern.isNotBlank()) page.items.withCustomPosterUrls(pattern) else page.items
         if (items.isEmpty()) {
@@ -390,13 +467,13 @@ object HomeRepository {
             loadedItemCount + items.size < DESKTOP_HOME_ROW_ITEM_LIMIT &&
             pagesFetched < DESKTOP_HOME_ROW_MAX_PAGES
         ) {
-            val page = fetchCatalogPage(
-                manifestUrl = manifestUrl,
-                type = type,
-                catalogId = catalogId,
-                skip = nextSkip,
-                maxItems = DESKTOP_HOME_ROW_ITEM_LIMIT - loadedItemCount - items.size,
-                forceRefresh = forceRefresh,
+            val page = fetchAddonCatalogPage(
+                manifestUrl,
+                type,
+                catalogId,
+                nextSkip,
+                DESKTOP_HOME_ROW_ITEM_LIMIT - loadedItemCount - items.size,
+                forceRefresh,
             )
             items = mergeCatalogItems(items, page.items)
             rawItemCount += page.rawItemCount
@@ -466,7 +543,12 @@ object HomeRepository {
 
     private suspend fun HomeCatalogDefinition.toServerSection(connectionId: String): HomeCatalogSection {
         val target = CatalogTarget.Server(connectionId, catalogId, type)
-        val page = ServerCatalog.page(target, skip = 0, limit = HOME_CATALOG_PREVIEW_FETCH_LIMIT)
+        val page = ServerCatalog.page(
+            target = target,
+            skip = 0,
+            limit = HOME_CATALOG_PREVIEW_FETCH_LIMIT,
+            allowColdSmbIndex = false,
+        )
         return HomeCatalogSection(
             key = key,
             title = defaultTitle,

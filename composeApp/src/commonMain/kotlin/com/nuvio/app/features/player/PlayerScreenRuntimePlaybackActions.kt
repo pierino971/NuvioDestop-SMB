@@ -389,6 +389,11 @@ internal suspend fun PlayerScreenRuntime.resolveParentalGuideImdbId(): String? {
 }
 
 internal fun PlayerScreenRuntime.emitAddonPlayerEvent(action: AddonPlayerAction) {
+    if (playbackSession.contentType == com.nuvio.app.features.servers.smb.SMB_BROWSE_CONTENT_TYPE ||
+        playbackSession.parentMetaType == com.nuvio.app.features.servers.smb.SMB_BROWSE_CONTENT_TYPE
+    ) {
+        return
+    }
     val durationMs = playbackSnapshot.durationMs
     if (isShortPlaceholderDuration(durationMs)) return
     val positionMs = playbackSnapshot.positionMs

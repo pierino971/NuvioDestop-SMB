@@ -12,6 +12,8 @@ import com.nuvio.app.features.player.PlayerControlSourceItem
 import com.nuvio.app.features.player.PlayerControlSubtitleCueItem
 import com.nuvio.app.features.player.PlayerControlSubtitleLanguageItem
 import com.nuvio.app.features.player.PlayerControlSubtitleOptionItem
+import com.nuvio.app.features.player.AUDIO_DELAY_MAX_MS
+import com.nuvio.app.features.player.AUDIO_DELAY_MIN_MS
 import com.nuvio.app.features.player.AudioTrack
 import com.nuvio.app.features.player.ParentalWarning
 import com.nuvio.app.features.player.PlayerControlsAction
@@ -34,6 +36,9 @@ import com.nuvio.app.features.player.SubtitleTrack
 import com.nuvio.app.features.player.inferForcedSubtitleTrack
 import com.nuvio.app.features.player.subtitleFormatBadgeForCodec
 import com.nuvio.app.features.player.toStorageHexString
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
@@ -66,24 +71,28 @@ internal class NativePlayerController(
     },
     private val nativeDispose: (Long) -> Unit = NativePlayerBridge::dispose,
     private val nativeSeekTo: (Long, Long) -> Unit = NativePlayerBridge::seekTo,
+    private val nativeSetAudioDelayMs: (Long, Int) -> Unit = NativePlayerBridge::setAudioDelayMs,
     private val isHostDisplayable: () -> Boolean = { host.isDisplayable },
     private val resolveHostView: () -> Long = { AwtNativeViewResolver.resolveNativeViewPointer(host) },
     private val createWaitTimeoutMs: Long = 5_000L,
     private val releaseTimeoutMs: Long = 10_000L,
     private val onCreateWaitCompleted: () -> Unit = {},
 ) : PlayerEngineController {
-    private companion object {
-        val json = Json { ignoreUnknownKeys = true }
-        val log = Logger.withTag("NativePlayerControls")
+    companion object {
+        private val json = Json { ignoreUnknownKeys = true }
+        private val log = Logger.withTag("NativePlayerControls")
 
         /** Cap on waiting for the previous player's teardown so a hung one cannot block playback. */
-        const val TEARDOWN_WAIT_MS = 5_000L
+        private const val TEARDOWN_WAIT_MS = 5_000L
 
         @Volatile
-        var rememberedVolumeLevel: Float = DesktopPlayerVolumeStorage.loadVolumeLevel() ?: 1f
+        private var rememberedVolumeLevel: Float = DesktopPlayerVolumeStorage.loadVolumeLevel() ?: 1f
 
         @Volatile
-        var rememberedResizeMode: PlayerResizeMode = PlayerResizeMode.Fit
+        private var rememberedResizeMode: PlayerResizeMode = PlayerResizeMode.Fit
+
+        private val _activeAudioDeviceFlow = MutableStateFlow<String?>(null)
+        val activeAudioDeviceFlow: StateFlow<String?> = _activeAudioDeviceFlow.asStateFlow()
     }
 
     private data class ReleaseCallback(
@@ -120,6 +129,7 @@ internal class NativePlayerController(
     @Volatile
     private var currentVolumeLevel = rememberedVolumeLevel.coerceDesktopPlayerVolumeLevel()
     private var pendingSubtitleDelayMs: Int? = null
+    private var pendingAudioDelayMs: Int? = null
     private var pendingSubtitleStyle: SubtitleStyleState? = null
     private var pendingUseLibass: Boolean = false
     private var lastSentControlsStructureKey: NativeControlsStructureKey? = null
@@ -373,6 +383,8 @@ internal class NativePlayerController(
                             setNowPlayingMetadata(currentNowPlayingTitle, currentNowPlayingSubtitle, currentArtworkUrl)
                         }
                         applyPendingSubtitleSettings()
+                        applyPendingAudioSettings()
+                        refreshActiveAudioDevice(created)
                     }
                 }.onFailure { error ->
                     log.w(error) { "attach failed source=${pending.sourceUrl.toPlaybackLogKey()}" }
@@ -872,6 +884,7 @@ internal class NativePlayerController(
         }
         if (!accepted) return
         host.onPeerReady = null
+        _activeAudioDeviceFlow.value = null
         disposePlayerHandle()
     }
 
@@ -1147,6 +1160,16 @@ internal class NativePlayerController(
         }
     }
 
+    override val supportsAudioDelay = true
+
+    override fun setAudioDelayMs(delayMs: Int) {
+        val clamped = delayMs.coerceIn(AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS)
+        pendingAudioDelayMs = clamped
+        handle.takeIf { it != 0L }?.let { current ->
+            nativeSetAudioDelayMs(current, clamped)
+        }
+    }
+
     override val supportsAssStyleCustomization = true
 
     override val rendersAssNatively = true
@@ -1167,6 +1190,20 @@ internal class NativePlayerController(
         pendingSubtitleStyle?.let { style ->
             applySubtitleStyle(current, style, pendingUseLibass)
         }
+    }
+
+    internal fun applyPendingAudioSettings() {
+        val current = handle.takeIf { it != 0L } ?: return
+        pendingAudioDelayMs?.let { delayMs ->
+            nativeSetAudioDelayMs(current, delayMs)
+        }
+    }
+
+    private fun refreshActiveAudioDevice(currentHandle: Long) {
+        val device = runCatching {
+            NativePlayerBridge.stringProperty(currentHandle, "audio-device")
+        }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        _activeAudioDeviceFlow.value = device
     }
 
     private fun applySubtitleStyle(handle: Long, style: SubtitleStyleState, useLibass: Boolean) {
@@ -1503,6 +1540,8 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         append(',')
         appendJsonField("subtitleDelayLabel", subtitleDelayLabel)
         append(',')
+        appendJsonField("audioDelayLabel", audioDelayLabel)
+        append(',')
         appendJsonField("resetLabel", resetLabel)
         append(',')
         appendJsonField("autoSyncLabel", autoSyncLabel)
@@ -1749,6 +1788,8 @@ private fun PlayerControlsState.toControlsJson(isFullscreen: Boolean, onImageRea
         appendJsonField("customSubtitleStylingEnabled", customSubtitleStylingEnabled)
         append(',')
         appendJsonField("subtitleDelayMs", subtitleDelayMs)
+        append(',')
+        appendJsonField("audioDelayMs", audioDelayMs)
         append(',')
         appendJsonField("hasSelectedAddonSubtitle", hasSelectedAddonSubtitle)
         append(',')

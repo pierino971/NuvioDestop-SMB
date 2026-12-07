@@ -242,6 +242,40 @@ class SmbHttpStreamServerTest {
         assertEquals("HOME", capturedAuth?.domain)
     }
 
+    @Test
+    fun retriesTransientZeroByteReadWithoutTruncatingResponse() {
+        val payload = ByteArray(128 * 1024) { idx -> ((idx * 13 + 5) and 0xFF).toByte() }
+        var injectedZeroOnce = false
+        var callsAtZeroOffset = 0
+        val flakySource = object : SmbRandomAccessSource {
+            override fun sizeBytes(): Long = payload.size.toLong()
+            override fun openReader(): SmbByteReader = object : SmbByteReader {
+                override fun readAt(offset: Long, buffer: ByteArray, length: Int): Int {
+                    if (offset >= payload.size) return -1
+                    if (offset == 32_768L && !injectedZeroOnce) {
+                        injectedZeroOnce = true
+                        callsAtZeroOffset++
+                        return 0
+                    }
+                    if (offset == 32_768L) {
+                        callsAtZeroOffset++
+                    }
+                    val available = minOf(payload.size - offset.toInt(), length, 32_768)
+                    System.arraycopy(payload, offset.toInt(), buffer, 0, available)
+                    return available
+                }
+
+                override fun close() = Unit
+            }
+        }
+
+        val handle = server.register("conn-flaky", "flaky.mkv", flakySource)
+        val res = request(handle.url)
+        assertEquals(200, res.status)
+        assertContentEquals(payload, res.body)
+        assertEquals(2, callsAtZeroOffset, "Should retry once after transient 0-byte read")
+    }
+
     private data class HttpResult(
         val status: Int,
         val headers: Map<String, String>,

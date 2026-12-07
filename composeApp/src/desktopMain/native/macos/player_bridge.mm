@@ -158,6 +158,7 @@ static constexpr double kMaxVolumePercent = 200.0;
 - (void)removeExternalSubtitles;
 - (void)removeExternalSubtitlesAndSelect:(int)trackId;
 - (void)setSubtitleDelayMs:(int)delayMs;
+- (void)setAudioDelayMs:(int)delayMs;
 - (void)setSubtitleVisible:(BOOL)visible;
 - (void)applySubtitleStyleWithTextColor:(NSString *)textColor
                         backgroundColor:(NSString *)backgroundColor
@@ -1750,7 +1751,7 @@ static void setMpvOptionString(mpv_handle *mpv, const char *name, const char *va
     setMpvOptionString(_mpv, "sub-ass-override", "no");
     setMpvOptionString(_mpv, "volume-max", "200");
     setMpvOptionString(_mpv, "vo", "libmpv");
-    setMpvOptionString(_mpv, "ao", "avfoundation,coreaudio,");
+    setMpvOptionString(_mpv, "ao", "coreaudio,avfoundation,");
     setMpvOptionString(_mpv, "audio-channels", "auto");
     setMpvOptionString(_mpv, "hwdec", "auto");
     setMpvOptionString(_mpv, "gpu-hwdec-interop", "auto");
@@ -2537,6 +2538,14 @@ static void nuvioMpvWakeup(void *ctx) {
     int clamped = MAX(-60000, MIN(60000, delayMs));
     double delaySeconds = (double)clamped / 1000.0;
     mpv_set_property(_mpv, "sub-delay", MPV_FORMAT_DOUBLE, &delaySeconds);
+}
+
+- (void)setAudioDelayMs:(int)delayMs {
+    mpv_handle *mpv = _mpv;
+    if (!mpv) return;
+    int clamped = MAX(-60000, MIN(60000, delayMs));
+    double delaySeconds = (double)clamped / 1000.0;
+    mpv_set_property_async(mpv, 0, "audio-delay", MPV_FORMAT_DOUBLE, &delaySeconds);
 }
 
 - (void)applySubtitleAppearanceWithFont:(NSString *)font
@@ -3802,6 +3811,20 @@ Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setSubtitleDelayMs
     MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
     runOnMainAsync(^{
         [player setSubtitleDelayMs:(int)delayMs];
+    });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_nuvio_app_features_player_desktop_NativePlayerBridge_setAudioDelayMs(
+    JNIEnv * /* env */,
+    jobject /* bridge */,
+    jlong handle,
+    jint delayMs
+) {
+    if (handle == 0) return;
+    MpvWebPlayer *player = (__bridge MpvWebPlayer *)(void *)(intptr_t)handle;
+    runOnMainAsync(^{
+        [player setAudioDelayMs:(int)delayMs];
     });
 }
 

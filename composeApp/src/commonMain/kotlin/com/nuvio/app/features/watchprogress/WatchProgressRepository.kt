@@ -1315,6 +1315,11 @@ object WatchProgressRepository {
         persist: Boolean,
         syncRemote: Boolean,
     ) {
+        if (session.contentType == com.nuvio.app.features.servers.smb.SMB_BROWSE_CONTENT_TYPE ||
+            session.parentMetaType == com.nuvio.app.features.servers.smb.SMB_BROWSE_CONTENT_TYPE
+        ) {
+            return
+        }
         val targetProfileId = session.profileId
         val positionMs = snapshot.positionMs.coerceAtLeast(0L)
         val durationMs = snapshot.durationMs.coerceAtLeast(0L)

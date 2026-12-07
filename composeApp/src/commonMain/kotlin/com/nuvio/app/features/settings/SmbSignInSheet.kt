@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -131,6 +133,9 @@ import nuvio.composeapp.generated.resources.smb_domain_optional
 import nuvio.composeapp.generated.resources.smb_error_address
 import nuvio.composeapp.generated.resources.smb_export_config
 import nuvio.composeapp.generated.resources.smb_find_shares
+import nuvio.composeapp.generated.resources.smb_folder_browse_only_description
+import nuvio.composeapp.generated.resources.smb_folder_mode_browse_only
+import nuvio.composeapp.generated.resources.smb_folder_mode_indexed
 import nuvio.composeapp.generated.resources.smb_folder_root
 import nuvio.composeapp.generated.resources.smb_folders_subtitle
 import nuvio.composeapp.generated.resources.smb_folders_title
@@ -377,13 +382,21 @@ internal fun SmbSignInSheet(
         val existingLibraries = existing.libraries
         val prevByPath = existingLibraries.associateBy { normalizeSmbRelativePath(it.id).lowercase() }
         if (prevByPath.isEmpty()) return found
-        val selectedExistingPaths = existingLibraries.filter { it.selected }.map { normalizeSmbRelativePath(it.id) }
+        val selectedIndexedPaths = existingLibraries
+            .filter { it.selected && !it.browseOnly }
+            .map { normalizeSmbRelativePath(it.id) }
         val merged = found.map { folder ->
             val normalizedPath = normalizeSmbRelativePath(folder.path)
             val prev = prevByPath[normalizedPath.lowercase()]
             if (prev != null) {
-                folder.copy(path = normalizedPath, name = prev.name, kind = prev.kind, selected = prev.selected)
-            } else if (selectedExistingPaths.any { smbPathsOverlap(it, normalizedPath) }) {
+                folder.copy(
+                    path = normalizedPath,
+                    name = prev.name,
+                    kind = prev.kind,
+                    selected = prev.selected,
+                    browseOnly = prev.browseOnly,
+                )
+            } else if (selectedIndexedPaths.any { smbPathsOverlap(it, normalizedPath) }) {
                 folder.copy(path = normalizedPath, selected = false)
             } else {
                 folder.copy(path = normalizedPath)
@@ -393,7 +406,15 @@ internal fun SmbSignInSheet(
         val extraConfigured = existingLibraries
             .map { lib -> lib to normalizeSmbRelativePath(lib.id) }
             .filter { (_, path) -> path.lowercase() !in mergedPaths }
-            .map { (lib, path) -> SmbFolderConfig(path = path, name = lib.name, kind = lib.kind, selected = lib.selected) }
+            .map { (lib, path) ->
+                SmbFolderConfig(
+                    path = path,
+                    name = lib.name,
+                    kind = lib.kind,
+                    selected = lib.selected,
+                    browseOnly = lib.browseOnly,
+                )
+            }
         return merged + extraConfigured
     }
 
@@ -560,16 +581,25 @@ internal fun SmbSignInSheet(
                     }
                 }
                 password = ""
-                // Trigger initial indexing asynchronously so the user immediately sees live progress
-                smbBackgroundIndexScope.launch {
-                    runCatching { provider.reindex(connection.id) }
-                        .onFailure { err ->
-                            if (err is CancellationException) throw err
-                            smbSignInLog.w(err) { "Initial SMB indexing failed for ${connection.id}" }
-                            val msg = err.message?.takeIf { it.isNotBlank() }
-                                ?: "SMB indexing failed for ${connection.name}"
-                            NuvioToastController.show(msg)
-                        }
+                // Trigger initial indexing asynchronously ONLY if at least one indexed (non-browseOnly) folder is selected.
+                if (connection.selectedLibraries.isNotEmpty()) {
+                    smbBackgroundIndexScope.launch {
+                        runCatching { provider.reindex(connection.id) }
+                            .onFailure { err ->
+                                if (err is CancellationException) throw err
+                                smbSignInLog.w(err) { "Initial SMB indexing failed for ${connection.id}" }
+                                com.nuvio.app.core.diagnostics.AppDiagnostics.recordError(
+                                    "SmbSignInSheet",
+                                    "Initial SMB indexing failed for ${connection.name}: ${err.message}",
+                                    err,
+                                )
+                                val msg = com.nuvio.app.core.diagnostics.AppDiagnostics.userMessageFor(
+                                    err,
+                                    "SMB indexing failed for ${connection.name}",
+                                )
+                                NuvioToastController.show(msg)
+                            }
+                    }
                 }
                 dismissNuvioBottomSheet(sheetState) { onConnected(connection) }
             } catch (_: TimeoutCancellationException) {
@@ -974,6 +1004,7 @@ internal fun SmbSignInSheet(
                                     enabled = !busy,
                                     onToggle = { checked -> updateFolder(folder.copy(selected = checked)) },
                                     onKindChange = { kind -> updateFolder(folder.copy(kind = kind)) },
+                                    onBrowseOnlyChange = { browseOnly -> updateFolder(folder.copy(browseOnly = browseOnly)) },
                                     onBrowse = if (folder.path.isNotEmpty() || currentBrowsePath == null) {
                                         { browseSubfolders(folder.path, browseStack + folder.path) }
                                     } else {
@@ -1223,15 +1254,24 @@ private fun SmbDiscoveredSharesSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SmbFolderConfigRow(
     folder: SmbFolderConfig,
     enabled: Boolean,
     onToggle: (Boolean) -> Unit,
     onKindChange: (ServerMediaKind) -> Unit,
+    onBrowseOnlyChange: (Boolean) -> Unit,
     onBrowse: (() -> Unit)? = null,
 ) {
     val tokens = MaterialTheme.nuvio
+    val chipColors = FilterChipDefaults.filterChipColors(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        labelColor = MaterialTheme.colorScheme.onSurface,
+        selectedContainerColor = tokens.colors.accent,
+        selectedLabelColor = tokens.colors.onAccent,
+        selectedLeadingIconColor = tokens.colors.onAccent,
+    )
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
@@ -1274,29 +1314,56 @@ private fun SmbFolderConfigRow(
             )
         }
         if (folder.selected) {
-            Row(
+            // Mode row: Indexed (Library) vs Browse only (Temporary / Unindexed) on its own FlowRow for narrow phones.
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
+                verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s4),
             ) {
-                val options = listOf(
-                    ServerMediaKind.MIXED to stringResource(Res.string.smb_content_mixed),
-                    ServerMediaKind.MOVIE to stringResource(Res.string.smb_content_movies),
-                    ServerMediaKind.SERIES to stringResource(Res.string.smb_content_series),
+                FilterChip(
+                    selected = !folder.browseOnly,
+                    enabled = enabled,
+                    modifier = Modifier.nuvioFocusBorder(tokens.shapes.chip, borderWidth = 2.dp),
+                    onClick = { onBrowseOnlyChange(false) },
+                    label = { Text(stringResource(Res.string.smb_folder_mode_indexed), style = MaterialTheme.typography.labelMedium) },
+                    colors = chipColors,
                 )
-                options.forEach { (kind, label) ->
-                    FilterChip(
-                        selected = folder.kind == kind,
-                        enabled = enabled,
-                        modifier = Modifier.nuvioFocusBorder(tokens.shapes.chip, borderWidth = 2.dp),
-                        onClick = { onKindChange(kind) },
-                        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            labelColor = MaterialTheme.colorScheme.onSurface,
-                            selectedContainerColor = tokens.colors.accent,
-                            selectedLabelColor = tokens.colors.onAccent,
-                            selectedLeadingIconColor = tokens.colors.onAccent,
-                        ),
+                FilterChip(
+                    selected = folder.browseOnly,
+                    enabled = enabled,
+                    modifier = Modifier.nuvioFocusBorder(tokens.shapes.chip, borderWidth = 2.dp),
+                    onClick = { onBrowseOnlyChange(true) },
+                    label = { Text(stringResource(Res.string.smb_folder_mode_browse_only), style = MaterialTheme.typography.labelMedium) },
+                    colors = chipColors,
+                )
+            }
+            if (folder.browseOnly) {
+                Text(
+                    text = stringResource(Res.string.smb_folder_browse_only_description),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.colors.textMuted,
+                )
+            } else {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
+                    verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s4),
+                ) {
+                    val options = listOf(
+                        ServerMediaKind.MIXED to stringResource(Res.string.smb_content_mixed),
+                        ServerMediaKind.MOVIE to stringResource(Res.string.smb_content_movies),
+                        ServerMediaKind.SERIES to stringResource(Res.string.smb_content_series),
                     )
+                    options.forEach { (kind, label) ->
+                        FilterChip(
+                            selected = folder.kind == kind,
+                            enabled = enabled,
+                            modifier = Modifier.nuvioFocusBorder(tokens.shapes.chip, borderWidth = 2.dp),
+                            onClick = { onKindChange(kind) },
+                            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                            colors = chipColors,
+                        )
+                    }
                 }
             }
         }
@@ -1325,9 +1392,10 @@ internal fun applySmbFolderUpdate(
     } else {
         normalizedFolders + normalizedUpdated
     }
-    if (!normalizedUpdated.selected) return withUpdated
+    // Only de-overlap between two indexed (!browseOnly) folders; browse-only folders can coexist with an indexed parent/child.
+    if (!normalizedUpdated.selected || normalizedUpdated.browseOnly) return withUpdated
     return withUpdated.map { folder ->
-        if (folder.path.lowercase() == key) {
+        if (folder.path.lowercase() == key || folder.browseOnly) {
             folder
         } else if (smbPathsOverlap(folder.path, normalizedUpdated.path)) {
             folder.copy(selected = false)

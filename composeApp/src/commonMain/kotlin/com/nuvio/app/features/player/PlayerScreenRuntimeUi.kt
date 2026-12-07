@@ -389,6 +389,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         speedPanelTitle = stringResource(Res.string.compose_player_playback_speed),
         audioTracksPanelTitle = stringResource(Res.string.compose_player_audio_tracks),
         noAudioTracksLabel = stringResource(Res.string.compose_player_no_audio_tracks_available),
+        audioDelayLabel = stringResource(Res.string.compose_player_audio_delay),
         subtitlesPanelTitle = stringResource(Res.string.compose_player_subtitles),
         subtitleLanguagesLabel = stringResource(Res.string.compose_player_languages),
         subtitleBuiltInTabLabel = stringResource(Res.string.compose_player_built_in),
@@ -502,6 +503,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         customSubtitleStylingEnabled = activeSubtitleStyle.appearance.customizeAss,
         subtitleStyle = activeSubtitleStyle,
         subtitleDelayMs = subtitleDelayMs,
+        audioDelayMs = audioDelayMs,
         hasSelectedAddonSubtitle = selectedAddonSubtitle != null,
         subtitleAutoSyncCapturedPositionMs = subtitleAutoSyncState.capturedPositionMs ?: -1L,
         subtitleAutoSyncCues = playerControlAutoSyncCues,
@@ -1245,6 +1247,8 @@ internal fun PlayerScreenRuntime.handlePlayerControlsEvent(type: String, value: 
         "subtitleVisibility" -> playerController?.setSubtitleVisible(value != 0.0)
         "subtitleDelayDelta" -> setSubtitleDelay((subtitleDelayMs + value.toInt()).coerceIn(SUBTITLE_DELAY_MIN_MS, SUBTITLE_DELAY_MAX_MS))
         "subtitleDelayReset" -> setSubtitleDelay(0)
+        "audioDelayDelta" -> setAudioDelay((audioDelayMs + value.toInt()).coerceIn(AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS))
+        "audioDelayReset" -> setAudioDelay(0)
         "subtitleAutoSyncCapture" -> captureSubtitleAutoSyncTime()
         "subtitleAutoSyncReload" -> loadSubtitleAutoSyncCues(force = true)
         "subtitleAutoSyncCue" -> {

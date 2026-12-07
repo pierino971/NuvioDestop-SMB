@@ -515,7 +515,7 @@ internal class LibraryLocalState {
     private fun isContentCurrentLocked(snapshot: LibraryLocalSnapshot): Boolean =
         isCurrentLocked(snapshot.token) && contentRevision == snapshot.contentRevision
 
-    fun applyMariaDbItems(mergedItems: List<LibraryItem>): LibraryLocalSnapshot = synchronized(lock) {
+    fun applyMariaDbItems(mergedItems: List<LibraryItem>): LibraryLocalMutation = synchronized(lock) {
         val serverItems = itemsById.values.filter { ServerItemRef.isServerId(it.id) }
         val next = LinkedHashMap<String, LibraryItem>(mergedItems.size + serverItems.size)
         mergedItems.forEach { item ->
@@ -524,14 +524,19 @@ internal class LibraryLocalState {
         serverItems.forEach { item ->
             next[libraryItemKey(item.id, item.type)] = item
         }
-        if (itemsById != next) {
+        val changed = itemsById != next
+        if (changed) {
+            itemsById = next
             contentRevision += 1L
+            revision += 1L
         }
-        itemsById = next
         hasLoaded = true
         isLoading = false
-        revision += 1L
-        snapshotLocked()
+        LibraryLocalMutation(
+            snapshot = snapshotLocked(),
+            affectedCount = if (changed) next.size else 0,
+            needsPersist = changed,
+        )
     }
 
     fun importBackupItems(

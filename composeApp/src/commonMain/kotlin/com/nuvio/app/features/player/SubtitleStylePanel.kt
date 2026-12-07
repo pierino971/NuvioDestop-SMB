@@ -2,8 +2,10 @@ package com.nuvio.app.features.player
 
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -204,7 +206,10 @@ private fun SubtitleStepperButton(
     enabled: Boolean,
     onHold: ((heldMs: Long) -> Unit)? = null,
 ) {
+    val tokens = MaterialTheme.nuvio
     val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(12.dp)
     // True while a hold is repeating, so the release that ends it is not also counted as a tap.
     // The click runs before the release recomposes and cancels the hold, which clears it.
     val holdRepeated = remember { BooleanArray(1) }
@@ -231,8 +236,21 @@ private fun SubtitleStepperButton(
     Box(
         modifier = Modifier
             .size(40.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha = 0.08f))
+            .clip(shape)
+            .background(
+                if (isFocused) {
+                    tokens.colors.accent.copy(alpha = 0.28f)
+                } else {
+                    Color.White.copy(alpha = 0.08f)
+                },
+            )
+            .then(
+                if (isFocused) {
+                    Modifier.border(2.dp, tokens.colors.focusRing, shape)
+                } else {
+                    Modifier
+                },
+            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
@@ -340,13 +358,34 @@ internal fun SubtitleTextAction(
     enabled: Boolean = true,
 ) {
     val tokens = MaterialTheme.nuvio
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(12.dp)
 
     Box(
         modifier = Modifier
             .alpha(if (enabled) 1f else tokens.opacity.disabled)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color.White.copy(alpha = 0.08f))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clip(shape)
+            .background(
+                if (isFocused) {
+                    tokens.colors.accent.copy(alpha = 0.28f)
+                } else {
+                    Color.White.copy(alpha = 0.08f)
+                },
+            )
+            .then(
+                if (isFocused) {
+                    Modifier.border(2.dp, tokens.colors.focusRing, shape)
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                onClick = onClick,
+            )
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Text(

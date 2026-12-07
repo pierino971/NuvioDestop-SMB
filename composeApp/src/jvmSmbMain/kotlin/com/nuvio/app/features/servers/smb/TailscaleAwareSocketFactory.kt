@@ -50,34 +50,33 @@ internal class TailscaleAwareSocketFactory(
 
     private fun connectWithRouting(host: String, port: Int): Socket {
         var socks = socksEndpointProvider()
-        if (socks == null && awaitSocksEndpoint != null) {
-            socks = awaitSocksEndpoint.invoke(host, startupWaitTimeoutMs)
-        }
-        val tailscaleTarget = isTailscaleHost(host)
-        val effectiveHost = if (tailscaleTarget) peerIpResolver(host) ?: host else host
-        if (tailscaleTarget && socks != null) {
-            val socksErr: IOException = try {
-                return connectViaSocks5(socks.first, socks.second, effectiveHost, port, socksConnectTimeoutMs)
-            } catch (err: IOException) {
-                err
+        if (isOverlayHost(host)) {
+            if (socks == null && awaitSocksEndpoint != null) {
+                socks = awaitSocksEndpoint.invoke(host, startupWaitTimeoutMs)
             }
-            // If the target matched via an advertised subnet route CIDR (not a 100.x / .ts.net overlay target),
-            // allow direct LAN fallback in case the user is locally on that subnet while the subnet router is offline.
-            if (isOverlayHost(host)) {
-                throw socksErr
+            val effectiveHost = peerIpResolver(host) ?: host
+            if (socks != null) {
+                return connectViaSocks5(socks.first, socks.second, effectiveHost, port, socksConnectTimeoutMs)
             }
             val directSocket = Socket().apply { tcpNoDelay = true }
             return try {
-                directSocket.connect(InetSocketAddress(effectiveHost, port), minOf(directConnectTimeoutMs, 2_000))
+                directSocket.connect(InetSocketAddress(effectiveHost, port), directConnectTimeoutMs)
                 directSocket
-            } catch (directErr: IOException) {
+            } catch (err: IOException) {
                 runCatching { directSocket.close() }
-                socksErr.addSuppressed(directErr)
-                throw socksErr
+                throw err
             }
         }
 
-        val probeTimeoutMs = if (socks != null) minOf(directConnectTimeoutMs, 1_500) else directConnectTimeoutMs
+        // Non-overlay target (e.g. LAN RFC1918 IP, even if covered by an advertised Tailscale subnet route):
+        // probe direct LAN TCP first so LAN SMB never stalls on Tailscale startup or hairpins over SOCKS5.
+        val tailscaleTarget = isTailscaleHost(host)
+        val effectiveHost = if (tailscaleTarget) peerIpResolver(host) ?: host else host
+        val probeTimeoutMs = if (socks != null || tailscaleTarget || awaitSocksEndpoint != null) {
+            minOf(directConnectTimeoutMs, 1_500)
+        } else {
+            directConnectTimeoutMs
+        }
         var directSocket: Socket? = null
         val directErr: IOException = try {
             directSocket = Socket().apply { tcpNoDelay = true }
@@ -88,9 +87,13 @@ internal class TailscaleAwareSocketFactory(
             err
         }
 
+        if (socks == null && awaitSocksEndpoint != null) {
+            socks = awaitSocksEndpoint.invoke(host, startupWaitTimeoutMs)
+        }
         if (socks != null) {
+            val resolvedHost = peerIpResolver(host) ?: effectiveHost
             return try {
-                connectViaSocks5(socks.first, socks.second, effectiveHost, port, socksConnectTimeoutMs)
+                connectViaSocks5(socks.first, socks.second, resolvedHost, port, socksConnectTimeoutMs)
             } catch (socksErr: IOException) {
                 socksErr.addSuppressed(directErr)
                 throw socksErr

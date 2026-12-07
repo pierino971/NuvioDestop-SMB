@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.diagnostics.AppDiagnostics
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.encodeToStream
 import java.io.BufferedInputStream
@@ -12,10 +14,12 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 
 @OptIn(ExperimentalSerializationApi::class)
 internal actual object LibraryStorage {
     private const val preferencesName = "nuvio_library"
+    private const val MAX_LEGACY_PREFS_BYTES = 2L * 1024L * 1024L
     private fun payloadKey(profileId: Int) = "library_payload_$profileId"
 
     private val log = Logger.withTag("LibraryStorage")
@@ -48,7 +52,19 @@ internal actual object LibraryStorage {
             if (file.isFile) {
                 return@synchronized try {
                     file.readText(Charsets.UTF_8)
+                } catch (oom: OutOfMemoryError) {
+                    log.e(oom) { "OutOfMemoryError reading raw library file for profile $profileId; preserving file" }
+                    AppDiagnostics.recordError("LibraryStorage", "Out of memory reading library for profile $profileId", oom)
+                    null
+                } catch (err: IOException) {
+                    log.w(err) { "I/O error reading raw library file for profile $profileId; preserving file" }
+                    AppDiagnostics.recordError("LibraryStorage", "I/O error reading library for profile $profileId", err)
+                    null
                 } catch (err: Throwable) {
+                    if (err is Error) {
+                        AppDiagnostics.recordError("LibraryStorage", "Error reading library for profile $profileId", err)
+                        return@synchronized null
+                    }
                     log.w(err) { "Failed to read library file for profile $profileId; resetting corrupt file" }
                     runCatching { file.delete() }
                     null
@@ -70,6 +86,7 @@ internal actual object LibraryStorage {
                 clearLegacyKey(profileId)
             } catch (err: Throwable) {
                 log.w(err) { "Failed to persist raw library payload for profile $profileId" }
+                AppDiagnostics.recordError("LibraryStorage", "Failed to save library payload for profile $profileId", err)
                 runCatching { temp.delete() }
             }
         }
@@ -87,9 +104,32 @@ internal actual object LibraryStorage {
                             stream,
                         )
                     }
-                } catch (err: Throwable) {
-                    log.w(err) { "Discarding unreadable library file for profile $profileId" }
+                } catch (err: SerializationException) {
+                    log.w(err) { "Discarding corrupt library file for profile $profileId" }
+                    AppDiagnostics.recordError("LibraryStorage", "Corrupt library JSON for profile $profileId; resetting", err)
                     runCatching { file.delete() }
+                    StoredLibraryPayload()
+                } catch (err: IllegalArgumentException) {
+                    log.w(err) { "Discarding malformed library file for profile $profileId" }
+                    AppDiagnostics.recordError("LibraryStorage", "Malformed library JSON for profile $profileId; resetting", err)
+                    runCatching { file.delete() }
+                    StoredLibraryPayload()
+                } catch (oom: OutOfMemoryError) {
+                    // Never delete the library file on OOM.
+                    log.e(oom) { "OutOfMemoryError loading library file for profile $profileId (${file.length()} bytes); preserving file" }
+                    AppDiagnostics.recordError(
+                        "LibraryStorage",
+                        "Out of memory loading library for profile $profileId (${file.length() / 1024} KB)",
+                        oom,
+                    )
+                    StoredLibraryPayload()
+                } catch (err: IOException) {
+                    log.w(err) { "I/O error loading library file for profile $profileId; preserving file" }
+                    AppDiagnostics.recordError("LibraryStorage", "I/O error loading library for profile $profileId", err)
+                    StoredLibraryPayload()
+                } catch (err: Throwable) {
+                    log.w(err) { "Unexpected error loading library file for profile $profileId; preserving file" }
+                    AppDiagnostics.recordError("LibraryStorage", "Failed to load library for profile $profileId", err)
                     StoredLibraryPayload()
                 }
             }
@@ -139,6 +179,7 @@ internal actual object LibraryStorage {
             true
         } catch (err: Throwable) {
             log.w(err) { "Failed to persist library file for profile $profileId" }
+            AppDiagnostics.recordError("LibraryStorage", "Failed to save library for profile $profileId", err)
             runCatching { temp.delete() }
             false
         }
@@ -152,12 +193,25 @@ internal actual object LibraryStorage {
         val ctx = appContext ?: return null
         val xmlFile = legacyPrefsFile(ctx)
         if (!xmlFile.isFile) return null
+        // Guard against oversized legacy SharedPreferences XML that would OOM SharedPreferencesImpl-load off-thread.
+        val xmlBytes = runCatching { xmlFile.length() }.getOrDefault(0L)
+        if (xmlBytes > MAX_LEGACY_PREFS_BYTES) {
+            log.w { "Legacy nuvio_library.xml is ${xmlBytes / 1024} KB (exceeds safe limit); deleting directly without loading SharedPreferences" }
+            AppDiagnostics.recordError(
+                "LibraryStorage",
+                "Removed oversized legacy SharedPreferences store (${xmlBytes / 1024} KB) to prevent OOM",
+            )
+            runCatching { xmlFile.delete() }
+            runCatching { File(xmlFile.parentFile, "$preferencesName.xml.bak").delete() }
+            return null
+        }
         return try {
             ctx.getSharedPreferences(preferencesName, Context.MODE_PRIVATE).also {
                 legacyPreferences = it
             }
         } catch (err: Throwable) {
             log.w(err) { "Failed to open legacy library SharedPreferences; deleting corrupt/oversized legacy XML" }
+            AppDiagnostics.recordError("LibraryStorage", "Failed to open legacy library SharedPreferences", err)
             deleteLegacyPreferencesLocked(ctx)
             null
         }

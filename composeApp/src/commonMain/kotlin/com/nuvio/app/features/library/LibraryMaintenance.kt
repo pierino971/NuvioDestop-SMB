@@ -1,5 +1,6 @@
 package com.nuvio.app.features.library
 
+import com.nuvio.app.core.diagnostics.AppDiagnostics
 import com.nuvio.app.features.cloud.CloudLibraryRepository
 import com.nuvio.app.features.debrid.DebridSettingsRepository
 import com.nuvio.app.features.profiles.ProfileRepository
@@ -54,7 +55,8 @@ internal suspend fun updateAllLibrarySources(
         updatedSources++
     } catch (error: CancellationException) {
         throw error
-    } catch (_: Throwable) {
+    } catch (error: Throwable) {
+        AppDiagnostics.recordError("LibraryMaintenance", "Failed to refresh Saved library", error)
         failedSources++
     }
 
@@ -64,7 +66,8 @@ internal suspend fun updateAllLibrarySources(
             updatedSources++
         } catch (error: CancellationException) {
             throw error
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
+            AppDiagnostics.recordError("LibraryMaintenance", "Failed to refresh Cloud library", error)
             failedSources++
         }
     }
@@ -74,12 +77,16 @@ internal suspend fun updateAllLibrarySources(
         try {
             refreshServerLibraries(connection.id)
             if (connection.providerId == SmbProvider.ID) {
-                reindexSmb(connection.id)
+                val hasIndexedLibraries = connection.libraries.isEmpty() || connection.selectedLibraries.isNotEmpty()
+                if (hasIndexedLibraries) {
+                    reindexSmb(connection.id)
+                }
             }
             updatedSources++
         } catch (error: CancellationException) {
             throw error
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
+            AppDiagnostics.recordError("LibraryMaintenance", "Failed to update server ${connection.name}", error)
             failedSources++
         }
     }

@@ -1883,6 +1883,9 @@ JNIEXPORT jlong JNICALL NP(create)(
             mpv_set_option_string(m, "vd-lavc-software-fallback", "yes");
         }
         mpv_set_option_string(m, "vd-lavc-threads", "0");
+        mpv_set_option_string(m, "demuxer-max-bytes", "150MiB");
+        mpv_set_option_string(m, "demuxer-max-back-bytes", "50MiB");
+        mpv_set_option_string(m, "demuxer-seekable-cache", "yes");
         mpv_set_option_string(m, "target-colorspace-hint", "yes");
         mpv_set_option_string(m, "target-colorspace-hint-mode", "source");
 
@@ -2209,6 +2212,13 @@ JNIEXPORT void JNICALL NP(setSubtitleVisible)(JNIEnv *, jobject, jlong handle, j
 JNIEXPORT void JNICALL NP(setSubtitleDelayMs)(JNIEnv *, jobject, jlong handle, jint delayMs) {
     Player *p = asPlayer(handle);
     if (p) mpvSetDouble(p->mpv, "sub-delay", delayMs / 1000.0);
+}
+
+JNIEXPORT void JNICALL NP(setAudioDelayMs)(JNIEnv *, jobject, jlong handle, jint delayMs) {
+    Player *p = asPlayer(handle);
+    if (!p) return;
+    int clamped = std::max(-60000, std::min(60000, static_cast<int>(delayMs)));
+    mpvSetDouble(p->mpv, "audio-delay", clamped / 1000.0);
 }
 
 JNIEXPORT void JNICALL NP(applySubtitleStyle)(

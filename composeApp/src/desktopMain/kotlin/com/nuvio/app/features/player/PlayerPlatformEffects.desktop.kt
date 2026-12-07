@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.IntSize
 import com.nuvio.app.features.player.desktop.DesktopHostOs
 import com.nuvio.app.features.player.desktop.DesktopPlayerPictureInPicture
 import com.nuvio.app.features.player.desktop.NativePlayerBridge
+import com.nuvio.app.features.player.desktop.NativePlayerController
 
 @Composable
 actual fun LockPlayerToLandscape() = Unit
@@ -63,7 +64,26 @@ actual fun rememberIsInPictureInPicture(): Boolean {
 }
 
 @Composable
-internal actual fun rememberAudioOutputKey(enabled: Boolean): String? = null
+internal actual fun rememberAudioOutputKey(enabled: Boolean): String? {
+    if (!enabled) return null
+    val activeAudioDevice by NativePlayerController.activeAudioDeviceFlow.collectAsState()
+    return remember(activeAudioDevice) {
+        normalizeDesktopAudioOutputKey(activeAudioDevice)
+    }
+}
+
+internal fun normalizeDesktopAudioOutputKey(rawDevice: String?): String {
+    val trimmed = rawDevice?.trim().orEmpty()
+    if (trimmed.isEmpty() || trimmed.equals("auto", ignoreCase = true)) {
+        return "desktop:default"
+    }
+    val sanitized = trimmed
+        .lowercase()
+        .replace(Regex("\\s+"), "_")
+        .replace(Regex("[^a-z0-9._:/-]"), "")
+        .ifBlank { "default" }
+    return "desktop:$sanitized"
+}
 
 actual fun togglePlayerPictureInPicture() {
     DesktopPlayerPictureInPicture.toggle()

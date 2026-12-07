@@ -564,15 +564,15 @@ data class NuvioToastMessage(
 object NuvioToastController {
     private val _currentToast = MutableStateFlow<NuvioToastMessage?>(null)
     val currentToast = _currentToast.asStateFlow()
-    private var nextToastId = 0L
+    private val nextToastId = kotlinx.atomicfu.atomic(0L)
 
     fun show(
         message: String,
         durationMillis: Long = 2500L,
     ) {
-        nextToastId += 1L
+        val id = nextToastId.incrementAndGet()
         _currentToast.value = NuvioToastMessage(
-            id = nextToastId,
+            id = id,
             message = message,
             durationMillis = durationMillis,
         )

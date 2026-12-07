@@ -167,17 +167,18 @@ internal actual object TailnetPlatformService {
                     lastRegisteredSignature = sig
                     log.i { "Registered Nuvio Tailnet host port=$port smbTarget=${smbTarget ?: "(default)"}" }
                 }
-                val hasColdSmb = ServerRepository.enabledConnections().any { conn ->
+                // Never force-decode large SMB indexes or trigger cold full re-scans at startup on low-RAM devices.
+                val hasCachedSmb = ServerRepository.enabledConnections().any { conn ->
                     conn.providerId == SmbProvider.ID &&
                         conn.selectedLibraries.isNotEmpty() &&
-                        SmbProvider.shared.cachedIndexOrLoad(conn.id) == null
+                        SmbProvider.shared.catalogVersion(conn.id) > 0L
                 }
-                if (hasColdSmb && prewarmJob?.isActive != true) {
+                if (hasCachedSmb && prewarmJob?.isActive != true) {
                     prewarmJob = scope.launch(Dispatchers.IO) {
-                        runCatching { SmbProvider.shared.syncAllEnabledConnectionsToSaved() }
+                        runCatching { SmbProvider.shared.syncAllEnabledConnectionsToSaved(autoIndexMissing = false) }
                             .onFailure { err ->
                                 if (err is CancellationException) throw err
-                                log.w(err) { "Failed background SMB pre-index for Tailnet host" }
+                                log.w(err) { "Failed background SMB saved-sync for Tailnet host" }
                             }
                     }
                 }

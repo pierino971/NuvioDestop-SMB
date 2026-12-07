@@ -78,26 +78,44 @@ import kotlinx.coroutines.withContext
 
 internal suspend fun warmProfileBoundRepositories() {
     withContext(Dispatchers.Default) {
-        AddonRepository.initialize()
-        CollectionRepository.initialize()
-        val enabledAddons = AddonRepository.uiState.value.addons.enabledAddons()
-        ContinueWatchingPreferencesRepository.ensureLoaded()
-        DownloadsRepository.ensureLoaded()
-        EpisodeReleaseNotificationsRepository.ensureLoaded()
-        HomeCatalogSettingsRepository.syncCatalogs(enabledAddons)
-        LibraryRepository.ensureLoaded()
-        com.nuvio.app.features.favorites.FavoritesRepository.ensureLoaded()
-        P2pSettingsRepository.ensureLoaded()
-        PlayerSettingsRepository.ensureLoaded()
-        TraktAuthRepository.ensureLoaded()
-        TraktSettingsRepository.ensureLoaded()
-        WatchedRepository.ensureLoaded()
-        WatchProgressRepository.ensureLoaded()
-        ContinueWatchingEnrichmentCache.warm(ProfileRepository.activeProfileId)
-        ServerRepository.ensureLoaded()
-        TailnetPlatformService.onProfileLoaded()
-        CollectionSyncService.startObserving()
-        ProfileSettingsSync.startObserving()
+        com.nuvio.app.core.sync.mariadb.MariaDbSyncRepository.setStartupHydrating(true)
+        try {
+            suspend fun safeWarm(step: String, block: suspend () -> Unit) {
+                try {
+                    block()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (err: Throwable) {
+                    com.nuvio.app.core.diagnostics.AppDiagnostics.recordError(
+                        "AppStartup",
+                        "Startup hydration failed at $step: ${err.message}",
+                        err,
+                    )
+                }
+            }
+            safeWarm("AddonRepository") { AddonRepository.initialize() }
+            safeWarm("CollectionRepository") { CollectionRepository.initialize() }
+            val enabledAddons = AddonRepository.uiState.value.addons.enabledAddons()
+            safeWarm("ContinueWatchingPreferences") { ContinueWatchingPreferencesRepository.ensureLoaded() }
+            safeWarm("Downloads") { DownloadsRepository.ensureLoaded() }
+            safeWarm("EpisodeReleaseNotifications") { EpisodeReleaseNotificationsRepository.ensureLoaded() }
+            safeWarm("HomeCatalogSettings") { HomeCatalogSettingsRepository.syncCatalogs(enabledAddons) }
+            safeWarm("Library") { LibraryRepository.ensureLoaded() }
+            safeWarm("Favorites") { com.nuvio.app.features.favorites.FavoritesRepository.ensureLoaded() }
+            safeWarm("P2pSettings") { P2pSettingsRepository.ensureLoaded() }
+            safeWarm("PlayerSettings") { PlayerSettingsRepository.ensureLoaded() }
+            safeWarm("TraktAuth") { TraktAuthRepository.ensureLoaded() }
+            safeWarm("TraktSettings") { TraktSettingsRepository.ensureLoaded() }
+            safeWarm("Watched") { WatchedRepository.ensureLoaded() }
+            safeWarm("WatchProgress") { WatchProgressRepository.ensureLoaded() }
+            safeWarm("ContinueWatchingEnrichment") { ContinueWatchingEnrichmentCache.warm(ProfileRepository.activeProfileId) }
+            safeWarm("ServerRepository") { ServerRepository.ensureLoaded() }
+            safeWarm("Tailnet") { TailnetPlatformService.onProfileLoaded() }
+            safeWarm("CollectionSync") { CollectionSyncService.startObserving() }
+            safeWarm("ProfileSettingsSync") { ProfileSettingsSync.startObserving() }
+        } finally {
+            com.nuvio.app.core.sync.mariadb.MariaDbSyncRepository.setStartupHydrating(false)
+        }
     }
 }
 

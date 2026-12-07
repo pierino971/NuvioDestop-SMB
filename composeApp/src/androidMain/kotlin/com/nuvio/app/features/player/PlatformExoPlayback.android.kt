@@ -19,12 +19,14 @@ internal actual fun exoNativeMemoryInfo(): ExoNativeMemoryInfo? {
     )
 }
 
-internal actual fun playbackHeapBufferMaxMb(): Int {
-    val maxHeapMb = Runtime.getRuntime().maxMemory() / (1024L * 1024L)
+internal actual fun playbackHeapBufferMaxMb(): Int =
+    computePlaybackHeapBufferMaxMb(Runtime.getRuntime().maxMemory() / (1024L * 1024L))
+
+internal fun computePlaybackHeapBufferMaxMb(maxHeapMb: Long): Int {
     val lowRam = maxHeapMb < 512L
     val raw = (maxHeapMb * if (lowRam) 0.65 else 0.85).toInt()
     val budget = if (lowRam) {
-        raw.coerceAtMost((maxHeapMb - 210L).toInt()).coerceAtLeast(100)
+        raw.coerceAtMost((maxHeapMb - 210L).toInt()).coerceAtLeast(PlaybackBufferSettings.MIN_TARGET_MB)
     } else {
         raw
     }
@@ -36,3 +38,24 @@ internal actual fun playbackCacheUsableSpaceBytes(): Long {
     val context = PlayerSettingsStorage.applicationContext() ?: return 0L
     return context.cacheDir.usableSpace.coerceAtLeast(0L)
 }
+
+internal fun isAmlogicDevice(
+    hardware: String = Build.HARDWARE.orEmpty(),
+    board: String = Build.BOARD.orEmpty(),
+    manufacturer: String = Build.MANUFACTURER.orEmpty(),
+    brand: String = Build.BRAND.orEmpty(),
+): Boolean {
+    val combined = "$hardware $board $manufacturer $brand".lowercase()
+    return combined.contains("amlogic") || combined.contains("meson")
+}
+
+internal actual fun defaultHdmiPassthroughEnabled(): Boolean =
+    defaultHdmiPassthroughEnabledFor(
+        sdkInt = Build.VERSION.SDK_INT,
+        isAmlogic = isAmlogicDevice(),
+    )
+
+internal fun defaultHdmiPassthroughEnabledFor(
+    sdkInt: Int,
+    isAmlogic: Boolean,
+): Boolean = sdkInt > Build.VERSION_CODES.P && !isAmlogic

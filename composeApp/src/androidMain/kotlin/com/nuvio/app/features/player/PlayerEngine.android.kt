@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.text.SpannableString
@@ -59,6 +60,8 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ForwardingRenderer
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -102,6 +105,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 private const val TAG = "NuvioPlayer"
 private const val PLAYER_DIAGNOSTIC_TAG = "NuvioPlayerDiag"
+private const val AUDIO_DELAY_RESYNC_DEBOUNCE_MS = 180L
 
 private class PlaybackDiagnostics {
     var prepareStartedAtMs: Long = 0L
@@ -269,6 +273,9 @@ private fun ExoPlayerSurface(
     // Tracks whether an ASS track was actively selected and video effects need activation.
     // When this flips to true, the player remember key changes and player rebuilds with effects.
     var videoEffectsNeeded by remember(playerSourceKey) { mutableStateOf(false) }
+    // Tracks whether an ASS/SSA text track is currently selected so OVERLAY mode lazily attaches
+    // AssSubtitleSurfaceView only when needed (avoiding extra SurfaceView/GL/libass threads).
+    var hasSelectedAssTrack by remember(playerSourceKey) { mutableStateOf(false) }
     val playbackDiagnostics = remember(playerSourceKey) { PlaybackDiagnostics() }
     var subtitleDelayMs by remember(playerSourceKey) { mutableStateOf(0) }
     var selectedExternalSubtitleMimeType by remember(playerSourceKey) { mutableStateOf<String?>(null) }
@@ -278,8 +285,21 @@ private fun ExoPlayerSurface(
         mutableStateOf<MediaItem.SubtitleConfiguration?>(null)
     }
     val latestSubtitleDelayMs = rememberUpdatedState(subtitleDelayMs)
+    // Seed from saved per-device delay synchronously before exoPlayer.prepare() so initial
+    // playback starts at the right A/V offset without an unflushed mid-stream PTS jump.
+    val initialAudioDelayUs = remember(context, playerSettings.rememberAudioDelayPerDevice) {
+        if (playerSettings.rememberAudioDelayPerDevice) {
+            val savedMs = context.currentMediaAudioOutputKey()
+                ?.let(PlayerTrackPreferenceStorage::loadAudioDelayMs)
+                ?.coerceIn(AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS)
+                ?: 0
+            savedMs.toLong() * 1_000L
+        } else {
+            0L
+        }
+    }
     // Read by the loading and playback threads; outlives player rebuilds of the same surface.
-    val audioDelayUs = remember { AtomicLong(0L) }
+    val audioDelayUs = remember { AtomicLong(initialAudioDelayUs) }
     // Read by the playback thread's audio sink; every rebuilt player picks up the current gain.
     val audioAmplificationDb = remember { AtomicInteger(AUDIO_AMPLIFICATION_MIN_DB) }
     val centerMixLevelDb = remember { AtomicInteger(0) }
@@ -319,6 +339,11 @@ private fun ExoPlayerSurface(
     val isLocalFileSource = remember(resolvedMediaItem) {
         resolvedMediaItem.isLocalFileSource()
     }
+    val isLoopbackSource = remember(sourceUrl) {
+        isLoopbackPlaybackSource(sourceUrl)
+    }
+    val effectiveTunnelingEnabled = playerSettings.tunnelingEnabled &&
+        !(Build.VERSION.SDK_INT <= Build.VERSION_CODES.P && isAmlogicDevice())
 
     val extractorsFactory = remember(sourceUrl) {
         DefaultExtractorsFactory()
@@ -428,6 +453,7 @@ private fun ExoPlayerSurface(
         playerSettings.bufferForPlaybackAfterRebufferMs,
         playerSettings.backBufferDurationMs,
         playerSettings.targetBufferSizeMb,
+        playerSettings.hdmiPassthroughEnabled,
         videoEffectsNeeded,
     ) {
         applyExoPlayerNativeMemory(playerSettings.exoNativeMemoryEnabled)
@@ -445,7 +471,11 @@ private fun ExoPlayerSurface(
             )
             else -> null
         }
-        Log.i(TAG, "Audio downmix: ${audioDownmix?.channels?.settingValue ?: "off"} (bluetooth=$bluetoothOutput)")
+        Log.i(
+            TAG,
+            "Audio downmix: ${audioDownmix?.channels?.settingValue ?: "off"} " +
+                "(bluetooth=$bluetoothOutput, hdmiPassthrough=${playerSettings.hdmiPassthroughEnabled})",
+        )
         val renderersFactory = SubtitleOffsetRenderersFactory(
             context = context,
             subtitleDelayUsProvider = { latestSubtitleDelayMs.value.toLong() * 1_000L },
@@ -453,6 +483,7 @@ private fun ExoPlayerSurface(
             audioAmplificationDbProvider = audioAmplificationDb::get,
             audioDownmix = audioDownmix,
             preferAppAudioDecoder = bluetoothOutput,
+            hdmiPassthroughEnabled = playerSettings.hdmiPassthroughEnabled,
             centerMixLevelDbProvider = centerMixLevelDb::get,
             onFfmpegAudioRenderer = ffmpegAudioRenderer::set,
             shouldNormalizeCuePositionProvider = {
@@ -477,7 +508,7 @@ private fun ExoPlayerSurface(
         val trackSelector = DefaultTrackSelector(context).apply {
             var parameters = buildUponParameters()
                 .setAllowInvalidateSelectionsOnRendererCapabilitiesChange(true)
-            if (playerSettings.tunnelingEnabled) {
+            if (effectiveTunnelingEnabled) {
                 parameters = parameters.setTunnelingEnabled(true)
             }
             val captioningManager = context.getSystemService(Context.CAPTIONING_SERVICE)
@@ -514,6 +545,7 @@ private fun ExoPlayerSurface(
                 targetBufferSizeMb = playerSettings.targetBufferSizeMb,
             ),
             localFileSource = isLocalFileSource,
+            loopbackSource = isLoopbackSource,
         )
 
         // Audio focus is handled by PlayerAudioFocus, so a denied request (e.g. during a call)
@@ -540,15 +572,18 @@ private fun ExoPlayerSurface(
                 renderersFactory = renderersFactory,
                 audioDelayUsProvider = audioDelayUs::get,
             ).also { builtPlayer ->
-                builtPlayer.getAssHandlerCompat()?.applyAssFontScaleCompat(
-                    playerSettings.assSubtitleStyle.assScale.toFloat(),
-                )
+                builtPlayer.getAssHandlerCompat()?.let { handler ->
+                    handler.audioDelayUs = audioDelayUs.get()
+                    handler.applyAssFontScaleCompat(
+                        playerSettings.assSubtitleStyle.assScale.toFloat(),
+                    )
+                }
                 // Apply video effects only when ASS track was detected as selected.
                 // On first init videoEffectsNeeded is false. When onTracksChanged
                 // detects a selected ASS track, it flips to true which triggers a
                 // player rebuild via the remember key.
                 if (videoEffectsNeeded) {
-                    val effectiveMode = if (playerSettings.tunnelingEnabled) "OVERLAY" else playerSettings.libassRenderMode
+                    val effectiveMode = if (effectiveTunnelingEnabled) "OVERLAY" else playerSettings.libassRenderMode
                     if (effectiveMode != "OVERLAY") {
                         builtPlayer.getAssHandlerCompat()?.let { handler ->
                             builtPlayer.setVideoEffects(
@@ -568,6 +603,15 @@ private fun ExoPlayerSurface(
                 .setRenderersFactory(renderersFactory)
                 .setMediaSourceFactory(AudioDelayMediaSourceFactory(mediaSourceFactory, audioDelayUs::get))
                 .build()
+        }
+
+        if (
+            shouldUseClosestSyncSeek(
+                sdkInt = Build.VERSION.SDK_INT,
+                isLowRam = NuvioExoPlayerPerformanceHelper.isLowRamDevice(context),
+            )
+        ) {
+            player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
         }
 
         player.applySubtitleTrackPreferences(
@@ -634,6 +678,7 @@ private fun ExoPlayerSurface(
                 "mime=${mediaItem.localConfiguration?.mimeType ?: "auto"} " +
                 "startPositionMs=${requestedStartPositionMs ?: 0L}",
         )
+        exoPlayer.getAssHandlerCompat()?.audioDelayUs = audioDelayUs.get()
         exoPlayer.setPlaybackMediaItem(mediaItem, requestedStartPositionMs)
         if (!stallSession.isReopening(fallbackStartPositionMs)) {
             initialPositionRequestKey?.let { key ->
@@ -649,6 +694,7 @@ private fun ExoPlayerSurface(
     val pendingSubtitleTrackIndex = remember { mutableListOf<Int>() }
     val pendingAudioTrackSelection = remember { mutableListOf<TrackSelectionSnapshot>() }
     var subtitleSelectionJob by remember { mutableStateOf<Job?>(null) }
+    var audioDelayResyncJob by remember(exoPlayer) { mutableStateOf<Job?>(null) }
     val isInPip = rememberIsInPictureInPicture()
     // Player size outside PiP, so PiP subtitles keep the full-screen size relative to the video.
     var playerSizeOutsidePip by remember { mutableStateOf(IntSize.Zero) }
@@ -876,15 +922,16 @@ private fun ExoPlayerSurface(
                         exoPlayer.selectTrackByIndex(C.TRACK_TYPE_TEXT, idx)
                     }
                 }
+                val hasSelectedAss = tracks.groups.any { group ->
+                    group.isSelected && group.type == C.TRACK_TYPE_TEXT &&
+                        (0 until group.length).any { i ->
+                            group.isTrackSelected(i) && group.getTrackFormat(i).isAssSubtitleFormat()
+                        }
+                }
+                hasSelectedAssTrack = hasSelectedAss
                 // Trigger player rebuild with video effects when ASS track becomes selected
                 // and render mode is VIDEO_EFFECT.
                 if (!videoEffectsNeeded && useLibass && libassRenderMode != "OVERLAY") {
-                    val hasSelectedAss = tracks.groups.any { group ->
-                        group.isSelected && group.type == C.TRACK_TYPE_TEXT &&
-                            (0 until group.length).any { i ->
-                                group.isTrackSelected(i) && group.getTrackFormat(i).isAssSubtitleFormat()
-                            }
-                    }
                     val hasDvVideo = tracks.groups.any { group ->
                         group.isSelected && group.type == C.TRACK_TYPE_VIDEO &&
                             (0 until group.length).any { i ->
@@ -925,6 +972,7 @@ private fun ExoPlayerSurface(
             exoPlayer.removeListener(listener)
             playerViewRef?.keepScreenOn = false
             subtitleSelectionJob?.cancel()
+            audioDelayResyncJob?.cancel()
             sidecarController.stopSidecarAddonSubtitle(clearView = true)
         }
     }
@@ -1252,8 +1300,21 @@ private fun ExoPlayerSurface(
 
                 override fun setAudioDelayMs(delayMs: Int) {
                     val delayUs = delayMs.coerceIn(AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS).toLong() * 1000L
-                    audioDelayUs.set(delayUs)
+                    val previousUs = audioDelayUs.getAndSet(delayUs)
                     exoPlayer.getAssHandlerCompat()?.audioDelayUs = delayUs
+                    if (previousUs != delayUs) {
+                        val state = exoPlayer.playbackState
+                        if (state == Player.STATE_READY || state == Player.STATE_BUFFERING) {
+                            audioDelayResyncJob?.cancel()
+                            audioDelayResyncJob = coroutineScope.launch {
+                                delay(AUDIO_DELAY_RESYNC_DEBOUNCE_MS)
+                                val currentState = exoPlayer.playbackState
+                                if (currentState == Player.STATE_READY || currentState == Player.STATE_BUFFERING) {
+                                    exoPlayer.seekTo(exoPlayer.currentPosition.coerceAtLeast(0L))
+                                }
+                            }
+                        }
+                    }
                 }
 
                 override val supportsAudioAmplification = true
@@ -1309,8 +1370,9 @@ private fun ExoPlayerSurface(
                     syncLibassOverlay(
                         player = exoPlayer,
                         enabled = useLibass,
+                        hasSelectedAss = hasSelectedAssTrack,
                         renderMode = libassRenderMode,
-                        tunnelingEnabled = playerSettings.tunnelingEnabled,
+                        tunnelingEnabled = effectiveTunnelingEnabled,
                     )
                     if (subtitleStyleGuard.shouldApply(this, currentSubtitleStyle, pipVideoHeightPx)) {
                         applySubtitleStyle(currentSubtitleStyle, pipVideoHeightPx)
@@ -1327,8 +1389,9 @@ private fun ExoPlayerSurface(
                 playerView.syncLibassOverlay(
                     player = exoPlayer,
                     enabled = useLibass,
+                    hasSelectedAss = hasSelectedAssTrack,
                     renderMode = libassRenderMode,
-                    tunnelingEnabled = playerSettings.tunnelingEnabled,
+                    tunnelingEnabled = effectiveTunnelingEnabled,
                 )
                 if (subtitleStyleGuard.shouldApply(playerView, currentSubtitleStyle, pipVideoHeightPx)) {
                     playerView.applySubtitleStyle(currentSubtitleStyle, pipVideoHeightPx)
@@ -1720,7 +1783,7 @@ private class NuvioLibmpvView(
     videoOutput: AndroidLibmpvVideoOutput,
     private val hardwareDecodingEnabled: Boolean,
     private val yuv420pEnabled: Boolean,
-) : MpvSurfaceView(context, videoOutput.mpvValue) {
+) : MpvSurfaceView(context, resolveAndroidLibmpvVideoOutput(videoOutput)) {
     private var currentSourceUrl: String? = null
     private var currentSourceAudioUrl: String? = null
     private var currentRequestHeaders: Map<String, String> = emptyMap()
@@ -1796,7 +1859,16 @@ private class NuvioLibmpvView(
 
     override fun initOptions() {
         mpv.command("apply-profile", "fast")
-        mpv.setOptionString("hwdec", if (hardwareDecodingEnabled) "auto" else "no")
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            mpv.setOptionString("gpu-api", "opengl").logIfMpvError("gpu-api")
+        }
+        mpv.setOptionString(
+            "hwdec",
+            if (hardwareDecodingEnabled) "mediacodec,mediacodec-copy" else "no",
+        )
+        mpv.setOptionString("ao", "audiotrack,opensles").logIfMpvError("ao")
+        mpv.setOptionString("framedrop", "decoder+vo").logIfMpvError("framedrop")
+        mpv.setOptionString("video-sync", "audio").logIfMpvError("video-sync")
         if (yuv420pEnabled) {
             mpv.setOptionString("vf", "format=yuv420p")
         }
@@ -1805,8 +1877,9 @@ private class NuvioLibmpvView(
         mpv.setOptionString("ytdl", "no").logIfMpvError("ytdl")
         mpv.setOptionString("tls-verify", "yes")
         mpv.setOptionString("tls-ca-file", "${context.filesDir.path}/cacert.pem")
-        mpv.setOptionString("demuxer-max-bytes", "${libmpvCacheBytes()}").logIfMpvError("demuxer-max-bytes")
-        mpv.setOptionString("demuxer-max-back-bytes", "${libmpvCacheBytes()}").logIfMpvError("demuxer-max-back-bytes")
+        val cacheLimits = libmpvCacheLimits(context)
+        mpv.setOptionString("demuxer-max-bytes", "${cacheLimits.maxBytes}").logIfMpvError("demuxer-max-bytes")
+        mpv.setOptionString("demuxer-max-back-bytes", "${cacheLimits.maxBackBytes}").logIfMpvError("demuxer-max-back-bytes")
         // Room above 100% for the player's amplification (+10 dB is about 316%).
         mpv.setOptionString("volume-max", "$LIBMPV_MAX_VOLUME_PERCENT").logIfMpvError("volume-max")
         mpv.setOptionString("vd-lavc-film-grain", "cpu")
@@ -2311,8 +2384,50 @@ private data class LibmpvTrack(
 
 private const val LIBMPV_MAX_VOLUME_PERCENT = 400
 
-private fun libmpvCacheBytes(): Int =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) 64 * 1024 * 1024 else 32 * 1024 * 1024
+internal data class LibmpvCacheLimits(
+    val maxBytes: Int,
+    val maxBackBytes: Int,
+)
+
+internal fun resolveAndroidLibmpvVideoOutput(
+    requested: AndroidLibmpvVideoOutput,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+): String = if (sdkInt <= Build.VERSION_CODES.P && requested == AndroidLibmpvVideoOutput.GpuNext) {
+    AndroidLibmpvVideoOutput.Gpu.mpvValue
+} else {
+    requested.mpvValue
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun resolveLibmpvCacheLimits(
+    totalRamBytes: Long,
+    isAndroidLowRam: Boolean,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+): LibmpvCacheLimits {
+    if (NuvioExoPlayerPerformanceHelper.isLowRam(totalRamBytes, isAndroidLowRam)) {
+        return LibmpvCacheLimits(
+            maxBytes = 24 * 1024 * 1024,
+            maxBackBytes = 8 * 1024 * 1024,
+        )
+    }
+    val bytes = if (sdkInt >= Build.VERSION_CODES.O_MR1) 64 * 1024 * 1024 else 32 * 1024 * 1024
+    return LibmpvCacheLimits(maxBytes = bytes, maxBackBytes = bytes)
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun libmpvCacheLimits(context: Context): LibmpvCacheLimits {
+    val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    val isAndroidLowRam = activityManager?.isLowRamDevice == true
+    return resolveLibmpvCacheLimits(
+        totalRamBytes = NuvioExoPlayerPerformanceHelper.deviceRamBytes(context),
+        isAndroidLowRam = isAndroidLowRam,
+    )
+}
+
+internal fun shouldUseClosestSyncSeek(
+    sdkInt: Int,
+    isLowRam: Boolean,
+): Boolean = sdkInt <= Build.VERSION_CODES.P || isLowRam
 
 private fun Int.logIfMpvError(option: String) {
     if (this < 0) Log.w(TAG, "libmpv option failed: $option status=$this")
@@ -2500,15 +2615,17 @@ private fun PlayerResizeMode.toExoResizeMode(): Int =
 private fun PlayerView.syncLibassOverlay(
     player: ExoPlayer,
     enabled: Boolean,
+    hasSelectedAss: Boolean = false,
     renderMode: String = "VIDEO_EFFECT",
     tunnelingEnabled: Boolean = false,
 ) {
     // Atlas pipeline always draws through AssSubtitleSurfaceView in the top-level overlay container.
     val containerId = R.id.libass_overlay_container_gl
     val overlayContainer = findViewById<android.widget.FrameLayout>(containerId) ?: return
-    // Overlay is needed only in OVERLAY render mode or tunneled playback.
-    // VIDEO_EFFECT draws subtitles directly onto each video frame - no overlay needed.
-    val needsOverlay = enabled && (renderMode == "OVERLAY" || tunnelingEnabled)
+    // Overlay is needed only when an ASS/SSA track is actually selected in OVERLAY mode or
+    // tunneled playback. Lazily attaching avoids spawning SurfaceView + AtlasGlThread +
+    // AtlasLibassThread on Mali-450/low-end GPUs during non-ASS playback.
+    val needsOverlay = enabled && hasSelectedAss && (renderMode == "OVERLAY" || tunnelingEnabled)
     val boundPlayer = getTag(R.id.libass_overlay_bound_player) as? ExoPlayer
     val hasOverlayChild = overlayContainer.hasAssOverlayChild()
 
@@ -2981,6 +3098,7 @@ private class SubtitleOffsetRenderersFactory(
     private val audioAmplificationDbProvider: () -> Int,
     private val audioDownmix: FfmpegAudioDownmix?,
     private val preferAppAudioDecoder: Boolean,
+    private val hdmiPassthroughEnabled: Boolean,
     private val centerMixLevelDbProvider: () -> Int,
     private val onFfmpegAudioRenderer: (FfmpegAudioRenderer?) -> Unit,
     private val shouldNormalizeCuePositionProvider: () -> Boolean,
@@ -2993,9 +3111,23 @@ private class SubtitleOffsetRenderersFactory(
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean,
     ): AudioSink {
-        return DefaultAudioSink.Builder(context)
+        val builder = if (hdmiPassthroughEnabled) {
+            DefaultAudioSink.Builder(context)
+        } else {
+            // CRITICAL: DefaultAudioSink.Builder(context) silently ignores setAudioCapabilities(...).
+            // Use the no-arg Builder with DEFAULT_AUDIO_CAPABILITIES so isOutputPcm stays true
+            // and AudioTrackPositionTracker.maybeUpdateLatency() runs cleanly.
+            @Suppress("DEPRECATION")
+            DefaultAudioSink.Builder()
+                .setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+        }
+        // CRITICAL: Never enable AudioTrack playback params on Android 9 / Amlogic.
+        val safePlaybackParams = enableAudioTrackPlaybackParams &&
+            Build.VERSION.SDK_INT > Build.VERSION_CODES.P &&
+            !isAmlogicDevice()
+        return builder
             .setEnableFloatOutput(enableFloatOutput)
-            .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+            .setEnableAudioTrackPlaybackParams(safePlaybackParams)
             .setAudioProcessors(arrayOf(GainAudioProcessor(audioAmplificationDbProvider)))
             .build()
     }
@@ -3014,7 +3146,10 @@ private class SubtitleOffsetRenderersFactory(
         super.buildAudioRenderers(
             context,
             if (preferAppAudioDecoder) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER else extensionRendererMode,
-            DolbyFreeMediaCodecSelector(mediaCodecSelector),
+            DolbyFreeMediaCodecSelector(
+                delegate = mediaCodecSelector,
+                hdmiPassthroughEnabled = hdmiPassthroughEnabled,
+            ),
             enableDecoderFallback,
             audioSink,
             eventHandler,
@@ -3062,13 +3197,14 @@ private class SubtitleOffsetRenderersFactory(
 }
 
 /**
- * Hides the crashing platform Dolby decoders (e.g. `c2.dolby.eac3.decoder.eac3`) from the
- * MediaCodec audio renderer so the bundled ffmpeg extension renderer handles AC-3/E-AC-3
- * (including E-AC-3 JOC) from the very first prepare attempt instead of failing once and retrying.
+ * Hides crashing platform Dolby decoders (e.g. `c2.dolby.eac3.decoder.eac3`) and Amlogic firmware
+ * OMX audio decoders (`OMX.amlogic.audio.decoder.*`) from the MediaCodec audio renderer so the
+ * bundled ffmpeg extension renderer decodes cleanly to PCM from the first prepare attempt.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 private class DolbyFreeMediaCodecSelector(
     private val delegate: MediaCodecSelector,
+    private val hdmiPassthroughEnabled: Boolean,
 ) : MediaCodecSelector {
     override fun getDecoderInfos(
         mimeType: String,
@@ -3080,14 +3216,38 @@ private class DolbyFreeMediaCodecSelector(
             requiresSecureDecoder,
             requiresTunnelingDecoder,
         )
-        if (mimeType != MimeTypes.AUDIO_AC3 &&
-            mimeType != MimeTypes.AUDIO_E_AC3 &&
-            mimeType != MimeTypes.AUDIO_E_AC3_JOC
-        ) {
-            return decoderInfos
+        return decoderInfos.filterNot { info ->
+            shouldExcludeAudioDecoder(
+                codecName = info.name,
+                mimeType = mimeType,
+                hdmiPassthroughEnabled = hdmiPassthroughEnabled,
+            )
         }
-        return decoderInfos.filterNot { it.name.contains("dolby", ignoreCase = true) }
     }
+}
+
+internal fun shouldExcludeAudioDecoder(
+    codecName: String,
+    mimeType: String,
+    hdmiPassthroughEnabled: Boolean,
+): Boolean {
+    val isDolbyMime = mimeType == MimeTypes.AUDIO_AC3 ||
+        mimeType == MimeTypes.AUDIO_E_AC3 ||
+        mimeType == MimeTypes.AUDIO_E_AC3_JOC
+    if (isDolbyMime && codecName.contains("dolby", ignoreCase = true)) {
+        return true
+    }
+    val isAmlogicAudioDecoder = codecName.startsWith("OMX.amlogic.audio.decoder.", ignoreCase = true)
+    if (!isAmlogicAudioDecoder) return false
+    if (!hdmiPassthroughEnabled && MimeTypes.isAudio(mimeType)) {
+        return true
+    }
+    return isDolbyMime ||
+        mimeType == MimeTypes.AUDIO_DTS ||
+        mimeType == MimeTypes.AUDIO_DTS_HD ||
+        mimeType == MimeTypes.AUDIO_DTS_EXPRESS ||
+        mimeType == MimeTypes.AUDIO_DTS_X ||
+        mimeType == MimeTypes.AUDIO_TRUEHD
 }
 
 private class CueNormalizingTextOutput(
@@ -3219,8 +3379,10 @@ private fun diagnosticPlaybackSource(value: String): String = runCatching {
     "scheme=${uri.scheme ?: "none"},host=${host.ifBlank { "none" }},port=${uri.port},loopback=$isLoopback"
 }.getOrDefault("unparseable")
 
-private fun isLoopbackPlaybackSource(value: String): Boolean = runCatching {
-    when (Uri.parse(value).host.orEmpty().lowercase()) {
+internal fun isLoopbackPlaybackSource(value: String): Boolean = runCatching {
+    val uri = runCatching { URI(value) }.getOrNull()
+    val host = (uri?.host ?: Uri.parse(value)?.host).orEmpty().trim('[', ']').lowercase()
+    when (host) {
         "127.0.0.1", "localhost", "::1" -> true
         else -> false
     }

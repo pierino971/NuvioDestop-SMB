@@ -280,7 +280,13 @@ object ServerRepository {
 
     suspend fun refreshLibraries(connectionId: String) {
         val libraries = call(connectionId) { provider, session -> provider.libraries(session) }
-        updateConnection(connectionId) { it.copy(libraries = mergeLibraries(it.libraries, libraries)) }
+        val current = connection(connectionId) ?: return
+        val merged = mergeLibraries(current.libraries, libraries)
+        if (merged == current.libraries) return
+        updateConnection(connectionId) {
+            val latestMerged = mergeLibraries(it.libraries, libraries)
+            if (latestMerged == it.libraries) it else it.copy(libraries = latestMerged)
+        }
     }
 
     fun setLibrarySelected(connectionId: String, libraryId: String, selected: Boolean) {
@@ -299,6 +305,29 @@ object ServerRepository {
             TailnetPlatformService.onLocalSmbChanged()
         } else if (providerId == TAILNET_PEER_PROVIDER_ID) {
             TailnetPlatformService.onServerConnectionStateChanged(connectionId)
+        }
+    }
+
+    fun setLibraryBrowseOnly(connectionId: String, libraryId: String, browseOnly: Boolean) {
+        var providerId = ""
+        updateConnection(connectionId) { connection ->
+            providerId = connection.providerId
+            val updatedBase = connection.libraries.map {
+                if (it.id == libraryId) it.copy(browseOnly = browseOnly) else it
+            }
+            // If switching back from browseOnly -> indexed while selected, enforce indexed overlap rules.
+            val targetSelected = updatedBase.firstOrNull { it.id == libraryId }?.selected == true
+            val resolved = if (!browseOnly && targetSelected) {
+                provider(connection)?.updateLibrarySelection(updatedBase, libraryId, true) ?: updatedBase
+            } else {
+                updatedBase
+            }
+            connection.copy(libraries = resolved)
+        }
+        if (providerId == SmbProvider.ID) {
+            val smbProvider = (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
+            scope.launch { runCatching { smbProvider.onConnectionStateChanged(connectionId) } }
+            TailnetPlatformService.onLocalSmbChanged()
         }
     }
 
@@ -426,7 +455,9 @@ object ServerRepository {
 
     private fun updateConnection(connectionId: String, transform: (ServerConnection) -> ServerConnection) {
         ensureLoaded()
-        val connections = _uiState.value.connections.map { if (it.id == connectionId) transform(it) else it }
+        val current = _uiState.value.connections
+        val connections = current.map { if (it.id == connectionId) transform(it) else it }
+        if (connections == current) return
         saveConnections(connections, invalidate = true)
     }
 
@@ -499,8 +530,15 @@ object ServerRepository {
     }
 
     private fun mergeLibraries(previous: List<ServerLibrary>, current: List<ServerLibrary>): List<ServerLibrary> {
-        val selection = previous.associate { it.id to it.selected }
-        return current.map { library -> library.copy(selected = selection[library.id] ?: library.selected) }
+        val prevById = previous.associateBy { it.id }
+        return current.map { library ->
+            val prev = prevById[library.id]
+            if (prev != null) {
+                library.copy(selected = prev.selected, browseOnly = prev.browseOnly)
+            } else {
+                library
+            }
+        }
     }
 
     private const val MAX_ACCOUNT_TOKEN_LENGTH = 1024

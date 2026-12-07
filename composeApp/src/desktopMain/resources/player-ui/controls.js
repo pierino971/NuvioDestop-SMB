@@ -95,6 +95,11 @@ const speedOptionList = document.getElementById("speedOptionList");
 const speedPanelTitle = document.getElementById("speedPanelTitle");
 const audioPanelTitle = document.getElementById("audioPanelTitle");
 const audioTrackList = document.getElementById("audioTrackList");
+const audioDelayLabel = document.getElementById("audioDelayLabel");
+const audioDelayMinus = document.getElementById("audioDelayMinus");
+const audioDelayValue = document.getElementById("audioDelayValue");
+const audioDelayPlus = document.getElementById("audioDelayPlus");
+const audioDelayReset = document.getElementById("audioDelayReset");
 const subtitleTrackList = document.getElementById("subtitleTrackList");
 const subtitlePanelTitle = document.getElementById("subtitlePanelTitle");
 const subtitleLanguageRailTitle = document.getElementById("subtitleLanguageRailTitle");
@@ -273,6 +278,7 @@ let state = {
   p2pConsentCancelLabel: "Cancel",
   audioTracksPanelTitle: "Audio Tracks",
   noAudioTracksLabel: "No audio tracks available",
+  audioDelayLabel: "Audio Delay",
   subtitlesPanelTitle: "Subtitles",
   subtitleLanguagesLabel: "Languages",
   subtitleBuiltInTabLabel: "Built-in",
@@ -383,6 +389,7 @@ let state = {
   showCustomSubtitleStyleToggle: false,
   customSubtitleStylingEnabled: false,
   subtitleDelayMs: 0,
+  audioDelayMs: 0,
   hasSelectedAddonSubtitle: false,
   subtitleAutoSyncCapturedPositionMs: -1,
   subtitleAutoSyncCues: [],
@@ -1231,8 +1238,17 @@ const renderSpeedOptionList = () => {
   });
 };
 
+const renderAudioDelayControls = () => {
+  if (!audioDelayLabel || !audioDelayValue || !audioDelayReset) return;
+  audioDelayLabel.textContent = state.audioDelayLabel || "Audio Delay";
+  audioDelayValue.textContent = formatDelay(state.audioDelayMs);
+  audioDelayReset.textContent = state.resetLabel || "Reset";
+  audioDelayReset.disabled = (Number(state.audioDelayMs) || 0) === 0;
+};
+
 const renderAudioTrackList = () => {
   audioPanelTitle.textContent = state.audioTracksPanelTitle || "Audio Tracks";
+  renderAudioDelayControls();
   audioTrackList.textContent = "";
   const tracks = normalizeTracks(state.audioTracks);
   if (tracks.length === 0) {
@@ -3340,6 +3356,18 @@ modalElements.forEach(modal => {
   });
 });
 
+audioDelayMinus.addEventListener("click", event => {
+  event.stopPropagation();
+  send("audioDelayDelta", event.shiftKey ? -50 : -25);
+});
+audioDelayPlus.addEventListener("click", event => {
+  event.stopPropagation();
+  send("audioDelayDelta", event.shiftKey ? 50 : 25);
+});
+audioDelayReset.addEventListener("click", event => {
+  event.stopPropagation();
+  send("audioDelayReset", 0);
+});
 subtitleDelayMinus.addEventListener("click", event => {
   event.stopPropagation();
   send("subtitleDelayDelta", -100);

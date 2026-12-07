@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.awt.SwingWindow
 import androidx.compose.ui.configureSwingGlobalsForCompose
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -14,6 +15,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.window.LocalWindowExceptionHandlerFactory
+import androidx.compose.ui.window.WindowExceptionHandler
+import androidx.compose.ui.window.WindowExceptionHandlerFactory
 import org.jetbrains.compose.resources.painterResource
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
@@ -21,6 +25,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.deeplink.handleAppUrl
+import com.nuvio.app.core.diagnostics.AppDiagnostics
 import com.nuvio.app.core.diagnostics.SentryInitializer
 import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.core.ui.ProvideDesktopWindowInsets
@@ -58,6 +63,7 @@ private const val MacosDarkAquaAppearance = "NSAppearanceNameDarkAqua"
 
 @OptIn(ExperimentalComposeUiApi::class)
 fun main(args: Array<String>) {
+    AppDiagnostics.install()
     // On Linux, initialize GTK BEFORE AWT/Compose/Skia to prevent GdkDisplayManager
     // type registration conflict (Skiko partially loads GDK without full GTK init).
     if (System.getProperty("os.name", "").lowercase().contains("linux")) {
@@ -139,13 +145,25 @@ fun main(args: Array<String>) {
             exitApplication()
         }
 
-        SwingWindow(
-            onCloseRequest = closeApplication,
-            title = if (smokePlayerUrl == null) "Nuvio" else "Nuvio Player Smoke",
-            state = windowState,
-            icon = painterResource(appIconState.selected.transparentPreviewResource),
-            init = ::configureMacosWindowBeforePeer,
-        ) {
+        val defaultExceptionHandlerFactory = LocalWindowExceptionHandlerFactory.current
+        val diagnosticsExceptionHandlerFactory = remember(defaultExceptionHandlerFactory) {
+            WindowExceptionHandlerFactory { window ->
+                val delegate = defaultExceptionHandlerFactory.exceptionHandler(window)
+                WindowExceptionHandler { throwable ->
+                    AppDiagnostics.recordCrash(Thread.currentThread().name, throwable)
+                    delegate.onException(throwable)
+                }
+            }
+        }
+
+        CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides diagnosticsExceptionHandlerFactory) {
+            SwingWindow(
+                onCloseRequest = closeApplication,
+                title = if (smokePlayerUrl == null) "Nuvio" else "Nuvio Player Smoke",
+                state = windowState,
+                icon = painterResource(appIconState.selected.transparentPreviewResource),
+                init = ::configureMacosWindowBeforePeer,
+            ) {
             MacosAppMenuBar(
                 onCloseRequest = closeApplication,
                 onMinimizeRequest = { windowState.isMinimized = true },
@@ -257,6 +275,7 @@ fun main(args: Array<String>) {
                         onError = {},
                     )
                 }
+            }
             }
         }
     }

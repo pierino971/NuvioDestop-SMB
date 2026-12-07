@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.controller.ControllerFocusZone
 import com.nuvio.app.controller.controllerFocusable
+import com.nuvio.app.core.diagnostics.AppDiagnostics
 import com.nuvio.app.core.ui.ScreenActivityEffect
 import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.i18n.localizedByteUnit
@@ -106,6 +108,7 @@ import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.components.HomeEmptyStateCard
 import com.nuvio.app.features.home.components.PosterGridRow
 import com.nuvio.app.features.servers.ServerItemRef
+import com.nuvio.app.features.servers.ServerLibraryRef
 import com.nuvio.app.features.servers.ServerProviders
 import com.nuvio.app.features.servers.ServerRepository
 import com.nuvio.app.features.servers.message
@@ -124,9 +127,12 @@ import com.nuvio.app.features.watching.application.WatchingState
 import com.nuvio.app.core.poster.CustomPosterScreen
 import com.nuvio.app.core.poster.CustomPosterUrlRepository
 import com.nuvio.app.core.poster.withCustomPosterUrl
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import nuvio.composeapp.generated.resources.*
@@ -147,6 +153,7 @@ fun LibraryScreen(
     onPreviewClick: ((MetaPreview) -> Unit)? = null,
     onPreviewLongClick: ((MetaPreview) -> Unit)? = null,
     onDownloadsClick: (() -> Unit)? = null,
+    onBrowseSmbFolder: ((connectionId: String, rootPath: String, folderName: String) -> Unit)? = null,
     disintegrationRequest: DisintegrationRequest<String>? = null,
 ) {
     val uiState by remember {
@@ -186,6 +193,11 @@ fun LibraryScreen(
         ServerRepository.uiState
     }.collectAsStateWithLifecycle()
     val hasServers = serversUiState.connections.any { it.enabled }
+    val browseOnlyFolders = remember(serversUiState.connections) {
+        serversUiState.connections
+            .filter { it.enabled }
+            .flatMap { conn -> conn.browseOnlyLibraries.map { lib -> ServerLibraryRef(conn, lib) } }
+    }
     var sourceModeName by rememberSaveable { mutableStateOf(LibraryViewMode.Saved.name) }
     val sourceMode = remember(sourceModeName, hasServers) {
         runCatching { LibraryViewMode.valueOf(sourceModeName) }.getOrDefault(LibraryViewMode.Saved)
@@ -217,11 +229,12 @@ fun LibraryScreen(
     val smbProvider = remember {
         (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
     }
-    val smbProgressMap by smbProvider.progress.collectAsStateWithLifecycle()
+    val isSmbIndexing by remember(smbProvider) {
+        smbProvider.progress.map { it.isNotEmpty() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = smbProvider.progress.value.isNotEmpty())
     val smbSummariesMap by smbProvider.summaries.collectAsStateWithLifecycle()
     val smbIndexFailures by smbProvider.indexFailures.collectAsStateWithLifecycle()
     val tailscaleUiState by TailscaleRepository.uiState.collectAsStateWithLifecycle()
-    val activeSmbProgress = remember(smbProgressMap) { smbProgressMap.values.firstOrNull() }
     val unifiedSummaryStats by produceState(
         initialValue = UnifiedLibraryStats(),
         key1 = uiState.items,
@@ -304,19 +317,38 @@ fun LibraryScreen(
     }
     val providerOrders = rememberLibraryProviderOrders(uiState.sourceMode, orderListKeys, effectiveSortOption)
     val visibleSortOption = if (providerOrders.failed) LibrarySortOption.DEFAULT else effectiveSortOption
-    val sortedSections = remember(uiState.sections, displaySettings, uiState.sourceMode, sourceMode, providerOrders) {
-        if (sourceMode == LibraryViewMode.Saved && displaySettings.layoutMode == LibraryLayoutMode.HORIZONTAL) {
-            sortLibrarySections(
-                sections = uiState.sections,
-                selected = visibleSortOption,
-                sourceMode = uiState.sourceMode,
-                providerOrders = providerOrders.ranks,
-            )
+    val sortedSections by produceState(
+        initialValue = emptyList<LibrarySection>(),
+        uiState.sections,
+        displaySettings,
+        uiState.sourceMode,
+        sourceMode,
+        providerOrders,
+    ) {
+        value = if (sourceMode == LibraryViewMode.Saved && displaySettings.layoutMode == LibraryLayoutMode.HORIZONTAL) {
+            withContext(Dispatchers.Default) {
+                sortLibrarySections(
+                    sections = uiState.sections,
+                    selected = visibleSortOption,
+                    sourceMode = uiState.sourceMode,
+                    providerOrders = providerOrders.ranks,
+                )
+            }
         } else {
             emptyList()
         }
     }
-    val verticalProjection = remember(
+    val emptyVerticalProjection = remember {
+        LibraryVerticalProjection(
+            availableSections = emptyList(),
+            selectedSectionKey = null,
+            availableTypes = emptyList(),
+            selectedType = null,
+            entries = emptyList(),
+        )
+    }
+    val verticalProjection by produceState(
+        initialValue = emptyVerticalProjection,
         uiState.sections,
         uiState.sourceMode,
         libraryGenre,
@@ -328,33 +360,29 @@ fun LibraryScreen(
         sourceMode,
         providerOrders,
     ) {
-        if (sourceMode == LibraryViewMode.Saved && displaySettings.layoutMode == LibraryLayoutMode.VERTICAL) {
-            buildLibraryVerticalProjection(
-                sections = uiState.sections,
-                sourceMode = uiState.sourceMode,
-                selectedSectionKey = displaySettings.selectedSectionKey,
-                selectedType = displaySettings.selectedType,
-                sortOption = visibleSortOption,
-                providerOrders = providerOrders.ranks,
-                selectedGenre = libraryGenre,
-                selectedYear = libraryYear,
-                watchedFilter = libraryWatchedFilter,
-                isWatched = { item ->
-                    WatchingState.isPosterWatched(
-                        watchedKeys = watchedUiState.watchedKeys,
-                        item = item.toMetaPreview(),
-                        fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
-                    )
-                },
-            )
+        value = if (sourceMode == LibraryViewMode.Saved && displaySettings.layoutMode == LibraryLayoutMode.VERTICAL) {
+            withContext(Dispatchers.Default) {
+                buildLibraryVerticalProjection(
+                    sections = uiState.sections,
+                    sourceMode = uiState.sourceMode,
+                    selectedSectionKey = displaySettings.selectedSectionKey,
+                    selectedType = displaySettings.selectedType,
+                    sortOption = visibleSortOption,
+                    providerOrders = providerOrders.ranks,
+                    selectedGenre = libraryGenre,
+                    selectedYear = libraryYear,
+                    watchedFilter = libraryWatchedFilter,
+                    isWatched = { item ->
+                        WatchingState.isPosterWatched(
+                            watchedKeys = watchedUiState.watchedKeys,
+                            item = item.toMetaPreview(),
+                            fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
+                        )
+                    },
+                )
+            }
         } else {
-            LibraryVerticalProjection(
-                availableSections = emptyList(),
-                selectedSectionKey = null,
-                availableTypes = emptyList(),
-                selectedType = null,
-                entries = emptyList(),
-            )
+            emptyVerticalProjection
         }
     }
     val retryLibraryLoad: () -> Unit = {
@@ -412,7 +440,11 @@ fun LibraryScreen(
         if (lastSyncedSmbSignature != enabledSmbConfigSignature) {
             lastSyncedSmbSignature = enabledSmbConfigSignature
             withContext(Dispatchers.Default) {
-                runCatching { smbProvider.syncAllEnabledConnectionsToSaved() }
+                runCatching { smbProvider.syncAllEnabledConnectionsToSaved(autoIndexMissing = false) }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        AppDiagnostics.recordError("LibraryScreen", "SMB Saved sync failed: ${err.message}", err)
+                    }
             }
         }
         if (sourceMode == LibraryViewMode.Servers && tailscaleUiState.state == TailscaleConnectionState.CONNECTED) {
@@ -564,9 +596,20 @@ fun LibraryScreen(
                         LibrarySourceToolbar(
                             selectedMode = sourceMode,
                             showServers = hasServers,
+                            showQuickBrowseChip = browseOnlyFolders.isNotEmpty() && onBrowseSmbFolder != null,
                             onModeSelected = { mode ->
                                 if (sourceModeName != mode.name) {
                                     sourceModeName = mode.name
+                                    com.nuvio.app.controller.ControllerFocusEngine.clearContentGroupFocusMemory()
+                                    coroutineScope.launch { listState.scrollToItem(0) }
+                                }
+                            },
+                            onQuickBrowseClick = {
+                                if (browseOnlyFolders.size == 1 && onBrowseSmbFolder != null) {
+                                    val single = browseOnlyFolders.first()
+                                    onBrowseSmbFolder(single.connection.id, single.library.id, single.library.name)
+                                } else {
+                                    sourceModeName = LibraryViewMode.Servers.name
                                     com.nuvio.app.controller.ControllerFocusEngine.clearContentGroupFocusMemory()
                                     coroutineScope.launch { listState.scrollToItem(0) }
                                 }
@@ -589,6 +632,19 @@ fun LibraryScreen(
                                             getString(Res.string.library_update_all_done)
                                         }
                                         NuvioToastController.show(msg)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (err: Throwable) {
+                                        AppDiagnostics.recordError(
+                                            "LibraryScreen",
+                                            "Update all library sources failed: ${err.message}",
+                                            err,
+                                        )
+                                        val detail = AppDiagnostics.userMessageFor(err, "Unknown error")
+                                        NuvioToastController.show(
+                                            getString(Res.string.library_update_failed, detail),
+                                            durationMillis = 4500L,
+                                        )
                                     } finally {
                                         isUpdatingAll = false
                                     }
@@ -605,14 +661,11 @@ fun LibraryScreen(
                             onSortSelected = LibraryDisplaySettingsRepository::setSortOption,
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
-                        if (isUpdatingAll || activeSmbProgress != null) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            LibraryUpdateProgressBar(
-                                isUpdatingAll = isUpdatingAll,
-                                smbProgress = activeSmbProgress,
-                                modifier = Modifier.padding(horizontal = 16.dp),
-                            )
-                        }
+                        LibrarySmbProgressBanner(
+                            isUpdatingAll = isUpdatingAll,
+                            smbProvider = smbProvider,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
                         if (sourceMode == LibraryViewMode.Saved && unifiedSummaryStats.totalTitles > 0) {
                             Spacer(modifier = Modifier.height(6.dp))
                             LibraryUnifiedStatsStrip(
@@ -694,11 +747,13 @@ fun LibraryScreen(
             } else if (sourceMode == LibraryViewMode.Servers) {
                 serverLibraryContent(
                     shelves = displayedServerShelves,
+                    browseOnlyFolders = browseOnlyFolders,
                     watchedKeys = watchedUiState.watchedKeys,
                     fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
                     onCatalogClick = onCatalogClick,
                     onPosterClick = onPreviewClick,
                     onPosterLongClick = onPreviewLongClick,
+                    onBrowseSmbFolder = onBrowseSmbFolder,
                     onRetry = {
                         TailnetPlatformService.refreshPeers()
                         serverShelvesRequest++
@@ -748,7 +803,7 @@ fun LibraryScreen(
                             .firstOrNull { it.enabled && it.id in smbIndexFailures }
                             ?.let { it to smbIndexFailures[it.id] }
                         when {
-                            activeSmbProgress != null && uiState.sourceMode == LibrarySourceMode.LOCAL -> {
+                            isSmbIndexing && uiState.sourceMode == LibrarySourceMode.LOCAL -> {
                                 if (displaySettings.layoutMode == LibraryLayoutMode.VERTICAL) {
                                     libraryVerticalSkeletonItems(gridColumns)
                                 } else {
@@ -772,6 +827,19 @@ fun LibraryScreen(
                                                             updateAllLibrarySources()
                                                         }
                                                         serverShelvesRequest++
+                                                    } catch (cancelled: CancellationException) {
+                                                        throw cancelled
+                                                    } catch (err: Throwable) {
+                                                        AppDiagnostics.recordError(
+                                                            "LibraryScreen",
+                                                            "Library retry failed: ${err.message}",
+                                                            err,
+                                                        )
+                                                        val detail = AppDiagnostics.userMessageFor(err, "Unknown error")
+                                                        NuvioToastController.show(
+                                                            getString(Res.string.library_update_failed, detail),
+                                                            durationMillis = 4500L,
+                                                        )
                                                     } finally {
                                                         isUpdatingAll = false
                                                     }
@@ -876,6 +944,20 @@ fun LibraryScreen(
                         getString(Res.string.library_clean_empty)
                     }
                     NuvioToastController.show(msg)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (err: Throwable) {
+                    AppDiagnostics.recordError(
+                        "LibraryScreen",
+                        "Clean library failed: ${err.message}",
+                        err,
+                    )
+                    showCleanConfirm = false
+                    val detail = AppDiagnostics.userMessageFor(err, "Unknown error")
+                    NuvioToastController.show(
+                        getString(Res.string.library_clean_failed, detail),
+                        durationMillis = 5000L,
+                    )
                 } finally {
                     isCleaningLibrary = false
                 }
@@ -1105,7 +1187,9 @@ private fun LazyListScope.cloudLibrarySkeletonItems() {
 private fun LibrarySourceToolbar(
     selectedMode: LibraryViewMode,
     showServers: Boolean,
+    showQuickBrowseChip: Boolean = false,
     onModeSelected: (LibraryViewMode) -> Unit,
+    onQuickBrowseClick: () -> Unit = {},
     isUpdatingAll: Boolean,
     isCleaningLibrary: Boolean,
     onUpdateAllClick: () -> Unit,
@@ -1173,6 +1257,16 @@ private fun LibrarySourceToolbar(
             }
         }
         val actionChips: @Composable () -> Unit = {
+            if (showQuickBrowseChip) {
+                LibraryActionChip(
+                    label = stringResource(Res.string.smb_bookshelf_open_action),
+                    icon = Icons.Rounded.FolderOpen,
+                    enabled = !isUpdatingAll && !isCleaningLibrary,
+                    focusId = "library_action_browse_folders",
+                    groupKey = actionsGroupKey,
+                    onClick = onQuickBrowseClick,
+                )
+            }
             LibraryActionChip(
                 label = stringResource(
                     if (isUpdatingAll) Res.string.library_action_updating else Res.string.library_action_update_all,
@@ -1987,6 +2081,24 @@ private data class UnifiedLibraryStats(
     val episodeCount: Int = 0,
     val fileCount: Int = 0,
 )
+
+@Composable
+private fun LibrarySmbProgressBanner(
+    isUpdatingAll: Boolean,
+    smbProvider: SmbProvider,
+    modifier: Modifier = Modifier,
+) {
+    val smbProgressMap by smbProvider.progress.collectAsStateWithLifecycle()
+    val activeSmbProgress = remember(smbProgressMap) { smbProgressMap.values.firstOrNull() }
+    if (isUpdatingAll || activeSmbProgress != null) {
+        Spacer(modifier = Modifier.height(8.dp))
+        LibraryUpdateProgressBar(
+            isUpdatingAll = isUpdatingAll,
+            smbProgress = activeSmbProgress,
+            modifier = modifier,
+        )
+    }
+}
 
 @Composable
 private fun LibraryUpdateProgressBar(

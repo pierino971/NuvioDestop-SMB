@@ -127,10 +127,7 @@ private class AudioDelayMediaPeriod(
                 // Audio is the master clock in normal playback, so shifting audio timestamps
                 // tends to pull video along with it. Shift video timestamps in the opposite
                 // direction to create a real perceived audio delay.
-                selections[index]
-                    ?.selectedFormat
-                    ?.sampleMimeType
-                    ?.let(MimeTypes::getTrackType) == C.TRACK_TYPE_VIDEO -> {
+                isVideoTrackSelection(selections[index]) -> {
                     val currentWrapper = streams[index] as? AudioDelaySampleStream
                     if (currentWrapper?.childStream === childStream) {
                         currentWrapper
@@ -181,7 +178,13 @@ private class AudioDelayMediaPeriod(
     }
 }
 
-private class AudioDelaySampleStream(
+internal fun isVideoTrackSelection(selection: ExoTrackSelection?): Boolean {
+    if (selection == null) return false
+    if (selection.trackGroup.type == C.TRACK_TYPE_VIDEO) return true
+    return selection.selectedFormat.sampleMimeType?.let(MimeTypes::getTrackType) == C.TRACK_TYPE_VIDEO
+}
+
+internal class AudioDelaySampleStream(
     val childStream: SampleStream,
     private val audioDelayUsProvider: () -> Long,
 ) : SampleStream {
@@ -198,7 +201,10 @@ private class AudioDelaySampleStream(
         readFlags: Int,
     ): Int {
         val result = childStream.readData(formatHolder, buffer, readFlags)
-        if (result == C.RESULT_BUFFER_READ) {
+        // CRITICAL: Never clamp buffer.timeUs with .coerceAtLeast(0L). Media3's
+        // BaseRenderer.readSource() adds streamOffsetUs (1_000_000_000_000L) before
+        // MediaCodec sees PTS; clamping to 0L corrupts B-frame ordering.
+        if (result == C.RESULT_BUFFER_READ && !buffer.isEndOfStream() && buffer.timeUs != C.TIME_UNSET) {
             buffer.timeUs -= audioDelayUsProvider()
         }
         return result

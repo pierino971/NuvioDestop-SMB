@@ -4,6 +4,7 @@ package com.nuvio.app.features.servers.smb
 
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import platform.Foundation.NSCachesDirectory
 import platform.Foundation.NSFileManager
@@ -36,6 +37,11 @@ internal actual object SmbIndexStorage {
         return "${indexDir()}/$safe.json"
     }
 
+    private fun summaryPath(connectionId: String): String {
+        val safe = connectionId.replace(SAFE_NAME, "_")
+        return "${indexDir()}/$safe.summary.json"
+    }
+
     actual fun read(connectionId: String): String? = synchronized(lock) {
         val path = filePath(connectionId)
         if (!NSFileManager.defaultManager.fileExistsAtPath(path)) return@synchronized null
@@ -47,31 +53,29 @@ internal actual object SmbIndexStorage {
             val fm = NSFileManager.defaultManager
             val path = filePath(connectionId)
             if (value == null) {
-                if (fm.fileExistsAtPath(path)) {
-                    fm.removeItemAtPath(path, null)
-                }
+                if (fm.fileExistsAtPath(path)) fm.removeItemAtPath(path, null)
+                val sumPath = summaryPath(connectionId)
+                if (fm.fileExistsAtPath(sumPath)) fm.removeItemAtPath(sumPath, null)
                 return
             }
-            fm.createDirectoryAtPath(
-                indexDir(),
-                true,
-                null,
-                null,
-            )
-            NSString.create(string = value).writeToFile(
-                path,
-                true,
-                NSUTF8StringEncoding,
-                null,
-            )
+            fm.createDirectoryAtPath(indexDir(), true, null, null)
+            NSString.create(string = value).writeToFile(path, true, NSUTF8StringEncoding, null)
         }
     }
 
     actual fun readIndex(connectionId: String, json: Json): SmbConnectionIndex? {
         val raw = read(connectionId) ?: return null
-        return runCatching { json.decodeFromString(SmbConnectionIndex.serializer(), raw) }
-            .onFailure { write(connectionId, null) }
-            .getOrNull()
+        return try {
+            json.decodeFromString(SmbConnectionIndex.serializer(), raw)
+        } catch (_: SerializationException) {
+            write(connectionId, null)
+            null
+        } catch (_: IllegalArgumentException) {
+            write(connectionId, null)
+            null
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     actual fun writeIndex(connectionId: String, index: SmbConnectionIndex?, json: Json) {
@@ -81,6 +85,36 @@ internal actual object SmbIndexStorage {
         }
         runCatching {
             write(connectionId, json.encodeToString(SmbConnectionIndex.serializer(), index))
+        }
+    }
+
+    actual fun readSummary(connectionId: String, json: Json): SmbIndexSummarySidecar? = synchronized(lock) {
+        val path = summaryPath(connectionId)
+        if (!NSFileManager.defaultManager.fileExistsAtPath(path)) return@synchronized null
+        val raw = NSString.stringWithContentsOfFile(path, NSUTF8StringEncoding, null) ?: return@synchronized null
+        try {
+            json.decodeFromString(SmbIndexSummarySidecar.serializer(), raw)
+        } catch (_: SerializationException) {
+            NSFileManager.defaultManager.removeItemAtPath(path, null)
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    actual fun writeSummary(connectionId: String, sidecar: SmbIndexSummarySidecar?, json: Json) {
+        synchronized(lock) {
+            val fm = NSFileManager.defaultManager
+            val path = summaryPath(connectionId)
+            if (sidecar == null) {
+                if (fm.fileExistsAtPath(path)) fm.removeItemAtPath(path, null)
+                return
+            }
+            fm.createDirectoryAtPath(indexDir(), true, null, null)
+            runCatching {
+                val raw = json.encodeToString(SmbIndexSummarySidecar.serializer(), sidecar)
+                NSString.create(string = raw).writeToFile(path, true, NSUTF8StringEncoding, null)
+            }
         }
     }
 

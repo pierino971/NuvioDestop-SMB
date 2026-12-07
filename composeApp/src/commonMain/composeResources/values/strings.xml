@@ -1367,6 +1367,8 @@
     <string name="settings_playback_chapter_title_description">Show the name of the current chapter above the progress bar.</string>
     <string name="settings_playback_remember_audio_delay">Remember Audio Delay per Device</string>
     <string name="settings_playback_remember_audio_delay_description">Restore the audio delay set in the player whenever the same output plays again, such as the phone speaker, wired headphones or each Bluetooth device</string>
+    <string name="settings_playback_hdmi_passthrough">HDMI Audio Passthrough</string>
+    <string name="settings_playback_hdmi_passthrough_description">Send compressed surround audio (AC-3, E-AC-3, DTS) directly over HDMI. Turn off to decode to PCM with FFmpeg for more reliable A/V sync on older Android TV devices.</string>
     <string name="settings_playback_downmix_section">Downmix</string>
     <string name="settings_playback_downmix">Enable Downmix</string>
     <string name="settings_playback_downmix_description">Mixes surround audio down to the number of channels below with the app’s FFmpeg decoder. Needs the Video decoder priority “Prefer app decoders (FFmpeg)”. Bluetooth output always gets a 2.0 downmix.</string>

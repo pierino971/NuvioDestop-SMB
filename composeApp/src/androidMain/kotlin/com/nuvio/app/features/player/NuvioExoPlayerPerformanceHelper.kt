@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import androidx.media3.common.C
 import androidx.media3.common.NuvioEngineConfig
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -20,8 +21,28 @@ internal object NuvioExoPlayerPerformanceHelper {
     private const val LOCAL_FILE_MIN_BUFFER_MS = 5_000
     private const val LOCAL_FILE_MAX_BUFFER_MS = 15_000
     private const val LOCAL_FILE_TARGET_BUFFER_MB = 48
+    private const val LOOPBACK_MIN_BUFFER_MS = 5_000
+    private const val LOOPBACK_MAX_BUFFER_MS = 15_000
+    private const val LOOPBACK_BUFFER_FOR_PLAYBACK_MS = 1_500
+    private const val LOOPBACK_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_500
+    private const val LOOPBACK_TARGET_BUFFER_MB = 32
+    private const val LOW_RAM_MIN_BUFFER_MS = 10_000
+    private const val LOW_RAM_MAX_BUFFER_MS = 25_000
+    private const val LOW_RAM_TARGET_BUFFER_MB = 32
+    private const val LOW_RAM_THRESHOLD_BYTES = (2.3 * 1024 * 1024 * 1024).toLong()
     private const val BACK_BUFFER_TARGET_SHARE_NUM = 1L
     private const val BACK_BUFFER_TARGET_SHARE_DEN = 2L
+
+    internal data class StockLoadControlProfile(
+        val minBufferMs: Int,
+        val maxBufferMs: Int,
+        val bufferForPlaybackMs: Int,
+        val bufferForPlaybackAfterRebufferMs: Int,
+        val backBufferMs: Int,
+        val retainBackBufferFromKeyframe: Boolean,
+        val targetBufferBytes: Int,
+        val prioritizeTimeOverSizeThresholds: Boolean,
+    )
 
     @Volatile
     var enabled: Boolean = false
@@ -50,19 +71,77 @@ internal object NuvioExoPlayerPerformanceHelper {
         }
     }
 
-    fun getSafeNativeMemoryLimitMb(context: Context): Int {
-        val totalMem = deviceRamBytes(context)
+    fun getSafeNativeMemoryLimitMb(context: Context): Int =
+        safeNativeMemoryLimitMbForRam(deviceRamBytes(context))
+
+    internal fun safeNativeMemoryLimitMbForRam(totalMem: Long): Int {
         val gb = 1024L * 1024L * 1024L
         return when {
             totalMem <= 0L -> 200
-            totalMem < 1.15 * gb -> 100
-            totalMem < 1.45 * gb -> 200
-            totalMem < 2.3 * gb -> 200
+            totalMem < 1.15 * gb -> 64
+            totalMem < 1.45 * gb -> 64
+            totalMem < 2.3 * gb -> 96
             totalMem < 3.2 * gb -> 500
             totalMem < 4.8 * gb -> 1000
             totalMem < 6.8 * gb -> 1600
             else -> 2000
         }
+    }
+
+    internal fun isLowRam(totalRamBytes: Long, isAndroidLowRam: Boolean): Boolean =
+        isAndroidLowRam || (totalRamBytes > 0L && totalRamBytes < LOW_RAM_THRESHOLD_BYTES)
+
+    fun isLowRamDevice(context: Context): Boolean {
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val isAndroidLowRam = activityManager?.isLowRamDevice == true
+        return isLowRam(deviceRamBytes(context), isAndroidLowRam)
+    }
+
+    internal fun resolveStockLoadControlProfile(
+        loopbackSource: Boolean,
+        localFileSource: Boolean,
+        lowRamDevice: Boolean,
+    ): StockLoadControlProfile = when {
+        loopbackSource -> StockLoadControlProfile(
+            minBufferMs = LOOPBACK_MIN_BUFFER_MS,
+            maxBufferMs = LOOPBACK_MAX_BUFFER_MS,
+            bufferForPlaybackMs = LOOPBACK_BUFFER_FOR_PLAYBACK_MS,
+            bufferForPlaybackAfterRebufferMs = LOOPBACK_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+            backBufferMs = 0,
+            retainBackBufferFromKeyframe = false,
+            targetBufferBytes = LOOPBACK_TARGET_BUFFER_MB * 1024 * 1024,
+            prioritizeTimeOverSizeThresholds = false,
+        )
+        localFileSource -> StockLoadControlProfile(
+            minBufferMs = LOCAL_FILE_MIN_BUFFER_MS,
+            maxBufferMs = LOCAL_FILE_MAX_BUFFER_MS,
+            bufferForPlaybackMs = BUFFER_FOR_PLAYBACK_MS,
+            bufferForPlaybackAfterRebufferMs = BUFFER_FOR_PLAYBACK_MS,
+            backBufferMs = 0,
+            retainBackBufferFromKeyframe = false,
+            targetBufferBytes = (if (lowRamDevice) LOW_RAM_TARGET_BUFFER_MB else LOCAL_FILE_TARGET_BUFFER_MB) * 1024 * 1024,
+            prioritizeTimeOverSizeThresholds = false,
+        )
+        lowRamDevice -> StockLoadControlProfile(
+            minBufferMs = LOW_RAM_MIN_BUFFER_MS,
+            maxBufferMs = LOW_RAM_MAX_BUFFER_MS,
+            bufferForPlaybackMs = DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+            bufferForPlaybackAfterRebufferMs = DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+            backBufferMs = 0,
+            retainBackBufferFromKeyframe = false,
+            targetBufferBytes = LOW_RAM_TARGET_BUFFER_MB * 1024 * 1024,
+            prioritizeTimeOverSizeThresholds = false,
+        )
+        else -> StockLoadControlProfile(
+            minBufferMs = DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+            maxBufferMs = 50_000,
+            bufferForPlaybackMs = DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+            bufferForPlaybackAfterRebufferMs = DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+            backBufferMs = PlaybackBufferSettings.DEFAULT_BACK_BUFFER_MS,
+            retainBackBufferFromKeyframe = true,
+            targetBufferBytes = C.LENGTH_UNSET,
+            prioritizeTimeOverSizeThresholds = DefaultLoadControl.DEFAULT_PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS,
+        )
     }
 
     fun getFriendlyRamLabel(context: Context): String {
@@ -86,65 +165,96 @@ internal object NuvioExoPlayerPerformanceHelper {
         context: Context,
         bufferSettings: PlaybackBufferSettings = PlaybackBufferSettings(),
         localFileSource: Boolean = false,
+        loopbackSource: Boolean = false,
     ): DefaultLoadControl {
-        if (localFileSource && !bufferSettings.enabled) {
-            return localFileLoadControl()
+        val lowRamDevice = isLowRamDevice(context)
+        if ((localFileSource || loopbackSource) && !bufferSettings.enabled) {
+            return localOrLoopbackLoadControl(
+                loopbackSource = loopbackSource,
+                localFileSource = localFileSource,
+                lowRamDevice = lowRamDevice,
+            )
         }
         if (bufferSettings.enabled) {
             return buildCustomLoadControl(context, bufferSettings)
         }
         if (!enabled) {
-            return DefaultLoadControl.Builder()
-                .setBackBuffer(PlaybackBufferSettings.DEFAULT_BACK_BUFFER_MS, true)
-                .setBufferDurationsMs(
-                    DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-                    50_000,
-                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
-                    DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+            val profile = resolveStockLoadControlProfile(
+                loopbackSource = false,
+                localFileSource = false,
+                lowRamDevice = lowRamDevice,
+            )
+            if (lowRamDevice) {
+                Log.i(
+                    TAG,
+                    "low-RAM stock load control targetMb=${profile.targetBufferBytes / (1024 * 1024)} " +
+                        "minMs=${profile.minBufferMs} maxMs=${profile.maxBufferMs}",
                 )
+            }
+            return DefaultLoadControl.Builder()
+                .setTargetBufferBytes(profile.targetBufferBytes)
+                .setBackBuffer(profile.backBufferMs, profile.retainBackBufferFromKeyframe)
+                .setBufferDurationsMs(
+                    profile.minBufferMs,
+                    profile.maxBufferMs,
+                    profile.bufferForPlaybackMs,
+                    profile.bufferForPlaybackAfterRebufferMs,
+                )
+                .setPrioritizeTimeOverSizeThresholds(profile.prioritizeTimeOverSizeThresholds)
                 .build()
         }
 
         val targetBufferMb = getSafeNativeMemoryLimitMb(context).coerceAtLeast(MIN_BUFFER_MB)
         return nativeLoadControl(
             targetBufferMb = targetBufferMb,
-            minBufferMs = MIN_BUFFER_MS,
-            maxBufferMs = MAX_BUFFER_MS,
+            minBufferMs = if (lowRamDevice) LOW_RAM_MIN_BUFFER_MS else MIN_BUFFER_MS,
+            maxBufferMs = if (lowRamDevice) LOW_RAM_MAX_BUFFER_MS else MAX_BUFFER_MS,
             bufferForPlaybackMs = BUFFER_FOR_PLAYBACK_MS,
             bufferForPlaybackAfterRebufferMs = BUFFER_FOR_PLAYBACK_MS,
-            backBufferMs = PlaybackBufferSettings.DEFAULT_BACK_BUFFER_MS,
+            backBufferMs = if (lowRamDevice) 0 else PlaybackBufferSettings.DEFAULT_BACK_BUFFER_MS,
         )
     }
 
     /**
-     * Downloaded files are read from disk, so a long buffer only wastes memory: keep the
-     * buffer small and let the byte cap win over the time thresholds.
+     * Downloaded files and loopback LAN/SMB proxy streams do not need a large buffer: keep the
+     * buffer compact and let the byte cap win over the time thresholds.
      */
-    private fun localFileLoadControl(): DefaultLoadControl {
+    private fun localOrLoopbackLoadControl(
+        loopbackSource: Boolean,
+        localFileSource: Boolean,
+        lowRamDevice: Boolean,
+    ): DefaultLoadControl {
+        val profile = resolveStockLoadControlProfile(
+            loopbackSource = loopbackSource,
+            localFileSource = localFileSource,
+            lowRamDevice = lowRamDevice,
+        )
+        val targetMb = (profile.targetBufferBytes / (1024 * 1024)).coerceAtLeast(MIN_BUFFER_MB)
         if (enabled) {
             return nativeLoadControl(
-                targetBufferMb = LOCAL_FILE_TARGET_BUFFER_MB,
-                minBufferMs = LOCAL_FILE_MIN_BUFFER_MS,
-                maxBufferMs = LOCAL_FILE_MAX_BUFFER_MS,
-                bufferForPlaybackMs = BUFFER_FOR_PLAYBACK_MS,
-                bufferForPlaybackAfterRebufferMs = BUFFER_FOR_PLAYBACK_MS,
-                backBufferMs = 0,
+                targetBufferMb = targetMb,
+                minBufferMs = profile.minBufferMs,
+                maxBufferMs = profile.maxBufferMs,
+                bufferForPlaybackMs = profile.bufferForPlaybackMs,
+                bufferForPlaybackAfterRebufferMs = profile.bufferForPlaybackAfterRebufferMs,
+                backBufferMs = profile.backBufferMs,
             )
         }
-        val targetBytes = (LOCAL_FILE_TARGET_BUFFER_MB.toLong() * 1024L * 1024L)
-            .coerceAtMost(Int.MAX_VALUE.toLong())
-            .toInt()
-        Log.i(TAG, "local file load control targetMb=$LOCAL_FILE_TARGET_BUFFER_MB")
+        Log.i(
+            TAG,
+            "${if (loopbackSource) "loopback" else "local file"} load control targetMb=$targetMb " +
+                "minMs=${profile.minBufferMs} maxMs=${profile.maxBufferMs}",
+        )
         return DefaultLoadControl.Builder()
-            .setTargetBufferBytes(targetBytes)
+            .setTargetBufferBytes(profile.targetBufferBytes)
             .setBufferDurationsMs(
-                LOCAL_FILE_MIN_BUFFER_MS,
-                LOCAL_FILE_MAX_BUFFER_MS,
-                BUFFER_FOR_PLAYBACK_MS,
-                BUFFER_FOR_PLAYBACK_MS,
+                profile.minBufferMs,
+                profile.maxBufferMs,
+                profile.bufferForPlaybackMs,
+                profile.bufferForPlaybackAfterRebufferMs,
             )
-            .setPrioritizeTimeOverSizeThresholds(false)
-            .setBackBuffer(0, false)
+            .setPrioritizeTimeOverSizeThresholds(profile.prioritizeTimeOverSizeThresholds)
+            .setBackBuffer(profile.backBufferMs, profile.retainBackBufferFromKeyframe)
             .build()
     }
 
@@ -180,7 +290,7 @@ internal object NuvioExoPlayerPerformanceHelper {
                 settings.bufferForPlaybackMs,
                 settings.bufferForPlaybackAfterRebufferMs,
             )
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .setBackBuffer(settings.backBufferDurationMs, true)
             .build()
     }
@@ -224,7 +334,7 @@ internal object NuvioExoPlayerPerformanceHelper {
         return backBufferMs.coerceAtMost(ceiling)
     }
 
-    private fun deviceRamBytes(context: Context): Long {
+    internal fun deviceRamBytes(context: Context): Long {
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         if (activityManager != null) {
             val memoryInfo = ActivityManager.MemoryInfo()

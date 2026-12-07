@@ -757,9 +757,11 @@ object LibraryRepository {
         if (localState.snapshot().token.profileId != profileId) {
             loadFromDisk(profileId)
         }
-        val snapshot = localState.applyMariaDbItems(mergedItems)
-        persist(snapshot)
-        publish()
+        val result = localState.applyMariaDbItems(mergedItems)
+        if (result.needsPersist) {
+            persist(result.snapshot)
+            publish()
+        }
     }
 
     internal fun exportAllLocalItems(profileId: Int = ProfileRepository.activeProfileId): List<LibraryItem> {

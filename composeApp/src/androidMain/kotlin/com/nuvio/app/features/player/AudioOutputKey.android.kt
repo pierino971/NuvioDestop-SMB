@@ -66,6 +66,12 @@ internal actual fun rememberAudioOutputKey(enabled: Boolean): String? {
     return outputKey
 }
 
+/** Synchronously returns the current media audio output key, or null if unavailable. */
+internal fun Context.currentMediaAudioOutputKey(): String? {
+    val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
+    return audioManager.mediaOutputKey()
+}
+
 /** Whether media audio plays on a Bluetooth device right now. */
 @SuppressLint("InlinedApi")
 internal fun Context.isMediaOutputBluetooth(): Boolean {
@@ -86,11 +92,15 @@ internal fun Context.isMediaOutputBluetooth(): Boolean {
  */
 private fun AudioManager.mediaOutputKey(): String? = mediaOutputDevice()?.outputKey()
 
+@Suppress("DEPRECATION")
 private fun AudioManager.mediaOutputDevice(): AudioDeviceInfo? =
     mediaRoutedDevice()
-        ?: getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            .minByOrNull { outputRank(it.type) }
-            ?.takeIf { outputRank(it.type) < OUTPUT_RANK_UNSUPPORTED }
+        ?: run {
+            val bluetoothA2dpActive = runCatching { isBluetoothA2dpOn }.getOrDefault(false)
+            getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .minByOrNull { outputRank(it.type, bluetoothA2dpActive = bluetoothA2dpActive) }
+                ?.takeIf { outputRank(it.type, bluetoothA2dpActive = bluetoothA2dpActive) < OUTPUT_RANK_UNSUPPORTED }
+        }
 
 private fun AudioManager.mediaRoutedDevice(): AudioDeviceInfo? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
@@ -117,8 +127,8 @@ private fun AudioDeviceInfo.outputKey(): String {
 
 /** Lower is likelier to carry media while several outputs are connected. */
 @SuppressLint("InlinedApi")
-private fun outputRank(type: Int): Int = when (type) {
-    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> 0
+internal fun outputRank(type: Int, bluetoothA2dpActive: Boolean = true): Int = when (type) {
+    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> if (bluetoothA2dpActive) 0 else OUTPUT_RANK_UNSUPPORTED
     AudioDeviceInfo.TYPE_BLE_HEADSET -> 1
     AudioDeviceInfo.TYPE_BLE_SPEAKER -> 2
     AudioDeviceInfo.TYPE_BLE_BROADCAST -> 3
@@ -131,12 +141,14 @@ private fun outputRank(type: Int): Int = when (type) {
     AudioDeviceInfo.TYPE_HDMI,
     AudioDeviceInfo.TYPE_HDMI_ARC,
     AudioDeviceInfo.TYPE_HDMI_EARC -> 30
+    AudioDeviceInfo.TYPE_LINE_DIGITAL -> 35
+    AudioDeviceInfo.TYPE_LINE_ANALOG -> 36
     AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> 40
     else -> OUTPUT_RANK_UNSUPPORTED
 }
 
 @SuppressLint("InlinedApi")
-private fun outputTypeName(type: Int): String = when (type) {
+internal fun outputTypeName(type: Int): String = when (type) {
     AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "bluetooth_a2dp"
     AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "bluetooth_sco"
     AudioDeviceInfo.TYPE_BLE_HEADSET -> "ble_headset"
@@ -150,6 +162,8 @@ private fun outputTypeName(type: Int): String = when (type) {
     AudioDeviceInfo.TYPE_HDMI -> "hdmi"
     AudioDeviceInfo.TYPE_HDMI_ARC -> "hdmi_arc"
     AudioDeviceInfo.TYPE_HDMI_EARC -> "hdmi_earc"
+    AudioDeviceInfo.TYPE_LINE_DIGITAL -> "line_digital"
+    AudioDeviceInfo.TYPE_LINE_ANALOG -> "line_analog"
     AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "built_in_speaker"
     else -> "type_$type"
 }

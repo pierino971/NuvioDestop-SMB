@@ -48,8 +48,26 @@ internal object ServerPlayback {
         )
     }
 
+    suspend fun prepareDirectSmb(
+        connectionId: String,
+        file: com.nuvio.app.features.servers.smb.SmbBrowseItem,
+    ): ServerPlaybackSession {
+        val smbProvider = (ServerProviders.forId(com.nuvio.app.features.servers.smb.SmbProvider.ID)
+            as? com.nuvio.app.features.servers.smb.SmbProvider)
+            ?: com.nuvio.app.features.servers.smb.SmbProvider.shared
+        val (session, playback) = smbProvider.prepareDirectFilePlayback(connectionId, file)
+        val orphans = synchronized(lock) {
+            val unstarted = active.filterValues { !it.started }.keys.toList()
+            active[playback.url] = ActivePlayback(smbProvider, session, playback, isBrowseOnly = true)
+            unstarted.mapNotNull(active::remove)
+        }
+        orphans.forEach { it.stop() }
+        return playback
+    }
+
     suspend fun fallback(url: String): ServerPlaybackSession? {
         val failed = synchronized(lock) { active[url] } ?: return null
+        if (failed.isBrowseOnly) return null
         if (failed.playback.playMethod != ServerPlayMethod.DIRECT_PLAY) return null
         return restart(url, failed, audioStreamIndex = null, subtitleStreamIndex = null)
     }
@@ -82,6 +100,7 @@ internal object ServerPlayback {
 
     suspend fun newerResumePositionMs(url: String?, savedAtEpochMs: Long?): Long? {
         val current = url?.let { synchronized(lock) { active[it] } } ?: return null
+        if (current.isBrowseOnly) return null
         val state = try {
             withTimeoutOrNull(RESUME_TIMEOUT_MS) {
                 ServerRepository.callForPlayback(current.session) { provider, session ->
@@ -163,6 +182,7 @@ internal object ServerPlayback {
         val provider: ServerProvider,
         val session: ServerSession,
         val playback: ServerPlaybackSession,
+        val isBrowseOnly: Boolean = false,
     ) {
         val label = "${provider.id} item ${playback.target.item.itemId}"
         // Control events (start, pause, resume, stop) must never be lost, so they keep an

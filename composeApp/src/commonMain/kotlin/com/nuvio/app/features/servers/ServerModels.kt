@@ -28,6 +28,7 @@ data class ServerLibrary(
     val name: String,
     val kind: ServerMediaKind,
     val selected: Boolean = true,
+    val browseOnly: Boolean = false,
 ) {
     fun holds(kind: ServerMediaKind): Boolean =
         this.kind == kind || (this.kind == ServerMediaKind.MIXED && kind != ServerMediaKind.COLLECTION)
@@ -49,7 +50,10 @@ data class ServerConnection(
     val importWatchState: Boolean = false,
 ) {
     val selectedLibraries: List<ServerLibrary>
-        get() = libraries.filter { it.selected }
+        get() = libraries.filter { it.selected && !it.browseOnly }
+
+    val browseOnlyLibraries: List<ServerLibrary>
+        get() = libraries.filter { it.selected && it.browseOnly }
 
     fun selectedLibraries(kind: ServerMediaKind): List<ServerLibrary> =
         selectedLibraries.filter { it.holds(kind) }

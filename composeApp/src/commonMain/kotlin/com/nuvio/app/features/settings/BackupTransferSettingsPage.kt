@@ -210,7 +210,11 @@ private fun BackupTransferSettingsBody(
             } catch (err: CancellationException) {
                 throw err
             } catch (err: Throwable) {
-                val msg = getString(Res.string.backup_export_failed, err.message ?: "Unknown error")
+                com.nuvio.app.core.diagnostics.AppDiagnostics.recordError("BackupExport", "Export failed: ${err.message}", err)
+                val msg = getString(
+                    Res.string.backup_export_failed,
+                    com.nuvio.app.core.diagnostics.AppDiagnostics.userMessageFor(err, "Unknown error"),
+                )
                 errorMessage = msg
                 NuvioToastController.show(msg)
             } finally {
@@ -251,7 +255,11 @@ private fun BackupTransferSettingsBody(
             } catch (err: CancellationException) {
                 throw err
             } catch (err: Throwable) {
-                val msg = getString(Res.string.backup_import_failed, err.message ?: "Unknown error")
+                com.nuvio.app.core.diagnostics.AppDiagnostics.recordError("BackupImport", "Import failed: ${err.message}", err)
+                val msg = getString(
+                    Res.string.backup_import_failed,
+                    com.nuvio.app.core.diagnostics.AppDiagnostics.userMessageFor(err, "Unknown error"),
+                )
                 errorMessage = msg
                 NuvioToastController.show(msg)
             } finally {
@@ -285,7 +293,11 @@ private fun BackupTransferSettingsBody(
             } catch (err: CancellationException) {
                 throw err
             } catch (err: Throwable) {
-                val msg = getString(Res.string.backup_import_failed, err.message ?: "Unknown error")
+                com.nuvio.app.core.diagnostics.AppDiagnostics.recordError("BackupImport", "Import failed: ${err.message}", err)
+                val msg = getString(
+                    Res.string.backup_import_failed,
+                    com.nuvio.app.core.diagnostics.AppDiagnostics.userMessageFor(err, "Unknown error"),
+                )
                 errorMessage = msg
                 NuvioToastController.show(msg)
             } finally {

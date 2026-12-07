@@ -12,10 +12,13 @@ import androidx.compose.runtime.LaunchedEffect
 internal fun PlayerScreenRuntime.BindAudioDelayEffects() {
     val outputKey = rememberAudioOutputKey(enabled = playerSettingsUiState.rememberAudioDelayPerDevice)
 
-    LaunchedEffect(outputKey) {
+    // Seed saved audio delay synchronously when the output key resolves so the player engine
+    // receives the initial delay before prepare() runs (no mid-stream PTS jump on startup).
+    if (audioOutputKey != outputKey) {
         audioOutputKey = outputKey
         if (outputKey != null) {
-            audioDelayMs = PlayerTrackPreferenceStorage.loadAudioDelayMs(outputKey) ?: 0
+            audioDelayMs = (PlayerTrackPreferenceStorage.loadAudioDelayMs(outputKey) ?: 0)
+                .coerceIn(AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS)
         }
     }
 

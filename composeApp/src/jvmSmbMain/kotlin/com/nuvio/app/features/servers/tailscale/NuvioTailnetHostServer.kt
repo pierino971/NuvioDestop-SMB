@@ -207,7 +207,7 @@ internal class NuvioTailnetHostServer(
             if (index != null && index.indexedAtEpochMs > version) {
                 version = index.indexedAtEpochMs
             }
-            val libs = conn.selectedLibraries.ifEmpty { conn.libraries }.map { lib ->
+            val libs = conn.selectedLibraries.map { lib ->
                 val indexedLib = index?.libraries?.get(lib.id)
                 val count = if (indexedLib != null) indexedLib.movies.size + indexedLib.series.size else 0
                 TailnetHostedLibraryDto(
@@ -250,7 +250,7 @@ internal class NuvioTailnetHostServer(
             return
         }
         val library = conn.libraries.firstOrNull { it.id == libraryId }
-        if (library == null) {
+        if (library == null || library.browseOnly || !library.selected) {
             writeTextResponse(output, 404, "Not Found", "text/plain", "Library not found")
             return
         }
@@ -298,7 +298,7 @@ internal class NuvioTailnetHostServer(
         if (index == null) {
             val conn = enabledSmbConnectionsProvider().firstOrNull { it.id == connId }
             if (conn != null) {
-                val libs = conn.selectedLibraries.ifEmpty { conn.libraries }
+                val libs = conn.selectedLibraries
                 for (lib in libs) {
                     index = runBlocking { smbEnsureLibraryIndexed(conn, lib.id) }
                     if (index != null) break
@@ -490,7 +490,7 @@ internal class NuvioTailnetHostServer(
         val conns = enabledSmbConnectionsProvider().filter { connFilter == null || it.id == connFilter }
         for (conn in conns) {
             val index = smbIndexProvider(conn.id) ?: continue
-            val selectedLibs = conn.selectedLibraries.ifEmpty { conn.libraries }
+            val selectedLibs = conn.selectedLibraries
             for (lib in selectedLibs) {
                 val indexedLib = index.libraries[lib.id] ?: continue
                 if ((kind == null || kind == ServerMediaKind.MOVIE) && lib.kind != ServerMediaKind.SERIES) {

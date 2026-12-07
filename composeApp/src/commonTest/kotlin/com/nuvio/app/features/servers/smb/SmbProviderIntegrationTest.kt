@@ -1367,7 +1367,8 @@ class SmbProviderIntegrationTest {
         assertEquals(1, page.items.size)
         assertEquals("Initial Show Name", page.items.single().preview.name)
 
-        // Forced reindex() must bypass fingerprint fast-path even when fileFingerprints match and allEnriched == true
+        // Routine reindex() hits fingerprint fast-path when fingerprints match and allEnriched == true,
+        // while explicit forceRebuildMetadata = true bypasses fast-path and rebuilds parsed fields.
         val persistedJson = storage[conn.id]!!
         assertTrue("\"parsedTitle\":\"TV-Series\"" in persistedJson)
         storage[conn.id] = persistedJson.replace("\"parsedTitle\":\"TV-Series\"", "\"parsedTitle\":\"Stale Legacy Title\"")
@@ -1381,6 +1382,8 @@ class SmbProviderIntegrationTest {
         val listCallsBeforeReindex = transport.listCalls
         reloadedProvider.reindex(conn.id)
         assertTrue(transport.listCalls > listCallsBeforeReindex)
+        assertTrue("\"parsedTitle\":\"Stale Legacy Title\"" in storage[conn.id]!!)
+        reloadedProvider.reindex(conn.id, forceRebuildMetadata = true)
         assertTrue("\"parsedTitle\":\"TV-Series\"" in storage[conn.id]!!)
 
         // Multi-library series on the same connection: findEpisode locates episodes in Season 2 library too

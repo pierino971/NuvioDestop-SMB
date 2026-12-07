@@ -3,6 +3,8 @@ package com.nuvio.app.features.settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -15,6 +17,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nuvio.app.core.diagnostics.AppDiagnostics
 import com.nuvio.app.core.ui.DialogButton
 import com.nuvio.app.core.ui.DialogButtons
 import com.nuvio.app.core.ui.DialogButtonStyle
@@ -27,6 +30,8 @@ import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import kotlinx.coroutines.launch
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_cancel
+import nuvio.composeapp.generated.resources.diagnostics_description
+import nuvio.composeapp.generated.resources.diagnostics_title
 import nuvio.composeapp.generated.resources.settings_advanced_clear_cw_cache
 import nuvio.composeapp.generated.resources.settings_advanced_clear_cw_cache_done
 import nuvio.composeapp.generated.resources.settings_advanced_clear_cw_cache_subtitle
@@ -115,20 +120,37 @@ internal fun LazyListScope.advancedSettingsContent(
             }
         }
     }
-    if (SentrySettingsRepository.isSupported) {
-        item {
-            val sentryEnabledFlow = remember {
+    item {
+        val sentrySupported = SentrySettingsRepository.isSupported
+        val sentryEnabledFlow = remember(sentrySupported) {
+            if (sentrySupported) {
                 SentrySettingsRepository.ensureLoaded()
                 SentrySettingsRepository.enabled
+            } else {
+                null
             }
-            val sentryEnabled by sentryEnabledFlow.collectAsStateWithLifecycle()
-            var showSentryDialog by rememberSaveable { mutableStateOf(false) }
+        }
+        val sentryEnabled = sentryEnabledFlow?.collectAsStateWithLifecycle()?.value ?: false
+        var showSentryDialog by rememberSaveable { mutableStateOf(false) }
+        var showDiagnosticsDialog by rememberSaveable { mutableStateOf(false) }
 
-            SettingsSection(
-                title = stringResource(Res.string.settings_advanced_section_diagnostics),
-                isTablet = isTablet,
-            ) {
-                SettingsGroup(isTablet = isTablet) {
+        SettingsSection(
+            title = stringResource(Res.string.settings_advanced_section_diagnostics),
+            isTablet = isTablet,
+        ) {
+            SettingsGroup(isTablet = isTablet) {
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.diagnostics_title),
+                    description = stringResource(Res.string.diagnostics_description),
+                    icon = Icons.Rounded.BugReport,
+                    isTablet = isTablet,
+                    onClick = {
+                        AppDiagnostics.refreshFromDisk()
+                        showDiagnosticsDialog = true
+                    },
+                )
+                if (sentrySupported) {
+                    SettingsGroupDivider(isTablet = isTablet)
                     SettingsSwitchRow(
                         title = stringResource(Res.string.settings_advanced_sentry_reports),
                         description = stringResource(
@@ -144,18 +166,24 @@ internal fun LazyListScope.advancedSettingsContent(
                     )
                 }
             }
+        }
 
-            if (showSentryDialog) {
-                SentrySettingsDialog(
-                    enabled = sentryEnabled,
-                    onConfirm = {
-                        SentrySettingsRepository.setEnabled(!sentryEnabled)
-                    },
-                    onDismiss = {
-                        showSentryDialog = false
-                    },
-                )
-            }
+        if (showDiagnosticsDialog) {
+            DiagnosticsLogDialog(
+                onDismiss = { showDiagnosticsDialog = false },
+            )
+        }
+
+        if (sentrySupported && showSentryDialog) {
+            SentrySettingsDialog(
+                enabled = sentryEnabled,
+                onConfirm = {
+                    SentrySettingsRepository.setEnabled(!sentryEnabled)
+                },
+                onDismiss = {
+                    showSentryDialog = false
+                },
+            )
         }
     }
     if (DiscordRichPresenceRepository.isSupported) {

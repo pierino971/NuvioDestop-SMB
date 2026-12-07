@@ -342,6 +342,60 @@ class JvmSmbDiscoveryAndShareEnumTest {
         }
     }
 
+    @Test
+    fun preservesSharedHandleOnTimeoutOnlyWhenOtherUsersAreActiveAndHandleIsAlive() {
+        val wrappedTimeout = com.hierynomus.protocol.transport.TransportException(
+            java.util.concurrent.TimeoutException("SMB2 request timed out"),
+        )
+        val nonTimeoutIo = java.io.IOException("Connection reset by peer")
+
+        // Shared live handle with another active user -> preserve to avoid evicting live walk/stream readers
+        assertTrue(
+            JvmSmbTransport.shouldPreserveSharedHandleOnTimeout(
+                error = wrappedTimeout,
+                activeUsers = 2,
+                evicted = false,
+                handleAlive = true,
+            ),
+        )
+        // Solo user -> evict and retry on fresh connection
+        assertFalse(
+            JvmSmbTransport.shouldPreserveSharedHandleOnTimeout(
+                error = wrappedTimeout,
+                activeUsers = 1,
+                evicted = false,
+                handleAlive = true,
+            ),
+        )
+        // Underlying TCP/share dead -> must NOT preserve
+        assertFalse(
+            JvmSmbTransport.shouldPreserveSharedHandleOnTimeout(
+                error = wrappedTimeout,
+                activeUsers = 2,
+                evicted = false,
+                handleAlive = false,
+            ),
+        )
+        // Already evicted -> must NOT preserve
+        assertFalse(
+            JvmSmbTransport.shouldPreserveSharedHandleOnTimeout(
+                error = wrappedTimeout,
+                activeUsers = 2,
+                evicted = true,
+                handleAlive = true,
+            ),
+        )
+        // Non-timeout IO error -> must NOT preserve even when shared & alive
+        assertFalse(
+            JvmSmbTransport.shouldPreserveSharedHandleOnTimeout(
+                error = nonTimeoutIo,
+                activeUsers = 2,
+                evicted = false,
+                handleAlive = true,
+            ),
+        )
+    }
+
     private fun writeDnsName(out: ByteArrayOutputStream, labels: List<String>) {
         for (label in labels) {
             val bytes = label.encodeToByteArray()

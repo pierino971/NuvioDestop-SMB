@@ -24,12 +24,17 @@ internal actual object TailscalePlatformBridge {
     }
 
     actual val isSupported: Boolean
-        get() = AndroidTailscaleNativeBridge.isAvailable && appContext != null
+        get() {
+            val ctx = appContext ?: return false
+            if (AndroidTailscaleNativeBridge.isLoaded) return true
+            if (AndroidTailscaleNativeBridge.loadError != null) return false
+            return AndroidTailscaleNativeBridge.isBundled(ctx.applicationInfo?.nativeLibraryDir)
+        }
 
     actual suspend fun ensureStarted(): TailscaleBridgeEndpoint = mutex.withLock {
         endpoint?.let { return@withLock it }
         withContext(Dispatchers.IO) {
-            check(AndroidTailscaleNativeBridge.isAvailable) {
+            check(AndroidTailscaleNativeBridge.ensureLoaded()) {
                 val detail = AndroidTailscaleNativeBridge.loadError?.takeIf { it.isNotBlank() }
                 if (detail != null) {
                     "Built-in Tailscale native library could not be loaded: $detail"
@@ -61,7 +66,7 @@ internal actual object TailscalePlatformBridge {
 
     actual fun shutdown() {
         endpoint = null
-        if (AndroidTailscaleNativeBridge.isAvailable) {
+        if (AndroidTailscaleNativeBridge.isLoaded) {
             runCatching { AndroidTailscaleNativeBridge.nativeStop() }
         }
     }

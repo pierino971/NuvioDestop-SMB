@@ -67,6 +67,11 @@ internal object ServerCatalog {
             connection.selectedLibraries.map { ServerLibraryRef(connection, it) }
         }
 
+    fun browseOnlyFolders(): List<ServerLibraryRef> =
+        ServerRepository.enabledConnections().flatMap { connection ->
+            connection.browseOnlyLibraries.map { ServerLibraryRef(connection, it) }
+        }
+
     fun titleLibraries(): List<ServerLibraryRef> =
         libraries().filter { it.library.kind != ServerMediaKind.COLLECTION }
 
@@ -144,7 +149,12 @@ internal object ServerCatalog {
 
     fun isServerKey(key: String): Boolean = key.startsWith(HOME_KEY_PREFIX)
 
-    suspend fun page(target: CatalogTarget.Server, skip: Int, limit: Int = SERVER_CATALOG_PAGE_SIZE): CatalogPage {
+    suspend fun page(
+        target: CatalogTarget.Server,
+        skip: Int,
+        limit: Int = SERVER_CATALOG_PAGE_SIZE,
+        allowColdSmbIndex: Boolean = true,
+    ): CatalogPage {
         val connection = ServerRepository.connection(target.connectionId) ?: throw ServerException(ServerFailure.NOT_FOUND)
         target.collectionId?.let { collectionId ->
             return pageOf(connection, skip, limit) {
@@ -163,9 +173,16 @@ internal object ServerCatalog {
         }
         val library = connection.libraries.firstOrNull { it.id == target.libraryId }
             ?: throw ServerException(ServerFailure.NOT_FOUND)
+        if (library.browseOnly) {
+            return CatalogPage(items = emptyList(), rawItemCount = 0, nextSkip = null, totalCount = 0)
+        }
         return pageOf(connection, skip, limit) {
             ServerRepository.call(target.connectionId) { provider, session ->
-                provider.libraryPage(session, library, skip, limit)
+                if (!allowColdSmbIndex && provider is com.nuvio.app.features.servers.smb.SmbProvider) {
+                    provider.libraryPageFromCacheOnly(session, library, skip, limit)
+                } else {
+                    provider.libraryPage(session, library, skip, limit)
+                }
             }
         }
     }

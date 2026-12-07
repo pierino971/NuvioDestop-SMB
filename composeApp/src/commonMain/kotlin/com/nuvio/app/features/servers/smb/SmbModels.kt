@@ -323,6 +323,7 @@ internal data class SmbFolderConfig(
     val name: String,
     val kind: ServerMediaKind = ServerMediaKind.MIXED,
     val selected: Boolean = true,
+    val browseOnly: Boolean = false,
 )
 
 @Serializable
@@ -682,12 +683,46 @@ internal data class SmbConnectionIndex(
     }
 }
 
+@Serializable
 data class SmbIndexSummary(
     val movieCount: Int = 0,
     val seriesCount: Int = 0,
     val episodeCount: Int = 0,
     val fileCount: Int = 0,
     val indexedAtEpochMs: Long? = null,
+)
+
+@Serializable
+internal data class SmbIndexSummarySidecar(
+    val version: Int = SMB_INDEX_VERSION,
+    val indexedAtEpochMs: Long = 0L,
+    val movieCount: Int = 0,
+    val seriesCount: Int = 0,
+    val episodeCount: Int = 0,
+    val fileCount: Int = 0,
+    val libraryIds: List<String> = emptyList(),
+) {
+    fun toSummary(): SmbIndexSummary = SmbIndexSummary(
+        movieCount = movieCount,
+        seriesCount = seriesCount,
+        episodeCount = episodeCount,
+        fileCount = fileCount,
+        indexedAtEpochMs = indexedAtEpochMs.takeIf { it > 0L },
+    )
+}
+
+internal const val SMB_BROWSE_CONTENT_TYPE = "smb_browse"
+
+data class SmbBrowseItem(
+    val relativePath: String,
+    val name: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long = 0L,
+    val lastModifiedEpochMs: Long = 0L,
+    val parsedTitle: String = name,
+    val resolution: String? = null,
+    val hdr: String? = null,
+    val container: String? = null,
 )
 
 enum class SmbIndexPhase {

@@ -7,8 +7,7 @@ import kotlinx.atomicfu.atomic
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -29,10 +28,23 @@ internal class SmbIndexer(
         library: ServerLibrary,
         previous: SmbIndexedLibrary?,
         forceRefresh: Boolean = false,
+        excludedPaths: Set<String> = emptySet(),
         onProgress: (SmbIndexProgress) -> Unit = {},
         onScanComplete: suspend (SmbIndexedLibrary) -> Unit = {},
     ): SmbIndexedLibrary {
         val libraryRoot = normalizeSmbRelativePath(library.id)
+        val normalizedExcluded = excludedPaths
+            .map { normalizeSmbRelativePath(it).lowercase() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+
+        fun isExcludedDir(dirPath: String): Boolean {
+            if (normalizedExcluded.isEmpty()) return false
+            val norm = normalizeSmbRelativePath(dirPath).lowercase()
+            if (norm.isEmpty()) return false
+            return normalizedExcluded.any { excl -> norm == excl || norm.startsWith("$excl/") }
+        }
+
         val walkStateLock = SynchronizedObject()
         val walkSemaphore = Semaphore(WALK_CONCURRENCY)
         val scannedVideos = mutableListOf<ScannedVideo>()
@@ -42,8 +54,10 @@ internal class SmbIndexer(
         val currentNfoCache = linkedMapOf<String, ParsedNfoMetadata>()
         val visitedDirs = mutableSetOf<String>()
         val seenVideoPaths = mutableSetOf<String>()
+        val walkStartedMs = nowMs()
         val scannedDirsCounter = atomic(0)
         val foundVideosCounter = atomic(0)
+        val nfoReadsCounter = atomic(0)
 
         val previousFingerprints = previous?.fileFingerprints.orEmpty()
         val previousNfoCache = previous?.nfoCache.orEmpty()
@@ -54,30 +68,39 @@ internal class SmbIndexer(
             if (prevFp != null && prevFp == fp && entry.relativePath in previousNfoCache) {
                 val cached = previousNfoCache[entry.relativePath]
                 if (cached != null) {
+                    val slim = cached.slimForCache()
                     synchronized(walkStateLock) {
-                        currentNfoCache[entry.relativePath] = cached
+                        if (currentNfoCache.size < MAX_NFO_CACHE_ENTRIES) {
+                            currentNfoCache[entry.relativePath] = slim
+                        }
                     }
+                    return slim
                 }
-                return cached
+                return null
             }
+            nfoReadsCounter.incrementAndGet()
             val parsed = walkSemaphore.withPermit {
                 runCatching { transport.readTextFile(location, credentials, entry.relativePath)?.let(SmbNfoParser::parse) }
                     .onFailure { if (it is CancellationException) throw it }
                     .getOrNull()
             }
             if (parsed != null) {
+                val slim = parsed.slimForCache()
                 synchronized(walkStateLock) {
-                    currentNfoCache[entry.relativePath] = parsed
+                    if (currentNfoCache.size < MAX_NFO_CACHE_ENTRIES) {
+                        currentNfoCache[entry.relativePath] = slim
+                    }
                 }
             }
             return parsed
         }
 
-        suspend fun walk(relativeDir: String, depth: Int) {
-            if (depth > MAX_SCAN_DEPTH) return
+        suspend fun processDirectory(relativeDir: String, depth: Int): List<Pair<String, Int>> {
+            if (depth > MAX_SCAN_DEPTH) return emptyList()
+            if (depth > 0 && isExcludedDir(relativeDir)) return emptyList()
             val dirKey = relativeDir.lowercase()
             val shouldVisit = synchronized(walkStateLock) { visitedDirs.add(dirKey) }
-            if (!shouldVisit) return
+            if (!shouldVisit) return emptyList()
 
             val entries = try {
                 walkSemaphore.withPermit {
@@ -89,7 +112,7 @@ internal class SmbIndexer(
                 // Propagate failures on the library root itself so connectivity/auth errors surface clearly.
                 if (depth == 0) throw error
                 log.w { "Skipping unreadable SMB directory '$relativeDir': ${error.message}" }
-                return
+                return emptyList()
             }
 
             val dirs = entries.filter { it.isDirectory }
@@ -100,12 +123,25 @@ internal class SmbIndexer(
             val nfoFiles = files.filter { it.name.endsWith(".nfo", ignoreCase = true) }
             val imageFiles = files.filter { it.name.substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS }
 
+            val nfoByStem = HashMap<String, SmbFileEntry>(nfoFiles.size).apply {
+                for (nfo in nfoFiles) {
+                    val key = nfo.name.substringBeforeLast('.').lowercase()
+                    if (key !in this) this[key] = nfo
+                }
+            }
+            val imageByStem = HashMap<String, SmbFileEntry>(imageFiles.size).apply {
+                for (img in imageFiles) {
+                    val key = img.name.substringBeforeLast('.').lowercase()
+                    if (key !in this) this[key] = img
+                }
+            }
+
             val localDirArt = detectDirectoryLocalArt(imageFiles)
 
             // Collect directory-level NFO (tvshow.nfo or movie.nfo)
-            val showNfoEntry = nfoFiles.firstOrNull { it.name.equals("tvshow.nfo", ignoreCase = true) }
+            val showNfoEntry = nfoByStem["tvshow"]
             val showNfo = showNfoEntry?.let { readOrReuseNfo(it) }
-            val movieNfoEntry = nfoFiles.firstOrNull { it.name.equals("movie.nfo", ignoreCase = true) }
+            val movieNfoEntry = nfoByStem["movie"]
             val movieNfo = movieNfoEntry?.let { readOrReuseNfo(it) }
 
             // Collect sidecar subtitles from Subs/ or Subtitles/ subdirectories
@@ -129,10 +165,8 @@ internal class SmbIndexer(
                 val videoPathKey = normalizeSmbRelativePath(video.relativePath).lowercase()
                 val added = synchronized(walkStateLock) { seenVideoPaths.add(videoPathKey) }
                 if (!added) continue
-                val stem = video.name.substringBeforeLast('.')
-                val matchingNfo = nfoFiles.firstOrNull {
-                    it.name.substringBeforeLast('.').equals(stem, ignoreCase = true)
-                }?.let { readOrReuseNfo(it) }
+                val stemLower = video.name.substringBeforeLast('.').lowercase()
+                val matchingNfo = nfoByStem[stemLower]?.let { readOrReuseNfo(it) }
 
                 val subtitles = SmbFilenameParser.matchSidecarSubtitles(
                     videoFileName = video.name,
@@ -141,7 +175,7 @@ internal class SmbIndexer(
                     singleVideoInDir = videos.size == 1,
                 )
 
-                val fileArt = detectFileLocalArt(stem, imageFiles)
+                val fileArt = detectFileLocalArt(stemLower, imageByStem)
 
                 localScannedVideos += ScannedVideo(
                     entry = video,
@@ -176,17 +210,44 @@ internal class SmbIndexer(
                 ),
             )
 
-            val childDirs = dirs.filter { !SmbFilenameParser.isIgnoredDirectory(it.name) }
-            if (childDirs.isNotEmpty() && depth < MAX_SCAN_DEPTH) {
-                coroutineScope {
-                    childDirs.map { dir ->
-                        async { walk(dir.relativePath, depth + 1) }
-                    }.awaitAll()
+            if (depth >= MAX_SCAN_DEPTH) return emptyList()
+            return dirs
+                .filter { !SmbFilenameParser.isIgnoredDirectory(it.name) && !isExcludedDir(it.relativePath) }
+                .map { it.relativePath to (depth + 1) }
+        }
+
+        // Bounded iterative BFS/work-queue walk: prevents pinning thousands of suspended coroutine frames
+        // on deep/wide NAS directory trees (critical on 2 GB RAM Android TV boxes).
+        val initialChildren = processDirectory(libraryRoot, depth = 0)
+        if (initialChildren.isNotEmpty()) {
+            val workQueue = Channel<Pair<String, Int>>(Channel.UNLIMITED)
+            val pendingWork = atomic(initialChildren.size)
+            for (child in initialChildren) {
+                workQueue.trySend(child)
+            }
+            val workerCount = minOf(WALK_CONCURRENCY, initialChildren.size)
+            coroutineScope {
+                repeat(workerCount) {
+                    launch {
+                        for ((dirPath, dirDepth) in workQueue) {
+                            try {
+                                val nextChildren = processDirectory(dirPath, dirDepth)
+                                if (nextChildren.isNotEmpty()) {
+                                    pendingWork.addAndGet(nextChildren.size)
+                                    for (child in nextChildren) {
+                                        workQueue.trySend(child)
+                                    }
+                                }
+                            } finally {
+                                if (pendingWork.decrementAndGet() == 0) {
+                                    workQueue.close()
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-
-        walk(libraryRoot, depth = 0)
 
         // Sort deterministically regardless of concurrent directory walk completion order.
         scannedVideos.sortBy { it.entry.relativePath }
@@ -200,6 +261,7 @@ internal class SmbIndexer(
         }
 
         val scanCompletedNow = nowMs()
+        val walkMs = (scanCompletedNow - walkStartedMs).coerceAtLeast(0L)
 
         // Fast path: if fingerprints are identical and previous index is already settled (or TMDB isn't configured), reuse!
         if (!forceRefresh &&
@@ -208,16 +270,40 @@ internal class SmbIndexer(
             previous.fileFingerprints == currentFingerprints &&
             (!enricher.isConfigured() || allSettled(previous, scanCompletedNow))
         ) {
+            val slimCache = currentNfoCache.ifEmpty {
+                previous.nfoCache.entries.take(MAX_NFO_CACHE_ENTRIES).associate { (k, v) -> k to v.slimForCache() }
+            }
+            log.i {
+                "SMB scan fast-path '${library.name}': walkMs=$walkMs enrichMs=0 movies=${previous.movies.size} series=${previous.series.size} nfoReads=${nfoReadsCounter.value}"
+            }
             return previous.copy(
                 name = library.name,
-                nfoCache = currentNfoCache.ifEmpty { previous.nfoCache },
+                nfoCache = slimCache,
                 indexedAtEpochMs = scanCompletedNow,
             )
         }
 
-        // Index previous movies and series by ID for incremental reuse
+        // Index previous movies and series by ID (plus normalized file relativePath fallback for merged buckets)
         val previousMoviesById = previous?.movies.orEmpty().associateBy { it.id }
+        val previousMovieByPath = HashMap<String, SmbIndexedMovie>().apply {
+            previous?.movies.orEmpty().forEach { movie ->
+                movie.files.forEach { file ->
+                    val key = normalizeSmbRelativePath(file.relativePath).lowercase()
+                    if (key !in this) this[key] = movie
+                }
+            }
+        }
         val previousSeriesById = previous?.series.orEmpty().associateBy { it.id }
+        val previousSeriesByPath = HashMap<String, SmbIndexedSeries>().apply {
+            previous?.series.orEmpty().forEach { series ->
+                series.episodes.forEach { ep ->
+                    ep.files.forEach { file ->
+                        val key = normalizeSmbRelativePath(file.relativePath).lowercase()
+                        if (key !in this) this[key] = series
+                    }
+                }
+            }
+        }
 
         val parsedVideos = scannedVideos.map { video ->
             video to SmbFilenameParser.parseMediaFile(video.relativeToLibrary, library.kind)
@@ -336,11 +422,14 @@ internal class SmbIndexer(
         // Build base movies & series, carrying over already-enriched TMDB metadata & negative lookup timestamps
         val baseMovies = movieBuckets.values.map { acc ->
             val prev = previousMoviesById[acc.id]
+                ?: acc.files.firstNotNullOfOrNull { file ->
+                    previousMovieByPath[normalizeSmbRelativePath(file.relativePath).lowercase()]
+                        ?.takeUnless { candidate -> externalIdsConflict(acc.externalIds, candidate.externalIds) }
+                }
             val nfoMeta = acc.nfo?.toRichMetadata() ?: SmbRichMetadata()
             val metadata = when {
                 prev != null && prev.metadata.tmdbEnriched -> prev.metadata
-                prev != null && prev.metadata.tmdbLastAttemptEpochMs != null ->
-                    nfoMeta.copy(tmdbLastAttemptEpochMs = prev.metadata.tmdbLastAttemptEpochMs)
+                prev != null -> nfoMeta.mergeMissingMetadata(prev.metadata)
                 else -> nfoMeta
             }
             val ids = acc.externalIds.mergeMissing(prev?.externalIds ?: SmbExternalIds())
@@ -362,12 +451,17 @@ internal class SmbIndexer(
 
         val baseSeries = mergedSeriesBuckets.map { acc ->
             val prev = previousSeriesById[acc.id]
+                ?: acc.episodes.values.firstNotNullOfOrNull { ep ->
+                    ep.files.firstNotNullOfOrNull { file ->
+                        previousSeriesByPath[normalizeSmbRelativePath(file.relativePath).lowercase()]
+                            ?.takeUnless { candidate -> externalIdsConflict(acc.externalIds, candidate.externalIds) }
+                    }
+                }
             val prevEpisodes = prev?.episodes.orEmpty().associateBy { it.season to it.episode }
             val nfoMeta = acc.nfo?.toRichMetadata() ?: SmbRichMetadata()
             val metadata = when {
                 prev != null && prev.metadata.tmdbEnriched -> prev.metadata
-                prev != null && prev.metadata.tmdbLastAttemptEpochMs != null ->
-                    nfoMeta.copy(tmdbLastAttemptEpochMs = prev.metadata.tmdbLastAttemptEpochMs)
+                prev != null -> nfoMeta.mergeMissingMetadata(prev.metadata)
                 else -> nfoMeta
             }
             val ids = acc.externalIds.mergeMissing(prev?.externalIds ?: SmbExternalIds())
@@ -525,6 +619,11 @@ internal class SmbIndexer(
 
         val finalMovies = mergeEnrichedMovies(enrichedMovies)
         val finalSeries = mergeEnrichedSeries(enrichedSeries)
+        val finishedAtMs = nowMs()
+        val enrichMs = if (tasks.isNotEmpty()) (finishedAtMs - enrichNow).coerceAtLeast(0L) else 0L
+        log.i {
+            "SMB scan complete '${library.name}': walkMs=$walkMs enrichMs=$enrichMs movies=${finalMovies.size} series=${finalSeries.size} nfoReads=${nfoReadsCounter.value}"
+        }
 
         return SmbIndexedLibrary(
             libraryId = library.id,
@@ -534,7 +633,7 @@ internal class SmbIndexer(
             series = finalSeries.sortedBy { it.displayTitle.lowercase() },
             fileFingerprints = currentFingerprints,
             nfoCache = currentNfoCache,
-            indexedAtEpochMs = nowMs(),
+            indexedAtEpochMs = finishedAtMs,
         )
     }
 
@@ -574,21 +673,21 @@ internal class SmbIndexer(
         return LocalArt(poster, backdrop, logo)
     }
 
-    private fun detectFileLocalArt(videoStem: String, imageFiles: List<SmbFileEntry>): LocalArt {
-        val stemLower = videoStem.lowercase()
-        var poster: String? = null
-        var backdrop: String? = null
-        var logo: String? = null
-        for (file in imageFiles) {
-            val imgStem = file.name.lowercase().substringBeforeLast('.')
-            when {
-                poster == null && (imgStem == "$stemLower-poster" || imgStem == stemLower) -> poster = file.relativePath
-                backdrop == null && (imgStem == "$stemLower-fanart" || imgStem == "$stemLower-backdrop") -> backdrop = file.relativePath
-                logo == null && (imgStem == "$stemLower-clearlogo" || imgStem == "$stemLower-logo") -> logo = file.relativePath
-            }
-        }
+    private fun detectFileLocalArt(videoStemLower: String, imageByStem: Map<String, SmbFileEntry>): LocalArt {
+        if (imageByStem.isEmpty()) return LocalArt()
+        val poster = imageByStem["$videoStemLower-poster"]?.relativePath
+            ?: imageByStem[videoStemLower]?.relativePath
+        val backdrop = imageByStem["$videoStemLower-fanart"]?.relativePath
+            ?: imageByStem["$videoStemLower-backdrop"]?.relativePath
+        val logo = imageByStem["$videoStemLower-clearlogo"]?.relativePath
+            ?: imageByStem["$videoStemLower-logo"]?.relativePath
         return LocalArt(poster, backdrop, logo)
     }
+
+    private fun externalIdsConflict(a: SmbExternalIds, b: SmbExternalIds): Boolean =
+        (a.tmdb != null && b.tmdb != null && a.tmdb != b.tmdb) ||
+            (a.tvdb != null && b.tvdb != null && a.tvdb != b.tvdb) ||
+            (a.imdb != null && b.imdb != null && !a.imdb.equals(b.imdb, ignoreCase = true))
 
     private fun buildMovieGroupKey(ids: SmbExternalIds, title: String, year: Int?): String = when {
         ids.tmdb != null -> "tmdb:${ids.tmdb}"
@@ -602,6 +701,16 @@ internal class SmbIndexer(
         ids.imdb != null -> "imdb:${ids.imdb}"
         else -> "${SmbFilenameParser.normalizeSeriesTitleKey(title)}|${year ?: ""}"
     }
+
+    private fun ParsedNfoMetadata.slimForCache(): ParsedNfoMetadata = ParsedNfoMetadata(
+        title = title,
+        originalTitle = originalTitle,
+        year = year,
+        releaseDate = releaseDate,
+        externalIds = externalIds,
+        season = season,
+        episode = episode,
+    )
 
     private fun ParsedNfoMetadata.toRichMetadata(): SmbRichMetadata = SmbRichMetadata(
         title = title,
@@ -778,8 +887,9 @@ internal class SmbIndexer(
 
     companion object {
         private const val MAX_SCAN_DEPTH = 8
-        private const val WALK_CONCURRENCY = 3
-        private const val ENRICH_WORKER_COUNT = 4
+        private const val WALK_CONCURRENCY = 2
+        private const val ENRICH_WORKER_COUNT = 6
+        private const val MAX_NFO_CACHE_ENTRIES = 5_000
         internal const val TMDB_NEGATIVE_CACHE_TTL_MS = 24L * 60L * 60L * 1000L
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
         private val POSTER_STEMS = setOf("poster", "folder", "cover", "movie")

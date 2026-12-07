@@ -2167,6 +2167,15 @@ button:disabled {
   width: min(444px, calc(100vw - clamp(56px, 8vw, 104px))) !important;
 }
 
+.audio-delay-section {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--theme-border-default);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .subtitle-rail-panel {
   max-width: calc(100vw - clamp(56px, 8vw, 104px));
 }

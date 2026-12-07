@@ -377,12 +377,13 @@ internal class JvmSmbTransport(
                     throw (error as? CancellationException ?: CancellationException("SMB operation cancelled"))
                 }
                 val mapped = mapSmbException(error)
-                if (attempt == 0 && (reused && (mapped.failure == ServerFailure.UNREACHABLE || isStaleSessionError(error)) || isStaleSessionError(error))) {
+                val preserveOnTimeout = shouldPreserveSharedHandleOnTimeout(error, pooled)
+                if (attempt == 0 && !preserveOnTimeout && (reused && (mapped.failure == ServerFailure.UNREACHABLE || isStaleSessionError(error)) || isStaleSessionError(error))) {
                     evictPooledShare(key, pooled)
                     attempt++
                     continue
                 }
-                if (mapped.failure == ServerFailure.UNREACHABLE || mapped.failure == ServerFailure.AUTH_REQUIRED) {
+                if (!preserveOnTimeout && (mapped.failure == ServerFailure.UNREACHABLE || mapped.failure == ServerFailure.AUTH_REQUIRED)) {
                     evictPooledShare(key, pooled)
                 }
                 throw mapped
@@ -495,6 +496,16 @@ internal class JvmSmbTransport(
         if (shouldClose) {
             closeHandleAsync(pooled.handle)
         }
+    }
+
+    private fun shouldPreserveSharedHandleOnTimeout(error: Throwable, pooled: PooledShare): Boolean {
+        val (activeUsers, evicted) = synchronized(poolLock) { pooled.activeUsers to pooled.evicted }
+        return shouldPreserveSharedHandleOnTimeout(
+            error = error,
+            activeUsers = activeUsers,
+            evicted = evicted,
+            handleAlive = pooled.handle.isAlive(),
+        )
     }
 
     private fun isStaleSessionError(error: Throwable): Boolean =
@@ -763,14 +774,14 @@ internal class JvmSmbTransport(
             normalizeSmbRelativePath(relativePath).replace('/', '\\')
 
         private suspend fun resolveConnectHostAsync(host: String): String {
-            if (TailscaleRepository.activeSocksEndpoint() == null && TailscaleRepository.isTailscaleHost(host)) {
+            if (TailscaleRepository.activeSocksEndpoint() == null && TailscaleRepository.isTailscaleOverlayHost(host)) {
                 TailscaleRepository.awaitSocksEndpoint(host, 8_000L)
             }
             return TailscaleRepository.resolvePeerIp(host) ?: host
         }
 
         private fun resolveConnectHostBlocking(host: String): String {
-            if (TailscaleRepository.activeSocksEndpoint() == null && TailscaleRepository.isTailscaleHost(host)) {
+            if (TailscaleRepository.activeSocksEndpoint() == null && TailscaleRepository.isTailscaleOverlayHost(host)) {
                 runBlocking { TailscaleRepository.awaitSocksEndpoint(host, 8_000L) }
             }
             return TailscaleRepository.resolvePeerIp(host) ?: host
@@ -787,7 +798,7 @@ internal class JvmSmbTransport(
                     SMB2Dialect.SMB_2_0_2,
                 )
                 .withMultiProtocolNegotiate(true)
-                .withTimeout(12, TimeUnit.SECONDS)
+                .withTimeout(20, TimeUnit.SECONDS)
                 .withSoTimeout(30, TimeUnit.SECONDS)
                 .withReadBufferSize(1024 * 1024)
                 .withDfsEnabled(false)
@@ -838,6 +849,16 @@ internal class JvmSmbTransport(
             )
             return authenticateBlock(auth)
         }
+
+        internal fun isTimeoutError(error: Throwable): Boolean =
+            generateSequence(error) { it.cause }.any { it is TimeoutException }
+
+        internal fun shouldPreserveSharedHandleOnTimeout(
+            error: Throwable,
+            activeUsers: Int,
+            evicted: Boolean,
+            handleAlive: Boolean,
+        ): Boolean = isTimeoutError(error) && activeUsers > 1 && !evicted && handleAlive
 
         internal fun mapSmbException(error: Throwable): ServerException {
             if (error is ServerException) return error

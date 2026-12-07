@@ -15,6 +15,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlin.concurrent.Volatile
 import kotlin.math.abs
 import kotlin.time.Clock
 
@@ -58,9 +59,11 @@ internal class SmbMetadataEnricher(
 ) {
     private val log = Logger.withTag("SmbMetadataEnricher")
     private val json = Json { ignoreUnknownKeys = true }
-    private val semaphore = Semaphore(4)
+    private val semaphore = Semaphore(6)
     private val paceMutex = Mutex()
     private var lastRequestAtMs = 0L
+    @Volatile
+    private var backoffUntilMs = 0L
 
     fun isConfigured(): Boolean = apiKeyProvider().trim().isNotEmpty()
 
@@ -432,14 +435,14 @@ internal class SmbMetadataEnricher(
                         throw TmdbTransientHttpException("TMDB rate limited (429) after $MAX_RATE_LIMIT_RETRIES retries")
                     }
                     val retryAfterMs = parseRetryAfterMs(response.headers, attempt)
-                    delayFn(retryAfterMs)
+                    waitRateLimitBackoff(retryAfterMs)
                     attempt++
                 }
                 in 500..599 -> {
                     if (attempt >= 1) {
                         throw TmdbTransientHttpException("TMDB server error (${response.status})")
                     }
-                    delayFn(1_000L)
+                    delayFn(SERVER_ERROR_RETRY_DELAY_MS)
                     attempt++
                 }
                 else -> throw TmdbTransientHttpException("TMDB HTTP ${response.status}")
@@ -447,18 +450,41 @@ internal class SmbMetadataEnricher(
         }
     }
 
+    private suspend fun waitRateLimitBackoff(retryAfterMs: Long) {
+        val deadline = paceMutex.withLock {
+            val target = nowMs() + retryAfterMs
+            if (target > backoffUntilMs) {
+                backoffUntilMs = target
+            }
+            target
+        }
+        delayFn(retryAfterMs)
+        paceMutex.withLock {
+            if (backoffUntilMs <= deadline) {
+                backoffUntilMs = 0L
+            }
+        }
+    }
+
     private suspend fun paceRequest() {
-        if (minRequestIntervalMs <= 0L) return
+        if (minRequestIntervalMs <= 0L && backoffUntilMs == 0L) return
         val waitMs = paceMutex.withLock {
             val now = nowMs()
-            val earliest = lastRequestAtMs + minRequestIntervalMs
-            if (now < earliest) {
-                lastRequestAtMs = earliest
-                earliest - now
-            } else {
-                lastRequestAtMs = now
-                0L
+            if (backoffUntilMs in 1L..now) {
+                backoffUntilMs = 0L
             }
+            var earliest = now
+            if (backoffUntilMs > earliest) {
+                earliest = backoffUntilMs
+            }
+            if (minRequestIntervalMs > 0L) {
+                val paceEarliest = lastRequestAtMs + minRequestIntervalMs
+                if (paceEarliest > earliest) {
+                    earliest = paceEarliest
+                }
+                lastRequestAtMs = earliest
+            }
+            (earliest - now).coerceAtLeast(0L)
         }
         if (waitMs > 0L) {
             delayFn(waitMs)
@@ -506,10 +532,11 @@ internal class SmbMetadataEnricher(
 
     companion object {
         internal const val DEFAULT_REQUEST_TIMEOUT_MS = 15_000L
-        internal const val DEFAULT_MIN_REQUEST_INTERVAL_MS = 50L
-        private const val MAX_RATE_LIMIT_RETRIES = 3
+        internal const val DEFAULT_MIN_REQUEST_INTERVAL_MS = 0L
+        private const val MAX_RATE_LIMIT_RETRIES = 2
         private const val MIN_RETRY_AFTER_MS = 500L
-        private const val MAX_RETRY_AFTER_MS = 15_000L
+        private const val MAX_RETRY_AFTER_MS = 5_000L
+        private const val SERVER_ERROR_RETRY_DELAY_MS = 500L
 
         private suspend fun defaultHttpRawGet(url: String): SmbHttpResponse {
             val raw = httpRequestRaw(

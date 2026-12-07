@@ -47,6 +47,7 @@ internal class SmbHttpStreamServer {
     private val log = Logger.withTag("SmbHttpStreamServer")
     private val random = SecureRandom()
     private val streams = ConcurrentHashMap<String, SmbRegisteredStream>()
+    private val imageTokenQueue = java.util.concurrent.ConcurrentLinkedQueue<String>()
     private val started = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private val threadCounter = AtomicInteger(1)
@@ -81,6 +82,15 @@ internal class SmbHttpStreamServer {
             source = source,
         )
         streams[token] = entry
+        if (entry.mimeType.startsWith("image/")) {
+            imageTokenQueue.add(token)
+            while (imageTokenQueue.size > MAX_CACHED_IMAGE_STREAMS) {
+                val evicted = imageTokenQueue.poll() ?: break
+                if (evicted != token) {
+                    streams.remove(evicted)
+                }
+            }
+        }
         val encodedName = URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
         return SmbStreamHandle(
             token = token,
@@ -99,6 +109,7 @@ internal class SmbHttpStreamServer {
     fun shutdown() {
         if (!closed.compareAndSet(false, true)) return
         streams.clear()
+        imageTokenQueue.clear()
         runCatching { serverSocket?.close() }
         serverSocket = null
         acceptThread?.interrupt()
@@ -288,11 +299,19 @@ internal class SmbHttpStreamServer {
             var remaining = contentLength
             try {
                 while (remaining > 0L) {
+                    if (offset >= totalSize) break
                     val toRead = minOf(remaining, buffer.size.toLong()).toInt()
-                    val read = byteReader.readAt(offset, buffer, toRead)
+                    var read = byteReader.readAt(offset, buffer, toRead)
+                    if (read == 0 && offset < totalSize) {
+                        // Distinguish transient 0-byte reads from true EOF (read < 0 or offset >= totalSize):
+                        // retry once before aborting so a transient 0-byte read doesn't truncate the response.
+                        read = byteReader.readAt(offset, buffer, toRead)
+                    }
                     if (read <= 0) break
                     output.write(buffer, 0, read)
-                    output.flush()
+                    if (read < toRead) {
+                        output.flush()
+                    }
                     offset += read
                     remaining -= read
                 }
@@ -366,10 +385,11 @@ internal class SmbHttpStreamServer {
 
     companion object {
         private const val MAX_WORKER_THREADS = 8
+        private const val MAX_CACHED_IMAGE_STREAMS = 200
         private const val OUTPUT_BUFFER_SIZE = 16 * 1024
         private const val SMALL_STREAM_CHUNK_SIZE = 64 * 1024
         private const val SMALL_ASSET_THRESHOLD_BYTES = 1024L * 1024L
-        private const val STREAM_CHUNK_SIZE = 256 * 1024
+        private const val STREAM_CHUNK_SIZE = 1024 * 1024
         private const val MAX_HEADER_LINE_LENGTH = 8192
         private const val MAX_HEADER_COUNT = 100
         private const val HEX_CHARS = "0123456789abcdef"

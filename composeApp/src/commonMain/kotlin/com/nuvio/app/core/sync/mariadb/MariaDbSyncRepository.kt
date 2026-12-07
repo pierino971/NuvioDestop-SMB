@@ -1,6 +1,7 @@
 package com.nuvio.app.core.sync.mariadb
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.diagnostics.AppDiagnostics
 import com.nuvio.app.core.sync.ProfileSettingsSync
 import com.nuvio.app.core.time.EpisodeReleaseDatePlatform
 import com.nuvio.app.features.addons.AddonRepository
@@ -83,6 +84,15 @@ internal object MariaDbSyncRepository {
     private var autoObserveJob: Job? = null
     @kotlin.concurrent.Volatile
     private var isApplyingRemote = false
+    @kotlin.concurrent.Volatile
+    private var isStartupHydrating = false
+    @kotlin.concurrent.Volatile
+    private var lastAutoSyncCompletedAtMs = 0L
+    private const val AUTO_SYNC_COOLDOWN_MS = 5_000L
+
+    internal fun setStartupHydrating(hydrating: Boolean) {
+        isStartupHydrating = hydrating
+    }
 
     fun initialize() {
         val supported = TailscalePlatformBridge.isSupported
@@ -200,11 +210,20 @@ internal object MariaDbSyncRepository {
         }
     }
 
-    suspend fun syncIfEnabled(profileId: Int = ProfileRepository.activeProfileId): Boolean {
+    suspend fun syncIfEnabled(
+        profileId: Int = ProfileRepository.activeProfileId,
+        respectCooldown: Boolean = true,
+    ): Boolean {
         initialize()
         val cfg = _uiState.value.config
         if (!TailscalePlatformBridge.isSupported || !cfg.enabled || !cfg.isConfigured) {
             return false
+        }
+        if (respectCooldown) {
+            val now = EpisodeReleaseDatePlatform.nowEpochMs()
+            if (lastAutoSyncCompletedAtMs > 0L && now - lastAutoSyncCompletedAtMs < AUTO_SYNC_COOLDOWN_MS) {
+                return true
+            }
         }
         return syncNow(profileId)
     }
@@ -239,6 +258,7 @@ internal object MariaDbSyncRepository {
                 val syncedAt = pushResp?.serverEpochMs?.takeIf { it > 0L }
                     ?: pulled.serverEpochMs.takeIf { it > 0L }
                     ?: EpisodeReleaseDatePlatform.nowEpochMs()
+                lastAutoSyncCompletedAtMs = EpisodeReleaseDatePlatform.nowEpochMs()
                 MariaDbConfigStorage.saveLastSyncEpochMs(syncedAt)
                 _uiState.update {
                     it.copy(
@@ -254,10 +274,11 @@ internal object MariaDbSyncRepository {
                 throw cancelled
             } catch (error: Throwable) {
                 log.w(error) { "MariaDB syncNow failed" }
+                AppDiagnostics.recordError("MariaDbSync", "MariaDB sync failed: ${error.message}", error)
                 _uiState.update {
                     it.copy(
                         isSyncing = false,
-                        errorMessage = error.message ?: "MariaDB sync failed",
+                        errorMessage = AppDiagnostics.userMessageFor(error, "MariaDB sync failed"),
                     )
                 }
                 false
@@ -281,11 +302,14 @@ internal object MariaDbSyncRepository {
             )
                 .debounce(AUTO_PUSH_DEBOUNCE_MS)
                 .collect {
-                    if (isApplyingRemote) return@collect
+                    if (isApplyingRemote || isStartupHydrating) return@collect
                     val cfg = _uiState.value.config
                     if (!cfg.enabled || !cfg.isConfigured || !TailscalePlatformBridge.isSupported) return@collect
                     runCatching { pushLocalSnapshot(ProfileRepository.activeProfileId, cfg) }
-                        .onFailure { log.w(it) { "MariaDB debounced push failed" } }
+                        .onFailure {
+                            log.w(it) { "MariaDB debounced push failed" }
+                            AppDiagnostics.recordError("MariaDbSync", "MariaDB auto-push failed", it)
+                        }
                 }
         }
     }

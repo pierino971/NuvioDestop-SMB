@@ -19,6 +19,7 @@ import com.nuvio.app.navigation.EntityBrowseRoute
 import com.nuvio.app.navigation.FolderDetailRoute
 import com.nuvio.app.navigation.PersonDetailRoute
 import com.nuvio.app.navigation.PlayerRoute
+import com.nuvio.app.navigation.SmbFolderBrowserRoute
 import com.nuvio.app.navigation.StreamRoute
 import com.nuvio.app.navigation.TabsRoute
 
@@ -44,6 +45,7 @@ fun ControllerNavigationHost(
         is PersonDetailRoute -> "PersonDetailRoute:${currentRoute.personId}"
         is EntityBrowseRoute -> "EntityBrowseRoute:${currentRoute.entityId}"
         is FolderDetailRoute -> "FolderDetailRoute:${currentRoute.collectionId}:${currentRoute.folderId}"
+        is SmbFolderBrowserRoute -> "SmbFolderBrowserRoute:${currentRoute.connectionId}:${currentRoute.rootPath}"
         null -> ""
         else -> currentRoute::class.simpleName ?: ""
     }

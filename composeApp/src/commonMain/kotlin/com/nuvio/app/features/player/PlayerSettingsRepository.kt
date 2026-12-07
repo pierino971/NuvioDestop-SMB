@@ -66,6 +66,7 @@ data class PlayerSettingsUiState(
     val androidExoChaptersEnabled: Boolean = isDesktop,
     val chapterTitleEnabled: Boolean = true,
     val rememberAudioDelayPerDevice: Boolean = true,
+    val hdmiPassthroughEnabled: Boolean = defaultHdmiPassthroughEnabled(),
     val persistAudioAmplification: Boolean = false,
     val audioAmplificationDb: Int = 0,
     val downmixEnabled: Boolean = false,
@@ -184,6 +185,7 @@ object PlayerSettingsRepository {
     private var androidExoChaptersEnabled = isDesktop
     private var chapterTitleEnabled = true
     private var rememberAudioDelayPerDevice = true
+    private var hdmiPassthroughEnabled = defaultHdmiPassthroughEnabled()
     private var persistAudioAmplification = false
     private var audioAmplificationDb = 0
     private var downmixEnabled = false
@@ -289,6 +291,7 @@ object PlayerSettingsRepository {
         androidExoChaptersEnabled = isDesktop
         chapterTitleEnabled = true
         rememberAudioDelayPerDevice = true
+        hdmiPassthroughEnabled = defaultHdmiPassthroughEnabled()
         persistAudioAmplification = false
         audioAmplificationDb = 0
         downmixEnabled = false
@@ -437,6 +440,7 @@ object PlayerSettingsRepository {
         androidExoChaptersEnabled = PlayerSettingsStorage.loadAndroidExoChaptersEnabled() ?: isDesktop
         chapterTitleEnabled = PlayerSettingsStorage.loadChapterTitleEnabled() ?: true
         rememberAudioDelayPerDevice = PlayerSettingsStorage.loadRememberAudioDelayPerDevice() ?: true
+        hdmiPassthroughEnabled = PlayerSettingsStorage.loadHdmiPassthroughEnabled() ?: defaultHdmiPassthroughEnabled()
         persistAudioAmplification = PlayerSettingsStorage.loadPersistAudioAmplification() ?: false
         audioAmplificationDb = (PlayerSettingsStorage.loadAudioAmplificationDb() ?: 0)
             .coerceIn(AUDIO_AMPLIFICATION_MIN_DB, AUDIO_AMPLIFICATION_MAX_DB)
@@ -882,6 +886,14 @@ object PlayerSettingsRepository {
         downmixEnabled = enabled
         publish()
         PlayerSettingsStorage.saveDownmixEnabled(enabled)
+    }
+
+    fun setHdmiPassthroughEnabled(enabled: Boolean) {
+        ensureLoaded()
+        if (hdmiPassthroughEnabled == enabled) return
+        hdmiPassthroughEnabled = enabled
+        publish()
+        PlayerSettingsStorage.saveHdmiPassthroughEnabled(enabled)
     }
 
     fun setAudioOutputChannels(channels: AudioOutputChannels) {
@@ -1470,6 +1482,7 @@ object PlayerSettingsRepository {
             androidExoChaptersEnabled = androidExoChaptersEnabled,
             chapterTitleEnabled = chapterTitleEnabled,
             rememberAudioDelayPerDevice = rememberAudioDelayPerDevice,
+            hdmiPassthroughEnabled = hdmiPassthroughEnabled,
             persistAudioAmplification = persistAudioAmplification,
             audioAmplificationDb = audioAmplificationDb,
             downmixEnabled = downmixEnabled,

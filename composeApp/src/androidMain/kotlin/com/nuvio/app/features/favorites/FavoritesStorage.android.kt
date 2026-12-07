@@ -2,7 +2,9 @@ package com.nuvio.app.features.favorites
 
 import android.content.Context
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.diagnostics.AppDiagnostics
 import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.encodeToStream
 import java.io.BufferedInputStream
@@ -10,6 +12,7 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 
 @OptIn(ExperimentalSerializationApi::class)
 internal actual object FavoritesStorage {
@@ -38,9 +41,25 @@ internal actual object FavoritesStorage {
             BufferedInputStream(FileInputStream(file), STREAM_BUFFER_BYTES).use { stream ->
                 FavoritesPayloadCodec.json.decodeFromStream(StoredFavoritesPayload.serializer(), stream)
             }
-        } catch (err: Throwable) {
-            log.w(err) { "Discarding unreadable favorites file for profile $profileId" }
+        } catch (err: SerializationException) {
+            log.w(err) { "Discarding corrupt favorites file for profile $profileId" }
+            AppDiagnostics.recordError("FavoritesStorage", "Corrupt favorites JSON for profile $profileId; resetting", err)
             runCatching { file.delete() }
+            StoredFavoritesPayload()
+        } catch (err: IllegalArgumentException) {
+            log.w(err) { "Discarding malformed favorites file for profile $profileId" }
+            runCatching { file.delete() }
+            StoredFavoritesPayload()
+        } catch (oom: OutOfMemoryError) {
+            log.e(oom) { "OutOfMemoryError loading favorites file for profile $profileId; preserving file" }
+            AppDiagnostics.recordError("FavoritesStorage", "Out of memory loading favorites for profile $profileId", oom)
+            StoredFavoritesPayload()
+        } catch (err: IOException) {
+            log.w(err) { "I/O error loading favorites file for profile $profileId; preserving file" }
+            StoredFavoritesPayload()
+        } catch (err: Throwable) {
+            log.w(err) { "Unexpected error loading favorites file for profile $profileId; preserving file" }
+            AppDiagnostics.recordError("FavoritesStorage", "Failed to load favorites for profile $profileId", err)
             StoredFavoritesPayload()
         }
     }
@@ -65,6 +84,7 @@ internal actual object FavoritesStorage {
                 }
             } catch (err: Throwable) {
                 log.w(err) { "Failed to persist favorites file for profile $profileId" }
+                AppDiagnostics.recordError("FavoritesStorage", "Failed to save favorites for profile $profileId", err)
                 runCatching { temp.delete() }
             }
         }

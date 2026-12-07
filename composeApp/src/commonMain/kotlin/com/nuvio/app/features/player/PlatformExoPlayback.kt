@@ -13,3 +13,5 @@ internal expect fun isExoNativeMemorySupported(): Boolean
 internal expect fun exoNativeMemoryInfo(): ExoNativeMemoryInfo?
 
 internal expect fun playbackCacheUsableSpaceBytes(): Long
+
+internal expect fun defaultHdmiPassthroughEnabled(): Boolean

@@ -2,6 +2,8 @@ package com.nuvio.app.features.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -13,6 +15,8 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,11 +34,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nuvio.app.core.diagnostics.AppDiagnostics
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import com.nuvio.app.core.ui.NuvioStatusModal
 import com.nuvio.app.core.ui.NuvioToastController
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.features.servers.ServerCapability
 import com.nuvio.app.features.servers.ServerConnection
 import com.nuvio.app.features.servers.ServerFailure
@@ -70,11 +76,15 @@ import nuvio.composeapp.generated.resources.servers_status_disabled
 import nuvio.composeapp.generated.resources.servers_status_unreachable
 import nuvio.composeapp.generated.resources.smb_auto_add_saved
 import nuvio.composeapp.generated.resources.smb_auto_add_saved_description
+import nuvio.composeapp.generated.resources.smb_folder_browse_only_description
+import nuvio.composeapp.generated.resources.smb_folder_mode_browse_only
+import nuvio.composeapp.generated.resources.smb_folder_mode_indexed
 import nuvio.composeapp.generated.resources.smb_index_empty
 import nuvio.composeapp.generated.resources.smb_index_enriching
 import nuvio.composeapp.generated.resources.smb_index_scanning
 import nuvio.composeapp.generated.resources.smb_index_summary
 import nuvio.composeapp.generated.resources.smb_reindex_description
+import nuvio.composeapp.generated.resources.smb_reindex_disabled_browse_only
 import nuvio.composeapp.generated.resources.smb_reindex_done
 import nuvio.composeapp.generated.resources.smb_reindex_done_saved
 import nuvio.composeapp.generated.resources.smb_reindex_library
@@ -107,6 +117,7 @@ internal fun LazyListScope.mediaServerSettingsContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MediaServerSettingsBody(
     connection: ServerConnection,
@@ -295,16 +306,63 @@ private fun MediaServerSettingsBody(
                 modifier = Modifier.padding(bottom = NuvioTokens.Space.s10),
             )
             if (connection.libraries.isNotEmpty()) {
+                val chipColors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    labelColor = MaterialTheme.colorScheme.onSurface,
+                    selectedContainerColor = tokens.colors.accent,
+                    selectedLabelColor = tokens.colors.onAccent,
+                )
                 SettingsGroup(isTablet = isTablet) {
                     connection.libraries.forEachIndexed { index, library ->
                         if (index > 0) SettingsGroupDivider(isTablet = isTablet)
                         SettingsSwitchRow(
                             title = library.name,
+                            description = if (smbProvider != null && library.selected && library.browseOnly) {
+                                stringResource(Res.string.smb_folder_browse_only_description)
+                            } else {
+                                null
+                            },
                             checked = library.selected,
                             enabled = connection.enabled,
                             isTablet = isTablet,
                             onCheckedChange = { ServerRepository.setLibrarySelected(connection.id, library.id, it) },
                         )
+                        if (smbProvider != null && library.selected) {
+                            FlowRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = rowPadding, end = rowPadding, bottom = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
+                                verticalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s4),
+                            ) {
+                                FilterChip(
+                                    selected = !library.browseOnly,
+                                    enabled = connection.enabled,
+                                    modifier = Modifier.nuvioFocusBorder(tokens.shapes.chip, borderWidth = 2.dp),
+                                    onClick = { ServerRepository.setLibraryBrowseOnly(connection.id, library.id, false) },
+                                    label = {
+                                        Text(
+                                            stringResource(Res.string.smb_folder_mode_indexed),
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    },
+                                    colors = chipColors,
+                                )
+                                FilterChip(
+                                    selected = library.browseOnly,
+                                    enabled = connection.enabled,
+                                    modifier = Modifier.nuvioFocusBorder(tokens.shapes.chip, borderWidth = 2.dp),
+                                    onClick = { ServerRepository.setLibraryBrowseOnly(connection.id, library.id, true) },
+                                    label = {
+                                        Text(
+                                            stringResource(Res.string.smb_folder_mode_browse_only),
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    },
+                                    colors = chipColors,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -313,11 +371,18 @@ private fun MediaServerSettingsBody(
         SettingsGroup(isTablet = isTablet) {
             if (smbProvider != null) {
                 val isIndexingNow = reindexing || smbProgress != null
+                val hasIndexedFolders = connection.selectedLibraries.isNotEmpty()
                 SettingsNavigationRow(
                     title = stringResource(Res.string.smb_reindex_library),
-                    description = stringResource(Res.string.smb_reindex_description),
+                    description = stringResource(
+                        if (hasIndexedFolders) {
+                            Res.string.smb_reindex_description
+                        } else {
+                            Res.string.smb_reindex_disabled_browse_only
+                        },
+                    ),
                     icon = Icons.Rounded.Refresh,
-                    enabled = connection.enabled && !isIndexingNow,
+                    enabled = connection.enabled && hasIndexedFolders && !isIndexingNow,
                     isTablet = isTablet,
                     trailingContent = if (isIndexingNow) {
                         { NuvioLoadingIndicator(modifier = Modifier.size(tokens.icons.sm)) }
@@ -327,18 +392,30 @@ private fun MediaServerSettingsBody(
                     onClick = {
                         reindexing = true
                         scope.launch {
-                            runCatching { smbProvider.reindex(connection.id) }
-                                .onSuccess { summary ->
-                                    val msg = if (autoAddToSaved) {
-                                        getString(Res.string.smb_reindex_done_saved, summary.movieCount, summary.seriesCount)
-                                    } else {
-                                        getString(Res.string.smb_reindex_done, summary.movieCount, summary.seriesCount)
-                                    }
-                                    NuvioToastController.show(msg)
+                            try {
+                                val summary = withContext(Dispatchers.Default) {
+                                    smbProvider.reindex(connection.id)
                                 }
-                                .onFailure { if (it is CancellationException) throw it }
-                                .onFailure { NuvioToastController.show(getString(it.serverFailure().message())) }
-                            reindexing = false
+                                val msg = if (autoAddToSaved) {
+                                    getString(Res.string.smb_reindex_done_saved, summary.movieCount, summary.seriesCount)
+                                } else {
+                                    getString(Res.string.smb_reindex_done, summary.movieCount, summary.seriesCount)
+                                }
+                                NuvioToastController.show(msg)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (err: Throwable) {
+                                AppDiagnostics.recordError(
+                                    "MediaServerSettings",
+                                    "SMB reindex failed for ${connection.name}: ${err.message}",
+                                    err,
+                                )
+                                NuvioToastController.show(
+                                    AppDiagnostics.userMessageFor(err, getString(err.serverFailure().message())),
+                                )
+                            } finally {
+                                reindexing = false
+                            }
                         }
                     },
                 )

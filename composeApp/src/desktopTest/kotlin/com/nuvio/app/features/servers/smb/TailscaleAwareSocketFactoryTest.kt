@@ -102,6 +102,97 @@ class TailscaleAwareSocketFactoryTest {
         }
     }
 
+    @Test
+    fun subnetRouteLanTargetProbesDirectFirstWithoutAwaitingTailscaleAndFallsBackToSocksOnFailure() {
+        val proxyAccepted = mutableListOf<String>()
+        val proxyServer = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val proxyThread = thread(isDaemon = true) {
+            while (!proxyServer.isClosed) {
+                val client = runCatching { proxyServer.accept() }.getOrNull() ?: break
+                thread(isDaemon = true) {
+                    client.use { sock ->
+                        val inp = sock.getInputStream()
+                        val out = sock.getOutputStream()
+                        readExact(inp, 3)
+                        out.write(byteArrayOf(0x05, 0x02))
+                        out.flush()
+                        val authHdr = readExact(inp, 2)
+                        readExact(inp, authHdr[1].toInt() and 0xFF)
+                        val pLen = inp.read()
+                        readExact(inp, pLen)
+                        out.write(byteArrayOf(0x01, 0x00))
+                        out.flush()
+                        readExact(inp, 4)
+                        val hostLen = inp.read()
+                        val host = readExact(inp, hostLen).decodeToString()
+                        val portBytes = readExact(inp, 2)
+                        val port = ((portBytes[0].toInt() and 0xFF) shl 8) or (portBytes[1].toInt() and 0xFF)
+                        synchronized(proxyAccepted) { proxyAccepted += "$host:$port" }
+                        out.write(byteArrayOf(0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0))
+                        out.write("PROXY".encodeToByteArray())
+                        out.flush()
+                    }
+                }
+            }
+        }
+
+        val directServer = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        val directThread = thread(isDaemon = true) {
+            while (!directServer.isClosed) {
+                val client = runCatching { directServer.accept() }.getOrNull() ?: break
+                client.use {
+                    it.getOutputStream().write("DIRECT".encodeToByteArray())
+                    it.getOutputStream().flush()
+                }
+            }
+        }
+
+        try {
+            var awaitCalls = 0
+            // Simulate a Tailscale subnet route matching 127.0.0.1 (isTailscaleHost = true, isOverlayHost = false)
+            // while Tailscale SOCKS5 is NOT yet started (socksEndpointProvider returns null).
+            val factory = TailscaleAwareSocketFactory(
+                socksEndpointProvider = { null },
+                isTailscaleHost = { it == "127.0.0.1" || isTailscaleHost(it) },
+                isOverlayHost = { it.startsWith("100.") },
+                awaitSocksEndpoint = { _, _ ->
+                    awaitCalls++
+                    proxyServer.localPort to "tok-secret"
+                },
+                directConnectTimeoutMs = 500,
+            )
+
+            // 1. Reachable LAN/subnet-route host connects directly WITHOUT calling awaitSocksEndpoint or hairpinning!
+            factory.createSocket("127.0.0.1", directServer.localPort).use { sock ->
+                val banner = sock.getInputStream().readAllBytes().decodeToString()
+                assertEquals("DIRECT", banner)
+            }
+            assertEquals(0, awaitCalls)
+            assertEquals(emptyList(), proxyAccepted)
+
+            // 2. Unreachable subnet-route host falls back to awaitSocksEndpoint + SOCKS5
+            val unusedPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            factory.createSocket("127.0.0.1", unusedPort).use { sock ->
+                val banner = sock.getInputStream().readAllBytes().decodeToString()
+                assertEquals("PROXY", banner)
+            }
+            assertEquals(1, awaitCalls)
+
+            // 3. Overlay host (100.x) calls awaitSocksEndpoint upfront and connects straight via SOCKS5
+            factory.createSocket("100.64.10.2", 445).use { sock ->
+                val banner = sock.getInputStream().readAllBytes().decodeToString()
+                assertEquals("PROXY", banner)
+            }
+            assertEquals(2, awaitCalls)
+            assertEquals(listOf("127.0.0.1:$unusedPort", "100.64.10.2:445"), proxyAccepted)
+        } finally {
+            runCatching { proxyServer.close() }
+            runCatching { directServer.close() }
+            proxyThread.join(1_000)
+            directThread.join(1_000)
+        }
+    }
+
     private fun readExact(input: InputStream, count: Int): ByteArray {
         val buf = ByteArray(count)
         var offset = 0

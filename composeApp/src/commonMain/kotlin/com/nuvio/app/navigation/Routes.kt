@@ -92,6 +92,17 @@ data class DownloadsRoute(override val title: String = "") : AppRoute {
 }
 
 @Serializable
+data class SmbFolderBrowserRoute(
+    val connectionId: String,
+    val rootPath: String = "",
+    val folderName: String = "",
+    override val title: String = folderName,
+) : AppRoute {
+    override val preferredTabName: String
+        get() = "Library"
+}
+
+@Serializable
 data class DownloadShowRoute(
     val showId: String,
     override val title: String,
