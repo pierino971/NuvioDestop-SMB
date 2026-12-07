@@ -291,7 +291,7 @@ internal object NuvioExoPlayerPerformanceHelper {
                 settings.bufferForPlaybackAfterRebufferMs,
             )
             .setPrioritizeTimeOverSizeThresholds(false)
-            .setBackBuffer(settings.backBufferDurationMs, true)
+            .setBackBuffer(settings.backBufferDurationMs, retainBackBufferFromKeyframe(settings.backBufferDurationMs))
             .build()
     }
 
@@ -324,9 +324,11 @@ internal object NuvioExoPlayerPerformanceHelper {
                 bufferForPlaybackAfterRebufferMs,
             )
             .setPrioritizeTimeOverSizeThresholds(false)
-            .setBackBuffer(backBufferMs, true)
+            .setBackBuffer(backBufferMs, retainBackBufferFromKeyframe(backBufferMs))
             .build()
     }
+
+    internal fun retainBackBufferFromKeyframe(backBufferMs: Int): Boolean = backBufferMs > 0
 
     private fun effectiveBackBufferMs(backBufferMs: Int, minBufferMs: Int): Int {
         if (backBufferMs <= 0) return 0

@@ -5,6 +5,7 @@ import com.nuvio.app.features.player.AUDIO_DELAY_MIN_MS
 import com.nuvio.app.features.player.normalizeDesktopAudioOutputKey
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DesktopAudioDelayTest {
@@ -62,6 +63,44 @@ class DesktopAudioDelayTest {
         )
 
         controller.dispose()
+    }
+
+    @Test
+    fun disposingOlderControllerDoesNotClobberNewerActiveAudioDevice() {
+        val older = NativePlayerController(
+            host = NativePlayerHost(),
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _ -> error("nativeCreate must not run") },
+            nativeDispose = {},
+            nativeSeekTo = { _, _ -> },
+            nativeSetAudioDelayMs = { _, _ -> },
+            nativeStringProperty = { _, prop ->
+                if (prop == "audio-device") "coreaudio/OldSpeaker" else ""
+            },
+        )
+        val newer = NativePlayerController(
+            host = NativePlayerHost(),
+            nativeCreate = { _, _, _, _, _, _, _, _, _, _ -> error("nativeCreate must not run") },
+            nativeDispose = {},
+            nativeSeekTo = { _, _ -> },
+            nativeSetAudioDelayMs = { _, _ -> },
+            nativeStringProperty = { _, prop ->
+                if (prop == "audio-device") "coreaudio/HdmiReceiver" else ""
+            },
+        )
+
+        older.refreshActiveAudioDevice(1L)
+        assertEquals("coreaudio/OldSpeaker", NativePlayerController.activeAudioDeviceFlow.value)
+
+        newer.refreshActiveAudioDevice(2L)
+        assertEquals("coreaudio/HdmiReceiver", NativePlayerController.activeAudioDeviceFlow.value)
+
+        // Disposing the older controller after the newer one took ownership must preserve the newer device.
+        older.dispose()
+        assertEquals("coreaudio/HdmiReceiver", NativePlayerController.activeAudioDeviceFlow.value)
+
+        // Disposing the current owner clears the active device flow.
+        newer.dispose()
+        assertNull(NativePlayerController.activeAudioDeviceFlow.value)
     }
 }
 

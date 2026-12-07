@@ -8,6 +8,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.DecoderInputBuffer
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.FormatHolder
 import androidx.media3.exoplayer.source.SampleStream
 import androidx.media3.exoplayer.trackselection.FixedTrackSelection
@@ -157,6 +158,10 @@ class AndroidAvSyncAndLowRamTest {
         // 256 MB heap must drop to 50 MB floor instead of forcing 100 MB
         assertEquals(50, computePlaybackHeapBufferMaxMb(256L))
         assertEquals(50, computePlaybackHeapBufferMaxMb(192L))
+
+        // backBufferMs == 0 must not retain back to keyframe (avoids holding full 4K GOP in RAM)
+        assertFalse(NuvioExoPlayerPerformanceHelper.retainBackBufferFromKeyframe(0))
+        assertTrue(NuvioExoPlayerPerformanceHelper.retainBackBufferFromKeyframe(10_000))
     }
 
     @Test
@@ -171,6 +176,33 @@ class AndroidAvSyncAndLowRamTest {
         assertTrue(shouldExcludeAudioDecoder("OMX.amlogic.audio.decoder.aac", MimeTypes.AUDIO_AAC, hdmiPassthroughEnabled = false))
         assertFalse(shouldExcludeAudioDecoder("OMX.amlogic.audio.decoder.aac", MimeTypes.AUDIO_AAC, hdmiPassthroughEnabled = true))
         assertFalse(shouldExcludeAudioDecoder("c2.android.aac.decoder", MimeTypes.AUDIO_AAC, hdmiPassthroughEnabled = false))
+
+        // When HDMI passthrough is off (Amlogic OMX audio decoders hidden), FFmpeg audio fallback must stay enabled
+        // even if user selected EXTENSION_RENDERER_MODE_OFF for hardware video decoding.
+        assertEquals(
+            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON,
+            resolveAudioExtensionRendererMode(
+                preferAppAudioDecoder = false,
+                hdmiPassthroughEnabled = false,
+                requestedExtensionRendererMode = DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF,
+            ),
+        )
+        assertEquals(
+            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF,
+            resolveAudioExtensionRendererMode(
+                preferAppAudioDecoder = false,
+                hdmiPassthroughEnabled = true,
+                requestedExtensionRendererMode = DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF,
+            ),
+        )
+        assertEquals(
+            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER,
+            resolveAudioExtensionRendererMode(
+                preferAppAudioDecoder = true,
+                hdmiPassthroughEnabled = true,
+                requestedExtensionRendererMode = DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF,
+            ),
+        )
     }
 
     @Test

@@ -72,6 +72,7 @@ internal class NativePlayerController(
     private val nativeDispose: (Long) -> Unit = NativePlayerBridge::dispose,
     private val nativeSeekTo: (Long, Long) -> Unit = NativePlayerBridge::seekTo,
     private val nativeSetAudioDelayMs: (Long, Int) -> Unit = NativePlayerBridge::setAudioDelayMs,
+    private val nativeStringProperty: (Long, String) -> String = NativePlayerBridge::stringProperty,
     private val isHostDisplayable: () -> Boolean = { host.isDisplayable },
     private val resolveHostView: () -> Long = { AwtNativeViewResolver.resolveNativeViewPointer(host) },
     private val createWaitTimeoutMs: Long = 5_000L,
@@ -91,8 +92,26 @@ internal class NativePlayerController(
         @Volatile
         private var rememberedResizeMode: PlayerResizeMode = PlayerResizeMode.Fit
 
+        private val activeAudioDeviceLock = Any()
+        private var activeAudioDeviceOwner: NativePlayerController? = null
         private val _activeAudioDeviceFlow = MutableStateFlow<String?>(null)
         val activeAudioDeviceFlow: StateFlow<String?> = _activeAudioDeviceFlow.asStateFlow()
+
+        private fun updateActiveAudioDevice(owner: NativePlayerController, device: String?) {
+            synchronized(activeAudioDeviceLock) {
+                activeAudioDeviceOwner = owner
+                _activeAudioDeviceFlow.value = device
+            }
+        }
+
+        private fun clearActiveAudioDeviceIfOwnedBy(owner: NativePlayerController) {
+            synchronized(activeAudioDeviceLock) {
+                if (activeAudioDeviceOwner === owner) {
+                    activeAudioDeviceOwner = null
+                    _activeAudioDeviceFlow.value = null
+                }
+            }
+        }
     }
 
     private data class ReleaseCallback(
@@ -884,7 +903,7 @@ internal class NativePlayerController(
         }
         if (!accepted) return
         host.onPeerReady = null
-        _activeAudioDeviceFlow.value = null
+        clearActiveAudioDeviceIfOwnedBy(this)
         disposePlayerHandle()
     }
 
@@ -897,6 +916,7 @@ internal class NativePlayerController(
 
     private fun invalidateForRelease() {
         cancelPendingAttachment()
+        clearActiveAudioDeviceIfOwnedBy(this)
         host.onCursorActivity = null
         onAction = { false }
         onEvent = { _, _ -> false }
@@ -1199,11 +1219,11 @@ internal class NativePlayerController(
         }
     }
 
-    private fun refreshActiveAudioDevice(currentHandle: Long) {
+    internal fun refreshActiveAudioDevice(currentHandle: Long) {
         val device = runCatching {
-            NativePlayerBridge.stringProperty(currentHandle, "audio-device")
+            nativeStringProperty(currentHandle, "audio-device")
         }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
-        _activeAudioDeviceFlow.value = device
+        updateActiveAudioDevice(this, device)
     }
 
     private fun applySubtitleStyle(handle: Long, style: SubtitleStyleState, useLibass: Boolean) {

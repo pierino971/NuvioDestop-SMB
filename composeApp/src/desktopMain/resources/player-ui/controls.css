@@ -2168,6 +2168,7 @@ button:disabled {
 }
 
 .audio-delay-section {
+  flex-shrink: 0;
   margin-top: 12px;
   padding-top: 12px;
   border-top: 1px solid var(--theme-border-default);
@@ -2676,6 +2677,8 @@ button:disabled {
 }
 
 .audio-rail-panel .track-list {
+  flex: 1 1 auto;
+  min-height: 0;
   max-height: min(620px, calc(100vh - clamp(120px, 18vh, 160px)));
   gap: 6px;
 }

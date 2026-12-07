@@ -32,6 +32,7 @@ internal abstract class MpvSurfaceView(context: Context, private val vo: String)
     private val mpvScope = CoroutineScope(SupervisorJob() + mpvDispatcher)
     protected val surfaceReady = CompletableDeferred<Unit>()
     protected val released = AtomicBoolean(false)
+    private val destroyDetachLatch = CountDownLatch(1)
     @Volatile
     private var destroyJob: Job? = null
     private var surfaceAttached = false
@@ -81,20 +82,22 @@ internal abstract class MpvSurfaceView(context: Context, private val vo: String)
      * it, causing a native SIGSEGV.
      */
     private fun detachSynchronously() {
-        val latch = CountDownLatch(1)
-        val existingDestroy = destroyJob
-        val job = if (existingDestroy != null) {
-            if (existingDestroy.isCompleted) return
-            existingDestroy
+        val latch = if (released.get()) {
+            // releaseMpv() runs detachSurface() on mpvDispatcher before mpv.close().
+            // Wait only for detachSurface() so slow network teardown in mpv.close()
+            // never stalls the main thread inside surfaceDestroyed().
+            destroyDetachLatch
         } else {
-            runCatching {
-                mpvScope.launch { detachSurface() }
-            }.getOrElse { error ->
-                logFailure(error)
-                return
+            CountDownLatch(1).also { localLatch ->
+                val job = runCatching {
+                    mpvScope.launch { detachSurface() }
+                }.getOrElse { error ->
+                    logFailure(error)
+                    return
+                }
+                job.invokeOnCompletion { localLatch.countDown() }
             }
         }
-        job.invokeOnCompletion { latch.countDown() }
         val completed = runCatching {
             latch.await(LEGACY_SURFACE_DETACH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         }.getOrDefault(false)
@@ -119,14 +122,27 @@ internal abstract class MpvSurfaceView(context: Context, private val vo: String)
     fun releaseMpv() {
         if (!released.compareAndSet(false, true)) return
         surfaceReady.cancel()
-        destroyJob = mpvScope.launch {
-            try {
-                detachSurface()
-                if (mpvInstance.isInitialized()) runCatching { mpv.close() }.onFailure(::logFailure)
-            } finally {
-                mpvDispatcher.close()
+        val job = runCatching {
+            mpvScope.launch {
+                try {
+                    try {
+                        detachSurface()
+                    } finally {
+                        destroyDetachLatch.countDown()
+                    }
+                    if (mpvInstance.isInitialized()) runCatching { mpv.close() }.onFailure(::logFailure)
+                } finally {
+                    destroyDetachLatch.countDown()
+                    mpvDispatcher.close()
+                }
             }
+        }.getOrElse { error ->
+            destroyDetachLatch.countDown()
+            logFailure(error)
+            return
         }
+        destroyJob = job
+        job.invokeOnCompletion { destroyDetachLatch.countDown() }
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)

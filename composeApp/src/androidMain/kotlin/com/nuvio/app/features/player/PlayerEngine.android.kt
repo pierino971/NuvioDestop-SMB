@@ -3145,7 +3145,11 @@ private class SubtitleOffsetRenderersFactory(
         val startIndex = out.size
         super.buildAudioRenderers(
             context,
-            if (preferAppAudioDecoder) DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER else extensionRendererMode,
+            resolveAudioExtensionRendererMode(
+                preferAppAudioDecoder = preferAppAudioDecoder,
+                hdmiPassthroughEnabled = hdmiPassthroughEnabled,
+                requestedExtensionRendererMode = extensionRendererMode,
+            ),
             DolbyFreeMediaCodecSelector(
                 delegate = mediaCodecSelector,
                 hdmiPassthroughEnabled = hdmiPassthroughEnabled,
@@ -3224,6 +3228,19 @@ private class DolbyFreeMediaCodecSelector(
             )
         }
     }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun resolveAudioExtensionRendererMode(
+    preferAppAudioDecoder: Boolean,
+    hdmiPassthroughEnabled: Boolean,
+    requestedExtensionRendererMode: Int,
+): Int = when {
+    preferAppAudioDecoder -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+    !hdmiPassthroughEnabled &&
+        requestedExtensionRendererMode == DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF ->
+        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+    else -> requestedExtensionRendererMode
 }
 
 internal fun shouldExcludeAudioDecoder(
