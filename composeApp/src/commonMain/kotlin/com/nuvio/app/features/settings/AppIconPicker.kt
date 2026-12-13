@@ -99,7 +99,7 @@ internal fun AppIconPicker(
     confirmationIcon?.let { icon ->
         NuvioStatusModal(
             title = stringResource(Res.string.settings_appearance_app_icon_android_confirmation_title),
-            message = stringResource(
+            message = brandedStringResource(
                 Res.string.settings_appearance_app_icon_android_confirmation_message,
                 stringResource(icon.labelResource),
             ),

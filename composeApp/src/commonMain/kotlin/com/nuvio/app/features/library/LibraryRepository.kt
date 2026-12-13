@@ -16,6 +16,7 @@ import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.core.poster.CustomPosterUrlRepository
 import com.nuvio.app.features.servers.ServerItemRef
 import com.nuvio.app.features.servers.smb.SmbFilenameParser
+import com.nuvio.app.features.settings.applyAppBranding
 import com.nuvio.app.features.tracking.TrackingLibraryProvider
 import com.nuvio.app.features.tracking.TrackingLibraryTab
 import com.nuvio.app.features.tracking.TrackingLibraryTabKind
@@ -1071,7 +1072,7 @@ internal fun localLibraryListTab(): TrackingLibraryTab =
         title = localizedStringOrDefault(
             resource = Res.string.library_local_tab_title,
             fallback = DEFAULT_LOCAL_LIBRARY_TAB_TITLE,
-        ),
+        ).applyAppBranding(),
         providerId = null,
         kind = TrackingLibraryTabKind.WATCHLIST,
     )

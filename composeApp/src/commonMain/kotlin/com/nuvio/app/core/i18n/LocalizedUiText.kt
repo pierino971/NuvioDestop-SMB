@@ -1,6 +1,7 @@
 package com.nuvio.app.core.i18n
 
 import kotlinx.coroutines.runBlocking
+import com.nuvio.app.features.settings.applyAppBranding
 import nuvio.composeapp.generated.resources.player_picture_in_picture
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_play
@@ -187,6 +188,7 @@ fun localizedByteUnit(unit: String): String =
 
 fun localizedPlayerPictureInPicture(): String =
     resourceString("Nuvio is playing in Picture in Picture mode") { getString(Res.string.player_picture_in_picture) }
+        .applyAppBranding()
 
 private fun resourceString(
     fallback: String,

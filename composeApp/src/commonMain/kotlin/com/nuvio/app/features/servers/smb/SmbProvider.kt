@@ -265,7 +265,7 @@ internal class SmbProvider(
     val supportsNetworkDiscovery: Boolean
         get() = discoveryProvider().isSupported
 
-    fun discoverNetworkServers(timeoutMs: Long = 2_000L): Flow<List<DiscoveredSmbServer>> =
+    fun discoverNetworkServers(timeoutMs: Long = 4_000L): Flow<List<DiscoveredSmbServer>> =
         discoveryProvider().discoverServers(timeoutMs)
 
     suspend fun discoverFolders(
@@ -633,6 +633,82 @@ internal class SmbProvider(
         }
 
         throw ServerException(ServerFailure.NOT_FOUND, "SMB item $itemId not found")
+    }
+
+    /**
+     * Lightweight cache-only details lookup used by Home Hero preview enrichment.
+     * Never triggers cold SMB indexing, never performs TMDB episode enrichment or disk writes,
+     * and never loads indexes of other SMB connections into heap.
+     */
+    internal suspend fun detailsFromCacheOnly(
+        session: ServerSession,
+        itemId: String,
+    ): ServerItemDetails? {
+        if (!transport.isSupported) return null
+        val index = synchronized(lock) { memoryIndexes[session.connection.id] } ?: return null
+        index.libraries.values.forEach { lib ->
+            lib.movies.firstOrNull { it.id == itemId }?.let { movie ->
+                return mapperFor(session).movieDetails(movie)
+            }
+            lib.series.firstOrNull { it.id == itemId }?.let { series ->
+                return mapperFor(session).seriesDetails(series)
+            }
+        }
+        return null
+    }
+
+    /**
+     * Drops in-RAM SMB indexes to relieve heap pressure (e.g. Android onTrimMemory/onLowMemory).
+     * Lightweight summaries remain in RAM and indexes reload lazily from disk on demand.
+     */
+    fun evictMemoryIndexes() {
+        synchronized(lock) {
+            memoryIndexes.clear()
+        }
+    }
+
+    internal fun memoryIndexCountForTest(): Int = synchronized(lock) {
+        memoryIndexes.size
+    }
+
+    /**
+     * Resolves a stateless loopback artwork URL for `(connectionId, relativePath)` using the
+     * active transport's current loopback port & session token. Used by [SmbArtworkInterceptor]
+     * so persisted local artwork URLs survive app restarts.
+     */
+    internal fun resolveArtworkUrl(connectionId: String, relativePath: String): String? {
+        if (!transport.isSupported) return null
+        val session = ServerRepository.session(connectionId) ?: return null
+        val location = runCatching { SmbLocation.parse(session.connection.address).location }.getOrNull() ?: return null
+        val credentials = runCatching { SmbCredentials.decode(session.token) }.getOrNull() ?: return null
+        return runCatching {
+            transport.buildArtworkUrl(connectionId, location, credentials, relativePath)
+        }.getOrNull()
+    }
+
+    /**
+     * Returns `(indexedAtEpochMs, libraryId -> itemCount)` for Tailnet host manifests without
+     * decoding the full SMB index JSON from disk when the index is not already warm in memory.
+     */
+    internal fun manifestMetadataWithoutDiskDecode(connectionId: String): Pair<Long, Map<String, Int>>? {
+        synchronized(lock) { memoryIndexes[connectionId] }?.let { index ->
+            val counts = index.libraries.mapValues { (_, lib) -> lib.movies.size + lib.series.size }
+            return index.indexedAtEpochMs to counts
+        }
+        if (useStreamingIndexRead) {
+            val sidecar = runCatching { SmbIndexStorage.readSummary(connectionId, json) }
+                .getOrNull()
+                ?.takeIf { it.version == SMB_INDEX_VERSION }
+            if (sidecar != null) {
+                return sidecar.indexedAtEpochMs to sidecar.libraryItemCounts
+            }
+        }
+        val summary = _summaries.value[connectionId]
+        return if (summary != null) {
+            (summary.indexedAtEpochMs ?: 0L) to emptyMap()
+        } else {
+            null
+        }
     }
 
     private suspend fun buildSeriesDetails(
@@ -1410,26 +1486,60 @@ internal class SmbProvider(
         connections: List<ServerConnection>,
         savedConnectionIds: Set<String>,
     ): SmbIndexSummary {
-        val seenMovies = mutableSetOf<String>()
-        val seenSeries = mutableSetOf<String>()
-        val seenEpisodes = mutableSetOf<String>()
-        val seenFiles = mutableSetOf<String>()
+        var summaryMovies = 0
+        var summarySeries = 0
+        var summaryEpisodes = 0
+        var summaryFiles = 0
         var latestIndexedAt: Long? = null
 
         val smbConnections = connections.filter { it.enabled && it.providerId == ID && it.id in savedConnectionIds }
+        val inMemoryEntries = mutableListOf<Pair<ServerConnection, SmbConnectionIndex>>()
+
         for (connection in smbConnections) {
             val index = synchronized(lock) { memoryIndexes[connection.id] }
             if (index == null) {
                 val summary = _summaries.value[connection.id] ?: continue
-                repeat(summary.movieCount) { seenMovies += "summary:${connection.id}:m:$it" }
-                repeat(summary.seriesCount) { seenSeries += "summary:${connection.id}:s:$it" }
-                repeat(summary.episodeCount) { seenEpisodes += "summary:${connection.id}:e:$it" }
-                repeat(summary.fileCount) { seenFiles += "summary:${connection.id}:f:$it" }
+                summaryMovies += summary.movieCount
+                summarySeries += summary.seriesCount
+                summaryEpisodes += summary.episodeCount
+                summaryFiles += summary.fileCount
                 summary.indexedAtEpochMs?.let { ts ->
                     if (latestIndexedAt == null || ts > latestIndexedAt!!) latestIndexedAt = ts
                 }
-                continue
+            } else {
+                inMemoryEntries += connection to index
             }
+        }
+
+        // Fast path: 0 or 1 in-memory SMB connection needs no cross-connection HashSet deduplication.
+        if (inMemoryEntries.size <= 1) {
+            inMemoryEntries.singleOrNull()?.let { (connection, index) ->
+                val summary = _summaries.value[connection.id]
+                    ?: index.summary(activeSelectedLibraryIds(connection))
+                summaryMovies += summary.movieCount
+                summarySeries += summary.seriesCount
+                summaryEpisodes += summary.episodeCount
+                summaryFiles += summary.fileCount
+                val ts = summary.indexedAtEpochMs ?: index.indexedAtEpochMs.takeIf { it > 0L }
+                if (ts != null && (latestIndexedAt == null || ts > latestIndexedAt!!)) {
+                    latestIndexedAt = ts
+                }
+            }
+            return SmbIndexSummary(
+                movieCount = summaryMovies,
+                seriesCount = summarySeries,
+                episodeCount = summaryEpisodes,
+                fileCount = summaryFiles,
+                indexedAtEpochMs = latestIndexedAt,
+            )
+        }
+
+        val seenMovies = mutableSetOf<String>()
+        val seenSeries = mutableSetOf<String>()
+        val seenEpisodes = mutableSetOf<String>()
+        val seenFiles = mutableSetOf<String>()
+
+        for ((connection, index) in inMemoryEntries) {
             val location = runCatching { SmbLocation.parse(connection.address).location }.getOrNull()
             val fileScopePrefix = if (location != null) {
                 "${location.host.lowercase()}:${location.port}/${location.share.lowercase()}"
@@ -1474,10 +1584,10 @@ internal class SmbProvider(
             }
         }
         return SmbIndexSummary(
-            movieCount = seenMovies.size,
-            seriesCount = seenSeries.size,
-            episodeCount = seenEpisodes.size,
-            fileCount = seenFiles.size,
+            movieCount = summaryMovies + seenMovies.size,
+            seriesCount = summarySeries + seenSeries.size,
+            episodeCount = summaryEpisodes + seenEpisodes.size,
+            fileCount = summaryFiles + seenFiles.size,
             indexedAtEpochMs = latestIndexedAt,
         )
     }
@@ -1659,6 +1769,7 @@ internal class SmbProvider(
     suspend fun reindex(
         connectionId: String,
         forceRebuildMetadata: Boolean = false,
+        retryMissingMetadata: Boolean = forceRebuildMetadata,
     ): SmbIndexSummary = withContext(workDispatcher) {
         requireSupported()
         val session = ServerRepository.session(connectionId)
@@ -1667,6 +1778,7 @@ internal class SmbProvider(
             session = session,
             forceRefresh = true,
             forceRebuildMetadata = forceRebuildMetadata,
+            retryMissingMetadata = retryMissingMetadata,
         )
         index.summary(activeSelectedLibraryIds(session.connection))
     }
@@ -1676,6 +1788,7 @@ internal class SmbProvider(
         library: ServerLibrary,
         forceRefresh: Boolean,
         forceRebuildMetadata: Boolean = false,
+        retryMissingMetadata: Boolean = forceRebuildMetadata,
     ): SmbIndexedLibrary {
         if (library.browseOnly) {
             return SmbIndexedLibrary(libraryId = library.id, name = library.name, kind = library.kind)
@@ -1721,12 +1834,17 @@ internal class SmbProvider(
                 val credentials = SmbCredentials.decode(session.token)
                 val selectedIds = activeSelectedLibraryIds(session.connection)
                 val excludedPaths = browseOnlyPathsFor(session.connection)
+                val sidecarNfoMap = if (useStreamingIndexRead) {
+                    withContext(ioDispatcher) { SmbIndexStorage.readNfoCache(connectionId, json) }.toMutableMap()
+                } else {
+                    mutableMapOf()
+                }
+                val previousLibNfo = sidecarNfoMap[library.id]?.takeIf { it.isNotEmpty() }
                 var lastProgressEmitMs = 0L
                 var lastProgressPhase: SmbIndexPhase? = null
                 _indexFailures.update { it - connectionId }
-                var publishedPartial = false
                 try {
-                    val updatedLibrary = indexer.indexLibrary(
+                    val rawUpdatedLibrary = indexer.indexLibrary(
                         connectionId = connectionId,
                         location = location,
                         credentials = credentials,
@@ -1748,18 +1866,24 @@ internal class SmbProvider(
                                 }
                             }
                         },
-                        onScanComplete = { scannedLibrary ->
-                            if (generationOf(connectionId) == startedGeneration) {
-                                publishedPartial = true
-                                val progressiveIndex = current.copy(
-                                    indexedAtEpochMs = nowMs(),
-                                    libraries = current.libraries + (library.id to scannedLibrary),
-                                )
-                                synchronized(lock) { memoryIndexes[connectionId] = progressiveIndex }
-                                _summaries.update { it + (connectionId to progressiveIndex.summary(selectedIds)) }
-                            }
-                        },
+                        onScanComplete = null,
+                        previousNfoCacheOverride = previousLibNfo,
+                        retryNegativeCache = retryMissingMetadata,
                     )
+                    val updatedLibrary = if (useStreamingIndexWrite) {
+                        if (rawUpdatedLibrary.nfoCache.isNotEmpty()) {
+                            sidecarNfoMap[library.id] = rawUpdatedLibrary.nfoCache
+                        } else {
+                            sidecarNfoMap.remove(library.id)
+                        }
+                        if (rawUpdatedLibrary.nfoCache.isNotEmpty()) {
+                            rawUpdatedLibrary.copy(nfoCache = emptyMap())
+                        } else {
+                            rawUpdatedLibrary
+                        }
+                    } else {
+                        rawUpdatedLibrary
+                    }
                     if (generationOf(connectionId) == startedGeneration) {
                         val libraryChanged = existing == null ||
                             updatedLibrary.kind != existing.kind ||
@@ -1767,18 +1891,20 @@ internal class SmbProvider(
                             updatedLibrary.movies != existing.movies ||
                             updatedLibrary.series != existing.series
                         if (libraryChanged) {
+                            if (useStreamingIndexWrite) {
+                                withContext(ioDispatcher) {
+                                    SmbIndexStorage.writeNfoCache(connectionId, sidecarNfoMap, json)
+                                }
+                            }
                             val updatedIndex = current.copy(
                                 indexedAtEpochMs = nowMs(),
                                 libraries = current.libraries + (library.id to updatedLibrary),
+                                negativeCacheEpoch = SMB_NEGATIVE_CACHE_EPOCH,
                             )
                             saveIndex(connectionId, updatedIndex, selectedIds)
                             syncIndexToSavedIfEnabled(session, updatedIndex)
                             ServerRepository.notifyIndexUpdated()
                         } else {
-                            if (publishedPartial) {
-                                synchronized(lock) { memoryIndexes[connectionId] = current }
-                                _summaries.update { it + (connectionId to current.summary(selectedIds)) }
-                            }
                             val needsSavedSync = synchronized(lock) { connectionId !in syncedSavedConnections }
                             if (needsSavedSync && current.libraries.isNotEmpty()) {
                                 syncIndexToSavedIfEnabled(session, current)
@@ -1804,6 +1930,7 @@ internal class SmbProvider(
         session: ServerSession,
         forceRefresh: Boolean,
         forceRebuildMetadata: Boolean = false,
+        retryMissingMetadata: Boolean = forceRebuildMetadata,
     ): SmbConnectionIndex {
         val connectionId = session.connection.id
         val selected = session.connection.selectedLibraries
@@ -1859,22 +1986,35 @@ internal class SmbProvider(
                 val location = SmbLocation.parse(session.connection.address).location
                 val credentials = SmbCredentials.decode(session.token)
                 val excludedPaths = browseOnlyPathsFor(session.connection)
+                val sidecarNfoMap = if (useStreamingIndexRead) {
+                    withContext(ioDispatcher) { SmbIndexStorage.readNfoCache(connectionId, json) }.toMutableMap()
+                } else {
+                    mutableMapOf()
+                }
+                var nfoSidecarDirty = false
                 var lastProgressEmitMs = 0L
                 var lastProgressPhase: SmbIndexPhase? = null
                 _indexFailures.update { it - connectionId }
                 try {
                     val selectedKeySet = selected.mapTo(mutableSetOf()) { it.id }
                     val hadStaleLibraries = index.libraries.keys.any { it !in selectedKeySet }
+                    if (hadStaleLibraries && useStreamingIndexWrite) {
+                        if (sidecarNfoMap.keys.retainAll(selectedKeySet)) {
+                            nfoSidecarDirty = true
+                        }
+                    }
                     val updatedLibs = index.libraries
                         .filterKeys { it in selectedKeySet }
                         .toMutableMap()
                     var needsFinalPersist = false
-                    for (library in selected) {
-                        if (generationOf(connectionId) != startedGeneration) break
+                    var hadProgressivePersist = false
+                    var lastPersistAtMs = nowMs()
+                    selected.forEachIndexed { libIdx, library ->
+                        if (generationOf(connectionId) != startedGeneration) return@forEachIndexed
                         val existing = updatedLibs[library.id]
-                        if (!forceRefresh && existing != null && existing.kind == library.kind) continue
-                        var publishedPartial = false
-                        val scanned = indexer.indexLibrary(
+                        if (!forceRefresh && existing != null && existing.kind == library.kind) return@forEachIndexed
+                        val previousLibNfo = sidecarNfoMap[library.id]?.takeIf { it.isNotEmpty() }
+                        val rawScanned = indexer.indexLibrary(
                             connectionId = connectionId,
                             location = location,
                             credentials = credentials,
@@ -1896,18 +2036,21 @@ internal class SmbProvider(
                                     }
                                 }
                             },
-                            onScanComplete = { scannedPartial ->
-                                if (generationOf(connectionId) == startedGeneration) {
-                                    publishedPartial = true
-                                    val progressiveIndex = index.copy(
-                                        indexedAtEpochMs = nowMs(),
-                                        libraries = updatedLibs + (library.id to scannedPartial),
-                                    )
-                                    synchronized(lock) { memoryIndexes[connectionId] = progressiveIndex }
-                                    _summaries.update { it + (connectionId to progressiveIndex.summary(selectedIds)) }
-                                }
-                            },
+                            onScanComplete = null,
+                            previousNfoCacheOverride = previousLibNfo,
+                            retryNegativeCache = retryMissingMetadata,
                         )
+                        val scanned = if (useStreamingIndexWrite) {
+                            val nextNfo = rawScanned.nfoCache
+                            if (nextNfo != sidecarNfoMap[library.id].orEmpty()) {
+                                if (nextNfo.isNotEmpty()) sidecarNfoMap[library.id] = nextNfo
+                                else sidecarNfoMap.remove(library.id)
+                                nfoSidecarDirty = true
+                            }
+                            if (nextNfo.isNotEmpty()) rawScanned.copy(nfoCache = emptyMap()) else rawScanned
+                        } else {
+                            rawScanned
+                        }
                         val libraryChanged = existing == null ||
                             scanned.kind != existing.kind ||
                             scanned.fileFingerprints != existing.fileFingerprints ||
@@ -1919,27 +2062,54 @@ internal class SmbProvider(
                             index = index.copy(
                                 indexedAtEpochMs = nowMs(),
                                 libraries = updatedLibs.toMap(),
+                                negativeCacheEpoch = SMB_NEGATIVE_CACHE_EPOCH,
                             )
                             if (generationOf(connectionId) == startedGeneration && selected.size > 1) {
-                                // Keep memory/UI fresh between multiple libraries without duplicating disk writes unnecessarily.
-                                synchronized(lock) { memoryIndexes[connectionId] = index }
-                                _summaries.update { it + (connectionId to index.summary(selectedIds)) }
+                                val isNotLast = libIdx < selected.lastIndex
+                                val itemCount = scanned.movies.size + scanned.series.size
+                                val elapsedSincePersist = (nowMs() - lastPersistAtMs).coerceAtLeast(0L)
+                                if (isNotLast &&
+                                    (elapsedSincePersist >= PROGRESSIVE_PERSIST_INTERVAL_MS || itemCount >= PROGRESSIVE_PERSIST_ITEM_THRESHOLD)
+                                ) {
+                                    if (useStreamingIndexWrite && nfoSidecarDirty) {
+                                        withContext(ioDispatcher) {
+                                            SmbIndexStorage.writeNfoCache(connectionId, sidecarNfoMap, json)
+                                        }
+                                        nfoSidecarDirty = false
+                                    }
+                                    saveIndex(connectionId, index, selectedIds, notifyTailnet = false)
+                                    syncIndexToSavedIfEnabled(session, index)
+                                    ServerRepository.notifyIndexUpdated()
+                                    lastPersistAtMs = nowMs()
+                                    needsFinalPersist = false
+                                    hadProgressivePersist = true
+                                } else {
+                                    // Keep memory/UI summary fresh between small/fast libraries without duplicating disk writes.
+                                    synchronized(lock) { memoryIndexes[connectionId] = index }
+                                    _summaries.update { it + (connectionId to index.summary(selectedIds)) }
+                                }
                             }
-                        } else if (publishedPartial && generationOf(connectionId) == startedGeneration) {
-                            synchronized(lock) { memoryIndexes[connectionId] = index }
-                            _summaries.update { it + (connectionId to index.summary(selectedIds)) }
                         }
                     }
                     if (generationOf(connectionId) == startedGeneration) {
                         if (needsFinalPersist || hadStaleLibraries) {
+                            if (useStreamingIndexWrite && nfoSidecarDirty) {
+                                withContext(ioDispatcher) {
+                                    SmbIndexStorage.writeNfoCache(connectionId, sidecarNfoMap, json)
+                                }
+                            }
                             index = index.copy(
                                 indexedAtEpochMs = nowMs(),
                                 libraries = updatedLibs.toMap(),
+                                negativeCacheEpoch = SMB_NEGATIVE_CACHE_EPOCH,
                             )
                             saveIndex(connectionId, index, selectedIds, notifyTailnet = true)
                             syncIndexToSavedIfEnabled(session, index)
                             ServerRepository.notifyIndexUpdated()
                         } else {
+                            if (hadProgressivePersist) {
+                                TailnetPlatformService.onLocalSmbChanged()
+                            }
                             val needsSavedSync = synchronized(lock) { connectionId !in syncedSavedConnections }
                             if (needsSavedSync && index.libraries.isNotEmpty()) {
                                 syncIndexToSavedIfEnabled(session, index)
@@ -2101,18 +2271,37 @@ internal class SmbProvider(
         if (credentialsChanged) {
             transport.releaseConnectionStreams(connectionId)
         }
-        if (localArtPaths.isNotEmpty()) {
-            val location = SmbLocation.parse(session.connection.address).location
-            val credentials = SmbCredentials.decode(session.token)
-            val evictedTokens = mutableListOf<String>()
-            for (artPath in localArtPaths.distinct()) {
-                val cacheKey = "$connectionId|$artPath"
-                val existing = synchronized(lock) {
-                    val entry = localArtUrls.remove(cacheKey)
-                    if (entry != null) localArtUrls[cacheKey] = entry
-                    entry
+
+        val location = runCatching { SmbLocation.parse(session.connection.address).location }.getOrNull()
+        val credentials = runCatching { SmbCredentials.decode(session.token) }.getOrNull()
+
+        // Prefer deterministic, stateless on-demand SMB artwork URLs: zero token-map RAM and never
+        // self-evicts posters even for 10,000+ item libraries.
+        if (location != null && credentials != null) {
+            val probePath = localArtPaths.firstOrNull() ?: "poster.jpg"
+            val supportsStateless = runCatching {
+                transport.buildArtworkUrl(connectionId, location, credentials, probePath) != null
+            }.getOrDefault(false)
+            if (supportsStateless) {
+                return SmbMapper(connectionId = connectionId) { localPath ->
+                    if (localPath.isNullOrBlank()) return@SmbMapper null
+                    runCatching {
+                        transport.buildArtworkUrl(connectionId, location, credentials, localPath)
+                    }.getOrNull()
                 }
-                if (existing == null) {
+            }
+        }
+
+        // Legacy/mock fallback for test transports that only implement openStreamUrl().
+        val batchResolvedUrls = if (localArtPaths.isNotEmpty() && location != null && credentials != null) {
+            val distinctPaths = localArtPaths.distinct()
+            val resolved = HashMap<String, String>(distinctPaths.size)
+            for (artPath in distinctPaths) {
+                val cacheKey = "$connectionId|$artPath"
+                val existing = synchronized(lock) { localArtUrls[cacheKey]?.second }
+                if (existing != null) {
+                    resolved[artPath] = existing
+                } else {
                     runCatching {
                         transport.openStreamUrl(
                             connectionId = connectionId,
@@ -2123,25 +2312,20 @@ internal class SmbProvider(
                             sizeBytes = null,
                         )
                     }.getOrNull()?.let { handle ->
+                        resolved[artPath] = handle.url
                         synchronized(lock) {
                             localArtUrls[cacheKey] = handle.token to handle.url
-                            while (localArtUrls.size > MAX_LOCAL_ART_URLS) {
-                                val oldestKey = localArtUrls.keys.firstOrNull() ?: break
-                                if (oldestKey == cacheKey) break
-                                localArtUrls.remove(oldestKey)?.first?.let(evictedTokens::add)
-                            }
                         }
                     }
                 }
             }
-            if (evictedTokens.isNotEmpty() && transportLazy.isInitialized()) {
-                evictedTokens.forEach(transportLazy.value::releaseStream)
-            }
+            resolved
+        } else {
+            emptyMap()
         }
         return SmbMapper(connectionId = connectionId) { localPath ->
             if (localPath.isNullOrBlank()) return@SmbMapper null
-            val cacheKey = "$connectionId|$localPath"
-            synchronized(lock) { localArtUrls[cacheKey]?.second }
+            batchResolvedUrls[localPath] ?: synchronized(lock) { localArtUrls["$connectionId|$localPath"]?.second }
         }
     }
 
@@ -2269,19 +2453,62 @@ internal class SmbProvider(
                 AppDiagnostics.recordError("SmbProvider", "Failed to load SMB index cache for $connectionId", err)
                 null
             }?.takeIf { it.version in 1..SMB_INDEX_VERSION } ?: return@synchronized null
-            val migrated = rawDecoded.version < SMB_INDEX_VERSION
+            val needsVersionMigration = rawDecoded.version < SMB_INDEX_VERSION
+            val needsNfoSpill = useStreamingIndexWrite && rawDecoded.libraries.values.any { it.nfoCache.isNotEmpty() }
+            val needsNegCacheReset = rawDecoded.negativeCacheEpoch < SMB_NEGATIVE_CACHE_EPOCH &&
+                rawDecoded.libraries.values.any { lib ->
+                    lib.movies.any { !it.metadata.tmdbEnriched && it.metadata.tmdbLastAttemptEpochMs != null } ||
+                        lib.series.any { !it.metadata.tmdbEnriched && it.metadata.tmdbLastAttemptEpochMs != null }
+                }
+            val migrated = needsVersionMigration || needsNfoSpill || needsNegCacheReset
             val decoded = if (migrated) {
-                val migratedLibs = rawDecoded.libraries.mapValues { (_, lib) ->
-                    lib.copy(
-                        movies = SmbIndexer.mergeEnrichedMovies(lib.movies)
-                            .sortedBy { it.displayTitle.lowercase() },
-                        series = SmbIndexer.mergeEnrichedSeries(lib.series)
-                            .sortedBy { it.displayTitle.lowercase() },
+                if (needsNfoSpill) {
+                    val spilled = linkedMapOf<String, Map<String, ParsedNfoMetadata>>()
+                    rawDecoded.libraries.forEach { (libId, lib) ->
+                        if (lib.nfoCache.isNotEmpty()) spilled[libId] = lib.nfoCache
+                    }
+                    if (spilled.isNotEmpty()) {
+                        runCatching { SmbIndexStorage.writeNfoCache(connectionId, spilled, json) }
+                    }
+                }
+                val migratedLibs = linkedMapOf<String, SmbIndexedLibrary>()
+                for ((libId, lib) in rawDecoded.libraries) {
+                    var movies = if (needsVersionMigration) {
+                        SmbIndexer.mergeEnrichedMovies(lib.movies).sortedBy { it.displayTitle.lowercase() }
+                    } else {
+                        lib.movies
+                    }
+                    var series = if (needsVersionMigration) {
+                        SmbIndexer.mergeEnrichedSeries(lib.series).sortedBy { it.displayTitle.lowercase() }
+                    } else {
+                        lib.series
+                    }
+                    if (needsNegCacheReset) {
+                        movies = movies.map { m ->
+                            if (!m.metadata.tmdbEnriched && m.metadata.tmdbLastAttemptEpochMs != null) {
+                                m.copy(metadata = m.metadata.copy(tmdbLastAttemptEpochMs = null))
+                            } else {
+                                m
+                            }
+                        }
+                        series = series.map { s ->
+                            if (!s.metadata.tmdbEnriched && s.metadata.tmdbLastAttemptEpochMs != null) {
+                                s.copy(metadata = s.metadata.copy(tmdbLastAttemptEpochMs = null))
+                            } else {
+                                s
+                            }
+                        }
+                    }
+                    migratedLibs[libId] = lib.copy(
+                        movies = movies,
+                        series = series,
+                        nfoCache = if (useStreamingIndexWrite) emptyMap() else lib.nfoCache,
                     )
                 }
                 rawDecoded.copy(
                     version = SMB_INDEX_VERSION,
                     libraries = migratedLibs,
+                    negativeCacheEpoch = SMB_NEGATIVE_CACHE_EPOCH,
                 )
             } else {
                 rawDecoded
@@ -2313,6 +2540,7 @@ internal class SmbProvider(
                             episodeCount = summary.episodeCount,
                             fileCount = summary.fileCount,
                             libraryIds = decoded.libraries.keys.toList(),
+                            libraryItemCounts = decoded.libraries.mapValues { (_, lib) -> lib.movies.size + lib.series.size },
                         ),
                         json,
                     )
@@ -2345,6 +2573,7 @@ internal class SmbProvider(
                             episodeCount = summary.episodeCount,
                             fileCount = summary.fileCount,
                             libraryIds = index.libraries.keys.toList(),
+                            libraryItemCounts = index.libraries.mapValues { (_, lib) -> lib.movies.size + lib.series.size },
                         ),
                         json,
                     )
@@ -2384,8 +2613,9 @@ internal class SmbProvider(
     companion object {
         const val ID = "smb"
         private const val PROGRESS_THROTTLE_MS = 400L
+        private const val PROGRESSIVE_PERSIST_INTERVAL_MS = 4_000L
+        private const val PROGRESSIVE_PERSIST_ITEM_THRESHOLD = 20
         private const val CLEAN_DIR_WORKERS = 2
-        private const val MAX_LOCAL_ART_URLS = 200
         private val DEFAULT_INDEX_READ: (String) -> String? = { SmbIndexStorage.read(it) }
         private val DEFAULT_INDEX_WRITE: (String, String?) -> Unit = { id, raw -> SmbIndexStorage.write(id, raw) }
         val shared: SmbProvider by lazy { SmbProvider() }

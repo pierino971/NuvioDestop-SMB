@@ -27,6 +27,8 @@ import com.nuvio.app.features.trakt.MoreLikeThisSourcePreference
 import com.nuvio.app.features.tracking.TrackingSettingsRepository
 import com.nuvio.app.features.trakt.shouldUseTraktMoreLikeThis
 import com.nuvio.app.features.watchprogress.CurrentDateProvider
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +55,39 @@ object MetaDetailsRepository {
     private val _uiState = MutableStateFlow(MetaDetailsUiState())
     val uiState: StateFlow<MetaDetailsUiState> = _uiState.asStateFlow()
     private var activeRequestKey: String? = null
-    private val cachedMetaByRequestKey = mutableMapOf<String, CachedMetaEntry>()
+    private val cacheLock = SynchronizedObject()
+    private val cachedMetaByRequestKey = linkedMapOf<String, CachedMetaEntry>()
+
+    private fun getCachedMeta(requestKey: String): CachedMetaEntry? = synchronized(cacheLock) {
+        val entry = cachedMetaByRequestKey.remove(requestKey) ?: return@synchronized null
+        cachedMetaByRequestKey[requestKey] = entry
+        entry
+    }
+
+    private fun putCachedMeta(requestKey: String, entry: CachedMetaEntry) {
+        synchronized(cacheLock) {
+            cachedMetaByRequestKey.remove(requestKey)
+            cachedMetaByRequestKey[requestKey] = entry
+            while (cachedMetaByRequestKey.size > MAX_CACHED_META_ENTRIES) {
+                val oldestKey = cachedMetaByRequestKey.keys.firstOrNull() ?: break
+                cachedMetaByRequestKey.remove(oldestKey)
+            }
+        }
+    }
+
+    internal fun clearMemoryCache() {
+        synchronized(cacheLock) {
+            cachedMetaByRequestKey.clear()
+        }
+    }
+
+    internal fun cachedMemoryEntryCountForTest(): Int = synchronized(cacheLock) {
+        cachedMetaByRequestKey.size
+    }
+
+    internal fun putCachedMetaForTest(type: String, id: String, meta: MetaDetails) {
+        putCachedMeta("$type:$id", CachedMetaEntry(baseMeta = meta))
+    }
 
     fun load(type: String, id: String) {
         log.d { "load() called — type=$type id=$id" }
@@ -66,7 +100,7 @@ object MetaDetailsRepository {
         val mdbListSettings = MdbListSettingsRepository.snapshot()
         val metaScreenSettingsFingerprint = buildMetaScreenSettingsFingerprint(mdbListSettings)
 
-        cachedMetaByRequestKey[requestKey]?.let { cachedEntry ->
+        getCachedMeta(requestKey)?.let { cachedEntry ->
             cachedEntry.metaScreenMeta
                 ?.takeIf { cachedEntry.metaScreenSettingsFingerprint == metaScreenSettingsFingerprint }
                 ?.let { cachedMeta ->
@@ -193,7 +227,7 @@ object MetaDetailsRepository {
         if (currentMeta != null) return currentMeta
 
         val metaScreenSettingsFingerprint = buildMetaScreenSettingsFingerprint(MdbListSettingsRepository.snapshot())
-        val cachedEntry = cachedMetaByRequestKey[requestKey] ?: return null
+        val cachedEntry = getCachedMeta(requestKey) ?: return null
         val cachedMeta = cachedEntry.metaScreenMeta
             ?.takeIf { cachedEntry.metaScreenSettingsFingerprint == metaScreenSettingsFingerprint }
             ?: cachedEntry.baseMeta
@@ -202,18 +236,25 @@ object MetaDetailsRepository {
 
     fun clear() {
         activeRequestKey = null
-        cachedMetaByRequestKey.clear()
+        clearMemoryCache()
         _uiState.value = MetaDetailsUiState()
     }
 
-    suspend fun fetch(type: String, id: String, cacheResult: Boolean = true): MetaDetails? {
+    suspend fun fetch(
+        type: String,
+        id: String,
+        cacheResult: Boolean = true,
+        allowColdServerIndex: Boolean = true,
+    ): MetaDetails? {
         val requestKey = "$type:$id"
-        cachedMetaByRequestKey[requestKey]?.let { return it.baseMeta }
+        getCachedMeta(requestKey)?.let { return it.baseMeta }
         ServerItemRef.parse(id)?.let { ref ->
-            return runCatching { ServerCatalog.details(ref).meta }
+            return runCatching {
+                ServerCatalog.details(ref, allowColdSmbIndex = allowColdServerIndex)?.meta
+            }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
-                ?.also { if (cacheResult) cachedMetaByRequestKey[requestKey] = CachedMetaEntry(baseMeta = it) }
+                ?.also { if (cacheResult) putCachedMeta(requestKey, CachedMetaEntry(baseMeta = it)) }
         }
 
         val metaLookupId = resolveMetaLookupId(itemId = id, itemType = type)
@@ -225,7 +266,7 @@ object MetaDetailsRepository {
             }
             if (result != null) {
                 if (cacheResult) {
-                    cachedMetaByRequestKey[requestKey] = CachedMetaEntry(baseMeta = result)
+                    putCachedMeta(requestKey, CachedMetaEntry(baseMeta = result))
                 }
                 return result
             }
@@ -233,7 +274,7 @@ object MetaDetailsRepository {
 
         return tryFetchTmdbFallbackMeta(type = type, id = id)?.also { result ->
             if (cacheResult) {
-                cachedMetaByRequestKey[requestKey] = CachedMetaEntry(baseMeta = result)
+                putCachedMeta(requestKey, CachedMetaEntry(baseMeta = result))
             }
         }
     }
@@ -243,7 +284,7 @@ object MetaDetailsRepository {
         activeRequestKey = requestKey
         _uiState.value = MetaDetailsUiState(
             isLoading = true,
-            meta = cachedMetaByRequestKey[requestKey]?.baseMeta,
+            meta = getCachedMeta(requestKey)?.baseMeta,
         )
         scope.launch {
             val result = runCatching { ServerCatalog.details(ref) }
@@ -252,13 +293,13 @@ object MetaDetailsRepository {
                 onSuccess = { details ->
                     val meta = details.meta
                     ServerUserStateProjection.apply(details)
-                    cachedMetaByRequestKey[requestKey] = CachedMetaEntry(baseMeta = meta)
+                    putCachedMeta(requestKey, CachedMetaEntry(baseMeta = meta))
                     _uiState.value = MetaDetailsUiState(meta = meta)
                 },
                 onFailure = { error ->
                     if (error is CancellationException) throw error
                     log.w { "Server details failed: ${error.serverFailure()}" }
-                    val cached = cachedMetaByRequestKey[requestKey]?.baseMeta
+                    val cached = getCachedMeta(requestKey)?.baseMeta
                     _uiState.value = MetaDetailsUiState(
                         meta = cached,
                         errorMessage = if (cached == null) getString(error.serverFailure().message()) else null,
@@ -269,6 +310,7 @@ object MetaDetailsRepository {
         }
     }
 
+    private const val MAX_CACHED_META_ENTRIES = 30
     private const val FETCH_TIMEOUT_MS = 5_000L
     private const val METADATA_PROVIDER_READY_TIMEOUT_MS = 10_000L
     private const val TMDB_ENRICH_TIMEOUT_MS = 5_000L
@@ -386,7 +428,7 @@ object MetaDetailsRepository {
         metaScreenSettingsFingerprint: String,
     ) {
         val cachedEntry = CachedMetaEntry(baseMeta = meta)
-        cachedMetaByRequestKey[requestKey] = cachedEntry
+        putCachedMeta(requestKey, cachedEntry)
 
         if (!shouldEnrichForMetaScreen(meta, fallbackItemId, mdbListSettings)) {
             _uiState.value = MetaDetailsUiState(meta = meta.withUnreleasedFilter())
@@ -408,9 +450,12 @@ object MetaDetailsRepository {
                 settingsFingerprint = metaScreenSettingsFingerprint,
             )
         }
-        cachedMetaByRequestKey[requestKey] = cachedEntry.copy(
-            metaScreenMeta = enrichedMeta,
-            metaScreenSettingsFingerprint = metaScreenSettingsFingerprint,
+        putCachedMeta(
+            requestKey,
+            cachedEntry.copy(
+                metaScreenMeta = enrichedMeta,
+                metaScreenSettingsFingerprint = metaScreenSettingsFingerprint,
+            ),
         )
         _uiState.value = MetaDetailsUiState(meta = enrichedMeta.withUnreleasedFilter())
         activeRequestKey = requestKey
@@ -437,16 +482,19 @@ object MetaDetailsRepository {
             fallbackItemType = fallbackItemType,
         )
 
-        cachedMetaByRequestKey[requestKey] = cachedMetaByRequestKey[requestKey]
-            ?.copy(
-                metaScreenMeta = enrichedMeta,
-                metaScreenSettingsFingerprint = settingsFingerprint,
-            )
-            ?: CachedMetaEntry(
-                baseMeta = meta,
-                metaScreenMeta = enrichedMeta,
-                metaScreenSettingsFingerprint = settingsFingerprint,
-            )
+        putCachedMeta(
+            requestKey,
+            getCachedMeta(requestKey)
+                ?.copy(
+                    metaScreenMeta = enrichedMeta,
+                    metaScreenSettingsFingerprint = settingsFingerprint,
+                )
+                ?: CachedMetaEntry(
+                    baseMeta = meta,
+                    metaScreenMeta = enrichedMeta,
+                    metaScreenSettingsFingerprint = settingsFingerprint,
+                ),
+        )
 
         return enrichedMeta
     }

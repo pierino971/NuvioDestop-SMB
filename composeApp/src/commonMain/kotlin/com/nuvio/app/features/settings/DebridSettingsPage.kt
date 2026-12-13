@@ -1449,7 +1449,7 @@ private fun DebridDeviceAuthDialog(
         } else {
             session?.let { activeSession ->
                 Text(
-                    text = stringResource(Res.string.settings_debrid_device_auth_instructions),
+                    text = brandedStringResource(Res.string.settings_debrid_device_auth_instructions),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -143,7 +143,7 @@ private fun MembershipLoadErrorContent(
 ) {
     MembershipMainContent(isTablet = isTablet) {
         Text(
-            text = stringResource(Res.string.community_membership_title),
+            text = brandedStringResource(Res.string.community_membership_title),
             style = MaterialTheme.typography.headlineSmall,
             color = PrimaryTextColor,
             fontWeight = FontWeight.SemiBold,
@@ -174,14 +174,14 @@ private fun NonMemberContent(
 ) {
     MembershipMainContent(isTablet = isTablet) {
         Text(
-            text = stringResource(Res.string.community_membership_title),
+            text = brandedStringResource(Res.string.community_membership_title),
             style = MaterialTheme.typography.headlineSmall,
             color = PrimaryTextColor,
             fontWeight = FontWeight.SemiBold,
         )
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = stringResource(Res.string.community_membership_description),
+            text = brandedStringResource(Res.string.community_membership_description),
             style = MaterialTheme.typography.bodyMedium,
             color = SecondaryTextColor,
         )
@@ -222,7 +222,7 @@ private fun ConnectedMembershipContent(
         )
         Spacer(modifier = Modifier.height(12.dp))
         Text(
-            text = stringResource(Res.string.community_membership_connected_description),
+            text = brandedStringResource(Res.string.community_membership_connected_description),
             style = MaterialTheme.typography.bodyMedium,
             color = SecondaryTextColor,
         )

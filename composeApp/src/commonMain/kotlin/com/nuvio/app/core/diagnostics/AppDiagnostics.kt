@@ -5,6 +5,7 @@ import com.nuvio.app.core.build.AppVersionPolicy
 import com.nuvio.app.features.backup.BackupFilePlatform
 import com.nuvio.app.features.backup.BackupFileResult
 import com.nuvio.app.features.servers.ServerException
+import com.nuvio.app.features.settings.AppBrandingRepository
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -172,8 +173,9 @@ object AppDiagnostics {
         val diskLog = runCatching { AppDiagnosticsPlatform.readErrorLog() }.getOrNull().orEmpty()
         val memEntries = _recentErrors.value
 
+        val brandName = runCatching { AppBrandingRepository.effectiveAppName() }.getOrDefault("Nuvio")
         return buildString {
-            appendLine("=== Nuvio Diagnostics Report ===")
+            appendLine("=== $brandName Diagnostics Report ===")
             appendLine("Version: $version")
             appendLine("Platform: $platform")
             appendLine("Memory: $memory")
@@ -201,8 +203,14 @@ object AppDiagnostics {
     suspend fun exportReportToFile(): BackupFileResult {
         val now = runCatching { Clock.System.now().toEpochMilliseconds() }.getOrDefault(0L)
         val content = buildFullReport()
+        val brandSlug = runCatching { AppBrandingRepository.effectiveAppName() }
+            .getOrDefault("nuvio")
+            .lowercase()
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+            .ifEmpty { "nuvio" }
         return AppDiagnosticsPlatform.exportReportFile(
-            fileName = "nuvio-diagnostics-$now.txt",
+            fileName = "$brandSlug-diagnostics-$now.txt",
             content = content,
         )
     }

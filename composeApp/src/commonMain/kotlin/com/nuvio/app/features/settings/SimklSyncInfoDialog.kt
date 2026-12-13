@@ -36,9 +36,9 @@ internal fun SimklSyncInfoDialog(onDismiss: () -> Unit) {
         title = stringResource(Res.string.settings_simkl_sync_info_title),
     ) {
         listOf(
-            stringResource(Res.string.settings_simkl_sync_info_description, SIMKL_AUTOMATIC_REFRESH_INTERVAL_MINUTES),
+            brandedStringResource(Res.string.settings_simkl_sync_info_description, SIMKL_AUTOMATIC_REFRESH_INTERVAL_MINUTES),
             stringResource(Res.string.settings_simkl_sync_info_activity),
-            stringResource(Res.string.settings_simkl_sync_info_manual),
+            brandedStringResource(Res.string.settings_simkl_sync_info_manual),
             stringResource(Res.string.settings_simkl_sync_info_library_statuses),
         ).forEach { paragraph ->
             Text(

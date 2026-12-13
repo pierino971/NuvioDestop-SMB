@@ -93,6 +93,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -146,6 +147,7 @@ import nuvio.composeapp.generated.resources.smb_save_and_index
 import nuvio.composeapp.generated.resources.smb_sign_in_subtitle
 import nuvio.composeapp.generated.resources.smb_sign_in_title
 import nuvio.composeapp.generated.resources.smb_username_optional
+import nuvio.composeapp.generated.resources.smb_waiting_disk_wakeup
 import nuvio.composeapp.generated.resources.tailscale_offline_peers_hint
 import nuvio.composeapp.generated.resources.tailscale_peer_badge
 import nuvio.composeapp.generated.resources.tailscale_subnet_route_hint
@@ -153,9 +155,10 @@ import org.jetbrains.compose.resources.stringResource
 
 private val smbSignInLog = Logger.withTag("SmbSignInSheet")
 private val smbBackgroundIndexScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-private const val SMB_SHARE_DISCOVERY_TIMEOUT_MS = 15_000L
-private const val SMB_FOLDER_DISCOVERY_TIMEOUT_MS = 20_000L
-private const val SMB_CONNECT_TIMEOUT_MS = 25_000L
+private const val SMB_SHARE_DISCOVERY_TIMEOUT_MS = 55_000L
+private const val SMB_FOLDER_DISCOVERY_TIMEOUT_MS = 55_000L
+private const val SMB_CONNECT_TIMEOUT_MS = 75_000L
+private const val SMB_SLOW_WAKE_HINT_DELAY_MS = 4_000L
 
 private enum class SmbSignInStep {
     CREDENTIALS,
@@ -200,6 +203,7 @@ internal fun SmbSignInSheet(
         mutableStateOf(existingConnection?.let { provider.isAutoAddToSavedEnabled(it.id) } ?: true)
     }
     var busy by remember { mutableStateOf(false) }
+    var showSlowWakeHint by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<ServerFailure?>(null) }
     var activeActionJob by remember { mutableStateOf<Job?>(null) }
 
@@ -299,6 +303,16 @@ internal fun SmbSignInSheet(
             scanJob?.cancel()
             shareFetchJob?.cancel()
             activeActionJob?.cancel()
+        }
+    }
+
+    LaunchedEffect(busy, loadingShares) {
+        if (busy || loadingShares) {
+            showSlowWakeHint = false
+            delay(SMB_SLOW_WAKE_HINT_DELAY_MS)
+            showSlowWakeHint = true
+        } else {
+            showSlowWakeHint = false
         }
     }
 
@@ -652,6 +666,14 @@ internal fun SmbSignInSheet(
                             color = tokens.colors.accent,
                             trackColor = tokens.colors.surface,
                         )
+                        if (showSlowWakeHint && (busy || loadingShares)) {
+                            Spacer(modifier = Modifier.height(NuvioTokens.Space.s6))
+                            Text(
+                                text = stringResource(Res.string.smb_waiting_disk_wakeup),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.colors.textMuted,
+                            )
+                        }
                     }
                     if (provider.supportsNetworkDiscovery || allDetectedServers.isNotEmpty() || offlineTailscalePeers.isNotEmpty() || advertisedSubnetRoutes.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(NuvioTokens.Space.s16))
@@ -962,6 +984,14 @@ internal fun SmbSignInSheet(
                             color = tokens.colors.accent,
                             trackColor = tokens.colors.surface,
                         )
+                        if (showSlowWakeHint) {
+                            Spacer(modifier = Modifier.height(NuvioTokens.Space.s6))
+                            Text(
+                                text = stringResource(Res.string.smb_waiting_disk_wakeup),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.colors.textMuted,
+                            )
+                        }
                     }
                     if (currentBrowsePath != null) {
                         Row(

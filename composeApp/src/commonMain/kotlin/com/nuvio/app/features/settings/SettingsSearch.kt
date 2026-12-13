@@ -310,15 +310,15 @@ internal fun settingsSearchEntries(
         category = aboutCategory,
     )
     listOf(
-        PlaybackSearchRow("nuvio-license", stringResource(Res.string.settings_licenses_attributions_nuvio_title), stringResource(Res.string.settings_licenses_attributions_nuvio_license)),
-        PlaybackSearchRow("tmdb-attribution", stringResource(Res.string.settings_licenses_attributions_tmdb_title), stringResource(Res.string.settings_licenses_attributions_tmdb_body)),
-        PlaybackSearchRow("trakt-attribution", stringResource(Res.string.settings_licenses_attributions_trakt_title), stringResource(Res.string.settings_licenses_attributions_trakt_body)),
-        PlaybackSearchRow("simkl-attribution", stringResource(Res.string.settings_licenses_attributions_simkl_title), stringResource(Res.string.settings_licenses_attributions_simkl_body)),
-        PlaybackSearchRow("premiumize-attribution", stringResource(Res.string.settings_licenses_attributions_premiumize_title), stringResource(Res.string.settings_licenses_attributions_premiumize_body)),
-        PlaybackSearchRow("torbox-attribution", stringResource(Res.string.settings_licenses_attributions_torbox_title), stringResource(Res.string.settings_licenses_attributions_torbox_body)),
-        PlaybackSearchRow("mdblist-attribution", stringResource(Res.string.settings_licenses_attributions_mdblist_title), stringResource(Res.string.settings_licenses_attributions_mdblist_body)),
-        PlaybackSearchRow("introdb-attribution", stringResource(Res.string.settings_licenses_attributions_introdb_title), stringResource(Res.string.settings_licenses_attributions_introdb_body)),
-        PlaybackSearchRow("imdb-datasets", stringResource(Res.string.settings_licenses_attributions_imdb_title), stringResource(Res.string.settings_licenses_attributions_imdb_body)),
+        PlaybackSearchRow("nuvio-license", brandedStringResource(Res.string.settings_licenses_attributions_nuvio_title), stringResource(Res.string.settings_licenses_attributions_nuvio_license)),
+        PlaybackSearchRow("tmdb-attribution", stringResource(Res.string.settings_licenses_attributions_tmdb_title), brandedStringResource(Res.string.settings_licenses_attributions_tmdb_body)),
+        PlaybackSearchRow("trakt-attribution", stringResource(Res.string.settings_licenses_attributions_trakt_title), brandedStringResource(Res.string.settings_licenses_attributions_trakt_body)),
+        PlaybackSearchRow("simkl-attribution", stringResource(Res.string.settings_licenses_attributions_simkl_title), brandedStringResource(Res.string.settings_licenses_attributions_simkl_body)),
+        PlaybackSearchRow("premiumize-attribution", stringResource(Res.string.settings_licenses_attributions_premiumize_title), brandedStringResource(Res.string.settings_licenses_attributions_premiumize_body)),
+        PlaybackSearchRow("torbox-attribution", stringResource(Res.string.settings_licenses_attributions_torbox_title), brandedStringResource(Res.string.settings_licenses_attributions_torbox_body)),
+        PlaybackSearchRow("mdblist-attribution", stringResource(Res.string.settings_licenses_attributions_mdblist_title), brandedStringResource(Res.string.settings_licenses_attributions_mdblist_body)),
+        PlaybackSearchRow("introdb-attribution", stringResource(Res.string.settings_licenses_attributions_introdb_title), brandedStringResource(Res.string.settings_licenses_attributions_introdb_body)),
+        PlaybackSearchRow("imdb-datasets", stringResource(Res.string.settings_licenses_attributions_imdb_title), brandedStringResource(Res.string.settings_licenses_attributions_imdb_body)),
         PlaybackSearchRow(
             if (isIos) "mpvkit-license" else "exoplayer-license",
             if (isIos) {
@@ -425,6 +425,14 @@ internal fun settingsSearchEntries(
         pageLabel = appearancePage,
         section = stringResource(Res.string.settings_appearance_section_display),
     )
+    addRow(
+        page = SettingsPage.Appearance,
+        key = "app-branding",
+        title = stringResource(Res.string.settings_appearance_branding_title),
+        description = stringResource(Res.string.settings_appearance_branding_description),
+        pageLabel = appearancePage,
+        section = stringResource(Res.string.settings_appearance_section_display),
+    )
     if (!isIos) {
         addRow(
             page = SettingsPage.Layout,
@@ -455,7 +463,7 @@ internal fun settingsSearchEntries(
             page = SettingsPage.Advanced,
             key = "desktop-opengl-renderer",
             title = stringResource(Res.string.settings_advanced_opengl_renderer),
-            description = stringResource(Res.string.settings_advanced_opengl_renderer_description),
+            description = brandedStringResource(Res.string.settings_advanced_opengl_renderer_description),
             pageLabel = advancedPage,
             section = stringResource(Res.string.settings_advanced_section_windows_graphics),
             category = advancedCategory,
@@ -506,7 +514,7 @@ internal fun settingsSearchEntries(
         page = SettingsPage.Addons,
         key = "addons",
         title = addonsPage,
-        description = stringResource(
+        description = brandedStringResource(
             if (personalMediaAddonCopyEnabled) {
                 Res.string.settings_content_discovery_addons_description_appstore
             } else {
@@ -1012,7 +1020,7 @@ internal fun settingsSearchEntries(
         category = accountCategory,
     )
     listOf(
-        PlaybackSearchRow("trakt-library-source", stringResource(Res.string.trakt_library_source_title), stringResource(Res.string.trakt_library_source_subtitle)),
+        PlaybackSearchRow("trakt-library-source", stringResource(Res.string.trakt_library_source_title), brandedStringResource(Res.string.trakt_library_source_subtitle)),
         PlaybackSearchRow("trakt-watch-progress", stringResource(Res.string.trakt_watch_progress_title), stringResource(Res.string.trakt_watch_progress_subtitle)),
         PlaybackSearchRow("trakt-continue-watching-window", stringResource(Res.string.trakt_continue_watching_window), stringResource(Res.string.trakt_continue_watching_subtitle)),
         PlaybackSearchRow("trakt-comments", stringResource(Res.string.settings_trakt_comments), stringResource(Res.string.settings_trakt_comments_description)),

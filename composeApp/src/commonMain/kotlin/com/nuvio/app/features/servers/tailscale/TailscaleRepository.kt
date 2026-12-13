@@ -33,6 +33,9 @@ object TailscaleRepository {
     )
     val uiState: StateFlow<TailscaleUiState> = _uiState.asStateFlow()
 
+    private val _recentLogs = MutableStateFlow<List<String>>(emptyList())
+    val recentLogs: StateFlow<List<String>> = _recentLogs.asStateFlow()
+
     private var client: TailscaleBridgeClient? = null
     private var activeEndpoint: TailscaleBridgeEndpoint? = null
     private var pollJob: Job? = null
@@ -185,7 +188,7 @@ object TailscaleRepository {
                 val bridgeClient = client ?: break
                 runCatching { bridgeClient.status() }
                     .onSuccess { applySnapshot(it) }
-                delay(if (_uiState.value.state == TailscaleConnectionState.CONNECTED) 5_000L else 1_500L)
+                delay(if (_uiState.value.state == TailscaleConnectionState.CONNECTED) 15_000L else 2_000L)
             }
         }
     }
@@ -204,6 +207,10 @@ object TailscaleRepository {
             "error" -> TailscaleConnectionState.ERROR
             else -> TailscaleConnectionState.STOPPED
         }
+        _recentLogs.value = dto.recentLogs
+        // Keep recentLogs out of TailscaleUiState while CONNECTED so background polls don't
+        // trigger unnecessary UI recompositions on screens observing TailscaleRepository.uiState.
+        val stateLogs = if (mappedState == TailscaleConnectionState.ERROR) dto.recentLogs else emptyList()
         val next = TailscaleUiState(
             isSupported = TailscalePlatformBridge.isSupported,
             state = mappedState,
@@ -214,9 +221,11 @@ object TailscaleRepository {
             socksPort = dto.socksPort.takeIf { it > 0 },
             peers = dto.peers,
             errorMessage = dto.error?.takeIf { it.isNotBlank() },
-            recentLogs = dto.recentLogs,
+            recentLogs = stateLogs,
         )
-        _uiState.value = next
+        if (_uiState.value != next) {
+            _uiState.value = next
+        }
         if (mappedState == TailscaleConnectionState.STOPPED) {
             stopPolling()
         }

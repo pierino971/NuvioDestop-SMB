@@ -396,6 +396,29 @@ class JvmSmbDiscoveryAndShareEnumTest {
         )
     }
 
+    @Test
+    fun shareEnumeratorPropagatesTimeoutExceptionWhenDeadlineExpiredInsteadOfReturningEmptyList() {
+        assertTrue(JvmSmbTransport.isTimeoutError(java.net.SocketTimeoutException("Read timed out")))
+        assertTrue(JvmSmbTransport.isTimeoutError(java.util.concurrent.TimeoutException("Timed out")))
+
+        // Verify enumerateSharesOverSession throws TimeoutException when deadlineMs is in the past
+        // instead of silently returning emptyList() ("no shares detected").
+        val unsafeField = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+        val stubSession = unsafe.allocateInstance(com.hierynomus.smbj.session.Session::class.java) as com.hierynomus.smbj.session.Session
+        var threwTimeout = false
+        try {
+            enumerateSharesOverSession(
+                session = stubSession,
+                host = "192.168.1.99",
+                deadlineMs = System.currentTimeMillis() - 1_000L,
+            )
+        } catch (_: java.util.concurrent.TimeoutException) {
+            threwTimeout = true
+        }
+        assertTrue(threwTimeout, "Expired share enumeration deadline must throw TimeoutException instead of emptyList()")
+    }
+
     private fun writeDnsName(out: ByteArrayOutputStream, labels: List<String>) {
         for (label in labels) {
             val bytes = label.encodeToByteArray()

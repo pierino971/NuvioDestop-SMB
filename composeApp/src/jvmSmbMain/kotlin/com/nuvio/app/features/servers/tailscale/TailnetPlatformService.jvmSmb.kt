@@ -35,7 +35,6 @@ internal actual object TailnetPlatformService {
 
     private var registerJob: Job? = null
     private var discoveryJob: Job? = null
-    private var prewarmJob: Job? = null
 
     @Volatile
     private var lastRegisteredSignature: String? = null
@@ -46,7 +45,7 @@ internal actual object TailnetPlatformService {
     @Volatile
     private var lastDiscoveryProbeAtMs: Long = 0L
 
-    private const val PEER_REFRESH_INTERVAL_MS = 15_000L
+    private const val PEER_REFRESH_INTERVAL_MS = 90_000L
     private const val LOCAL_SMB_CHANGE_DEBOUNCE_MS = 500L
 
     actual fun extraProviders(): List<ServerProvider> = listOf(TailnetPeerProvider.shared)
@@ -87,7 +86,6 @@ internal actual object TailnetPlatformService {
     actual fun onTailscaleDisconnected() {
         registerJob?.cancel()
         discoveryJob?.cancel()
-        prewarmJob?.cancel()
         lastUiState = null
         lastBridgeClient = null
         lastRegisteredSignature = null
@@ -166,21 +164,6 @@ internal actual object TailnetPlatformService {
                     client.registerTailnetHost(libraryPort = port, smbTarget = smbTarget)
                     lastRegisteredSignature = sig
                     log.i { "Registered Nuvio Tailnet host port=$port smbTarget=${smbTarget ?: "(default)"}" }
-                }
-                // Never force-decode large SMB indexes or trigger cold full re-scans at startup on low-RAM devices.
-                val hasCachedSmb = ServerRepository.enabledConnections().any { conn ->
-                    conn.providerId == SmbProvider.ID &&
-                        conn.selectedLibraries.isNotEmpty() &&
-                        SmbProvider.shared.catalogVersion(conn.id) > 0L
-                }
-                if (hasCachedSmb && prewarmJob?.isActive != true) {
-                    prewarmJob = scope.launch(Dispatchers.IO) {
-                        runCatching { SmbProvider.shared.syncAllEnabledConnectionsToSaved(autoIndexMissing = false) }
-                            .onFailure { err ->
-                                if (err is CancellationException) throw err
-                                log.w(err) { "Failed background SMB saved-sync for Tailnet host" }
-                            }
-                    }
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err

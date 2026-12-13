@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.isDesktop
+import com.nuvio.app.isLowRamDevice
 import com.nuvio.app.core.ui.FullscreenActionButton
 import com.nuvio.app.core.ui.DesktopBackdropVerticalBias
 import com.nuvio.app.core.ui.NuvioDesktopImageScaling
@@ -161,7 +162,7 @@ fun HomeHeroSection(
     }
 
     ScreenActivityEffect(autoScrollPage, items.size) { active ->
-        if (!active || items.size <= 1) return@ScreenActivityEffect
+        if (!active || items.size <= 1 || isLowRamDevice) return@ScreenActivityEffect
         delay(HERO_AUTO_SCROLL_INTERVAL_MS)
         while (
             pagerState.isScrollInProgress ||
@@ -273,8 +274,9 @@ private fun HeroBackgroundLayers(
 
     val backgroundMotionStrength = if (desktopFrame) layout.backgroundMotionStrength else 1f
     layerPages.forEach { page ->
-        key(page) {
-            val item = items[page % items.size]
+        val item = items[page % items.size]
+        val layerKey: Any = if (items.size >= 3) item.stableKey() else "${item.stableKey()}:${page % 3}"
+        key(layerKey) {
             val imageUrl = item.banner ?: item.poster
             val backgroundModifier = if (desktopFrame) {
                 Modifier
@@ -417,7 +419,9 @@ private fun HeroDesktopContentLayers(
     )
 
     layerPages.forEach { page ->
-        key(page) {
+        val item = items[page % items.size]
+        val layerKey: Any = if (items.size >= 3) item.stableKey() else "${item.stableKey()}:${page % 3}"
+        key(layerKey) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -429,7 +433,7 @@ private fun HeroDesktopContentLayers(
                     },
             ) {
                 DesktopHeroContentBlock(
-                    item = items[page % items.size],
+                    item = item,
                     layout = layout,
                     showImdbRating = showImdbRating,
                     showMdbListRatings = showMdbListRatings,

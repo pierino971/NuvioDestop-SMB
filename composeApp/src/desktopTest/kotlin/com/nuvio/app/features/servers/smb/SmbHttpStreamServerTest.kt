@@ -274,6 +274,96 @@ class SmbHttpStreamServerTest {
         assertEquals(200, res.status)
         assertContentEquals(payload, res.body)
         assertEquals(2, callsAtZeroOffset, "Should retry once after transient 0-byte read")
+        assertEquals("no-store", res.headers["Cache-Control"], "Video streams must remain no-store")
+    }
+
+    @Test
+    fun servesStatelessArtworkUrlsForOver500ItemsWithPublicCacheControlAndTokenGuard() {
+        val posters = (0 until 520).associate { i ->
+            val path = "Movies/Movie $i/poster.jpg"
+            path to "JPEG-POSTER-$i".encodeToByteArray()
+        }
+        val artServer = SmbHttpStreamServer(
+            artSourceResolver = { connId, relPath ->
+                if (connId == "conn-nas") {
+                    posters[relPath]?.let { bytes ->
+                        relPath.substringAfterLast('/') to ByteArraySource(bytes)
+                    }
+                } else {
+                    null
+                }
+            },
+        )
+        try {
+            val urls = (0 until 520).map { i ->
+                artServer.buildArtUrl("conn-nas", "Movies/Movie $i/poster.jpg")
+            }
+            assertEquals(520, urls.distinct().size)
+
+            // First, middle, and last of 520 items must ALL serve without 200-entry eviction
+            for (idx in listOf(0, 199, 200, 350, 519)) {
+                val res = request(urls[idx])
+                assertEquals(200, res.status, "Item $idx should serve 200 OK")
+                assertEquals("image/jpeg", res.headers["Content-Type"])
+                assertEquals("public, max-age=86400", res.headers["Cache-Control"])
+                assertContentEquals("JPEG-POSTER-$idx".encodeToByteArray(), res.body)
+            }
+
+            // Wrong token -> 403 Forbidden
+            val wrongTokenUrl = urls[0].substringBefore("?t=") + "?t=deadbeef"
+            assertEquals(403, request(wrongTokenUrl).status)
+
+            // Missing token -> 403 Forbidden
+            val noTokenUrl = urls[0].substringBefore("?t=")
+            assertEquals(403, request(noTokenUrl).status)
+
+            // Non-image extension -> 404 Not Found
+            val nonImageUrl = artServer.buildArtUrl("conn-nas", "Movies/Movie 0/secret.txt")
+            assertEquals(404, request(nonImageUrl).status)
+
+            // Path traversal -> rejected both at URL-build time AND by server on a forged URL
+            assertFailsWith<com.nuvio.app.features.servers.ServerException> {
+                artServer.buildArtUrl("conn-nas", "../etc/poster.jpg")
+            }
+            val forgedTraversalPath = SmbArtworkLink.encodeBase64UrlNoPad("../etc/poster.jpg".encodeToByteArray())
+            val tokenParam = urls[0].substringAfter("?t=")
+            val baseAuthority = urls[0].substringBefore("/smb-art/")
+            val forgedTraversalUrl = "$baseAuthority/smb-art/conn-nas/$forgedTraversalPath/poster.jpg?t=$tokenParam"
+            assertEquals(404, request(forgedTraversalUrl).status)
+
+            // Dynamic port/token rewriting across simulated restart (second server on new port & secret)
+            val parsed = SmbArtworkLink.parse(urls[42])
+            assertNotNull(parsed)
+            assertEquals("conn-nas", parsed.first)
+            assertEquals("Movies/Movie 42/poster.jpg", parsed.second)
+
+            val restartedServer = SmbHttpStreamServer(
+                artSourceResolver = { connId, relPath ->
+                    if (connId == "conn-nas") {
+                        posters[relPath]?.let { bytes ->
+                            relPath.substringAfterLast('/') to ByteArraySource(bytes)
+                        }
+                    } else {
+                        null
+                    }
+                },
+            )
+            try {
+                val rewrittenUrl = restartedServer.buildArtUrl(parsed.first, parsed.second)
+                assertTrue(rewrittenUrl != urls[42], "Restarted server should have fresh port/token")
+                assertEquals(
+                    SmbArtworkLink.cacheKey(parsed.first, parsed.second),
+                    SmbArtworkLink.cacheKey("conn-nas", "Movies/Movie 42/poster.jpg"),
+                )
+                val rewrittenRes = request(rewrittenUrl)
+                assertEquals(200, rewrittenRes.status)
+                assertContentEquals("JPEG-POSTER-42".encodeToByteArray(), rewrittenRes.body)
+            } finally {
+                restartedServer.shutdown()
+            }
+        } finally {
+            artServer.shutdown()
+        }
     }
 
     private data class HttpResult(

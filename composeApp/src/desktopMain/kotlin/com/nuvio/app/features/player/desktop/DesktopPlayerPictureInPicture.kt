@@ -2,7 +2,12 @@ package com.nuvio.app.features.player.desktop
 
 import androidx.compose.ui.unit.IntSize
 import co.touchlab.kermit.Logger
+import com.nuvio.app.features.settings.AppBrandingLogoMode
+import com.nuvio.app.features.settings.AppBrandingRepository
+import com.nuvio.app.features.settings.AppBrandingStorage
 import com.nuvio.app.features.settings.AppIconRepository
+import com.nuvio.app.features.settings.applyAppBranding
+import java.io.ByteArrayInputStream
 import java.awt.GraphicsEnvironment
 import java.awt.KeyboardFocusManager
 import java.awt.Rectangle
@@ -104,17 +109,33 @@ internal object DesktopPlayerPictureInPicture {
             onFocusGained = { controller?.requestKeyboardFocus() },
         ).apply {
             aspectRatio = videoAspectRatio()
-            updateWindowTitle(windowTitle)
+            AppBrandingRepository.ensureLoaded()
+            updateWindowTitle(windowTitle.applyAppBranding())
             bounds = computeDefaultBounds(owner, aspectRatio)
             isAlwaysOnTop = true
             isVisible = true
             AppIconRepository.ensureLoaded()
-            val iconKey = AppIconRepository.state.value.selected.key
-            runCatching {
-                val iconPath = "icons/app-icon-${iconKey}-transparent.png"
-                val stream = Thread.currentThread().contextClassLoader.getResourceAsStream(iconPath)
-                stream?.use { ImageIO.read(it) }?.let { image -> iconImages = listOf(image) }
-            }.onFailure { error -> log.w(error) { "failed to set PiP window icon key=$iconKey" } }
+            val branding = AppBrandingRepository.state.value
+            val customPath = branding.customLogoPath
+            val useCustomIcon = !customPath.isNullOrBlank() &&
+                (branding.logoMode == AppBrandingLogoMode.AUTO || branding.logoMode == AppBrandingLogoMode.CUSTOM_IMAGE)
+            val customImg = if (useCustomIcon && customPath != null) {
+                runCatching {
+                    AppBrandingStorage.readCustomLogoBytes(customPath)?.let { ImageIO.read(ByteArrayInputStream(it)) }
+                }.getOrNull()
+            } else {
+                null
+            }
+            if (customImg != null) {
+                iconImages = listOf(customImg)
+            } else {
+                val iconKey = AppIconRepository.state.value.selected.key
+                runCatching {
+                    val iconPath = "icons/app-icon-${iconKey}-transparent.png"
+                    val stream = Thread.currentThread().contextClassLoader.getResourceAsStream(iconPath)
+                    stream?.use { ImageIO.read(it) }?.let { image -> iconImages = listOf(image) }
+                }.onFailure { error -> log.w(error) { "failed to set PiP window icon key=$iconKey" } }
+            }
         }
         pipWindow = window
 

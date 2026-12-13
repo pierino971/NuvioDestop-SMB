@@ -342,10 +342,10 @@ internal class JvmSmbNetworkDiscovery(
         private const val MDNS_PORT = 5353
         private const val MDNS_POLL_MS = 150
         private const val NBNS_PORT = 137
-        private const val LAN_WAVE_TIMEOUT_MS = 320L
+        private const val LAN_WAVE_TIMEOUT_MS = 800L
         private const val SELECTOR_POLL_MS = 40L
         private const val LAN_SELECTOR_BATCH_SIZE = 128
-        private const val NBSTAT_TIMEOUT_MS = 200
+        private const val NBSTAT_TIMEOUT_MS = 400
         private const val MAX_SUBNETS_TO_SCAN = 2
         private val IPV4_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
         private val VIRTUAL_INTERFACE_PREFIXES = listOf("docker", "veth", "br-", "vmnet", "vboxnet", "utun", "tun", "tap", "wg", "tailscale")

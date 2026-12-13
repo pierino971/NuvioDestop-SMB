@@ -1,5 +1,7 @@
 package com.nuvio.app.features.party
 
+import com.nuvio.app.features.settings.brandedStringResource
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -419,7 +421,7 @@ private fun JoinContent(
         ) { current ->
             if (current != null) {
                 Text(
-                    text = stringResource(current.messageRes),
+                    text = brandedStringResource(current.messageRes),
                     style = MaterialTheme.typography.bodyMedium,
                     color = tokens.colors.danger,
                     textAlign = TextAlign.Center,

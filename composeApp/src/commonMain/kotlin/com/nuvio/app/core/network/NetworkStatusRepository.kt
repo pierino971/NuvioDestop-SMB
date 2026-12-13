@@ -2,6 +2,7 @@ package com.nuvio.app.core.network
 
 import androidx.compose.runtime.Composable
 import com.nuvio.app.features.addons.httpRequestRaw
+import com.nuvio.app.features.settings.brandedStringResource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,7 +51,7 @@ fun NetworkCondition.titleForEmptyState(): String =
 @Composable
 fun NetworkCondition.messageForEmptyState(): String =
     when (this) {
-        NetworkCondition.ServersUnreachable -> stringResource(Res.string.details_servers_unreachable)
+        NetworkCondition.ServersUnreachable -> brandedStringResource(Res.string.details_servers_unreachable)
         NetworkCondition.NoInternet -> stringResource(Res.string.details_check_connection)
         else -> stringResource(Res.string.network_please_check_connection)
     }

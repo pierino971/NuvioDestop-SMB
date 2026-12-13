@@ -6,6 +6,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.core.i18n.localizedByteUnit
 import com.nuvio.app.core.ui.NuvioToastController
+import com.nuvio.app.features.settings.AppBrandingRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -292,7 +293,7 @@ class AppUpdaterController internal constructor(
             updateChannel = preferences.channel.value,
             update = AppUpdate(
                 tag = "9.9.9",
-                title = "Nuvio 9.9.9",
+                title = "${AppBrandingRepository.effectiveAppName()} 9.9.9",
                 notes = """
                     A local preview of the new update experience.
 

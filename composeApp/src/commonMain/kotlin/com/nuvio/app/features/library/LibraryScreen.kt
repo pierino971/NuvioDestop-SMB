@@ -621,10 +621,12 @@ fun LibraryScreen(
                                 isUpdatingAll = true
                                 coroutineScope.launch {
                                     try {
-                                        TailnetPlatformService.refreshPeers()
                                         val result = withContext(Dispatchers.Default) {
                                             updateAllLibrarySources()
                                         }
+                                        // Refresh Tailnet peers AFTER SMB/Saved updates finish so peer probing
+                                        // doesn't contend with SMB indexing or recomposition on 2 GB RAM devices.
+                                        TailnetPlatformService.refreshPeers()
                                         serverShelvesRequest++
                                         val msg = if (result.failedSources > 0) {
                                             getString(Res.string.library_update_all_partial, result.failedSources)

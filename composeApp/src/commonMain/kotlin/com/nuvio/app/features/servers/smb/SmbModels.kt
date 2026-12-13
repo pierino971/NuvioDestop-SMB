@@ -9,6 +9,7 @@ import kotlinx.serialization.json.Json
 
 internal const val SMB_DEFAULT_PORT = 445
 internal const val SMB_INDEX_VERSION = 3
+internal const val SMB_NEGATIVE_CACHE_EPOCH = 1
 
 @Serializable
 internal data class SmbLocation(
@@ -636,6 +637,7 @@ internal data class SmbConnectionIndex(
     val version: Int = SMB_INDEX_VERSION,
     val indexedAtEpochMs: Long = 0L,
     val libraries: Map<String, SmbIndexedLibrary> = emptyMap(),
+    val negativeCacheEpoch: Int = 0,
 ) {
     fun summary(selectedLibraryIds: Set<String>? = null): SmbIndexSummary {
         val activeLibraries = if (selectedLibraryIds != null) {
@@ -701,6 +703,7 @@ internal data class SmbIndexSummarySidecar(
     val episodeCount: Int = 0,
     val fileCount: Int = 0,
     val libraryIds: List<String> = emptyList(),
+    val libraryItemCounts: Map<String, Int> = emptyMap(),
 ) {
     fun toSummary(): SmbIndexSummary = SmbIndexSummary(
         movieCount = movieCount,

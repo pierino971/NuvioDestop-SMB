@@ -30,7 +30,9 @@ internal class SmbIndexer(
         forceRefresh: Boolean = false,
         excludedPaths: Set<String> = emptySet(),
         onProgress: (SmbIndexProgress) -> Unit = {},
-        onScanComplete: suspend (SmbIndexedLibrary) -> Unit = {},
+        onScanComplete: (suspend (SmbIndexedLibrary) -> Unit)? = null,
+        previousNfoCacheOverride: Map<String, ParsedNfoMetadata>? = null,
+        retryNegativeCache: Boolean = false,
     ): SmbIndexedLibrary {
         val libraryRoot = normalizeSmbRelativePath(library.id)
         val normalizedExcluded = excludedPaths
@@ -60,7 +62,7 @@ internal class SmbIndexer(
         val nfoReadsCounter = atomic(0)
 
         val previousFingerprints = previous?.fileFingerprints.orEmpty()
-        val previousNfoCache = previous?.nfoCache.orEmpty()
+        val previousNfoCache = previousNfoCacheOverride ?: previous?.nfoCache.orEmpty()
 
         suspend fun readOrReuseNfo(entry: SmbFileEntry): ParsedNfoMetadata? {
             val fp = SmbFileFingerprint(entry.sizeBytes, entry.lastModifiedEpochMs)
@@ -265,13 +267,14 @@ internal class SmbIndexer(
 
         // Fast path: if fingerprints are identical and previous index is already settled (or TMDB isn't configured), reuse!
         if (!forceRefresh &&
+            !retryNegativeCache &&
             previous != null &&
             previous.kind == library.kind &&
             previous.fileFingerprints == currentFingerprints &&
             (!enricher.isConfigured() || allSettled(previous, scanCompletedNow))
         ) {
             val slimCache = currentNfoCache.ifEmpty {
-                previous.nfoCache.entries.take(MAX_NFO_CACHE_ENTRIES).associate { (k, v) -> k to v.slimForCache() }
+                previousNfoCache.entries.take(MAX_NFO_CACHE_ENTRIES).associate { (k, v) -> k to v.slimForCache() }
             }
             log.i {
                 "SMB scan fast-path '${library.name}': walkMs=$walkMs enrichMs=0 movies=${previous.movies.size} series=${previous.series.size} nfoReads=${nfoReadsCounter.value}"
@@ -428,8 +431,17 @@ internal class SmbIndexer(
                 }
             val nfoMeta = acc.nfo?.toRichMetadata() ?: SmbRichMetadata()
             val metadata = when {
-                prev != null && prev.metadata.tmdbEnriched -> prev.metadata
-                prev != null -> nfoMeta.mergeMissingMetadata(prev.metadata)
+                prev != null && prev.metadata.tmdbEnriched -> {
+                    if (retryNegativeCache && prev.metadata.posterUrl.isNullOrBlank()) {
+                        prev.metadata.copy(tmdbEnriched = false, tmdbLastAttemptEpochMs = null)
+                    } else {
+                        prev.metadata
+                    }
+                }
+                prev != null -> {
+                    val merged = nfoMeta.mergeMissingMetadata(prev.metadata)
+                    if (retryNegativeCache) merged.copy(tmdbLastAttemptEpochMs = null) else merged
+                }
                 else -> nfoMeta
             }
             val ids = acc.externalIds.mergeMissing(prev?.externalIds ?: SmbExternalIds())
@@ -460,8 +472,17 @@ internal class SmbIndexer(
             val prevEpisodes = prev?.episodes.orEmpty().associateBy { it.season to it.episode }
             val nfoMeta = acc.nfo?.toRichMetadata() ?: SmbRichMetadata()
             val metadata = when {
-                prev != null && prev.metadata.tmdbEnriched -> prev.metadata
-                prev != null -> nfoMeta.mergeMissingMetadata(prev.metadata)
+                prev != null && prev.metadata.tmdbEnriched -> {
+                    if (retryNegativeCache && prev.metadata.posterUrl.isNullOrBlank()) {
+                        prev.metadata.copy(tmdbEnriched = false, tmdbLastAttemptEpochMs = null)
+                    } else {
+                        prev.metadata
+                    }
+                }
+                prev != null -> {
+                    val merged = nfoMeta.mergeMissingMetadata(prev.metadata)
+                    if (retryNegativeCache) merged.copy(tmdbLastAttemptEpochMs = null) else merged
+                }
                 else -> nfoMeta
             }
             val ids = acc.externalIds.mergeMissing(prev?.externalIds ?: SmbExternalIds())
@@ -507,12 +528,12 @@ internal class SmbIndexer(
         val tasks = if (enricher.isConfigured()) {
             buildList {
                 baseMovies.forEachIndexed { idx, movie ->
-                    if (needsTmdbEnrichment(movie.metadata, enrichNow)) {
+                    if (needsTmdbEnrichment(movie.metadata, enrichNow, retryNegativeCache)) {
                         add(EnrichTask(isMovie = true, index = idx))
                     }
                 }
                 baseSeries.forEachIndexed { idx, series ->
-                    if (needsTmdbEnrichment(series.metadata, enrichNow)) {
+                    if (needsTmdbEnrichment(series.metadata, enrichNow, retryNegativeCache)) {
                         add(EnrichTask(isMovie = false, index = idx))
                     }
                 }
@@ -524,18 +545,20 @@ internal class SmbIndexer(
         val enrichedDone = atomic(0)
 
         if (totalToEnrich > 0) {
-            onScanComplete(
-                SmbIndexedLibrary(
-                    libraryId = library.id,
-                    name = library.name,
-                    kind = library.kind,
-                    movies = mergeEnrichedMovies(baseMovies).sortedBy { it.displayTitle.lowercase() },
-                    series = mergeEnrichedSeries(baseSeries).sortedBy { it.displayTitle.lowercase() },
-                    fileFingerprints = currentFingerprints,
-                    nfoCache = currentNfoCache,
-                    indexedAtEpochMs = nowMs(),
-                ),
-            )
+            if (onScanComplete != null) {
+                onScanComplete(
+                    SmbIndexedLibrary(
+                        libraryId = library.id,
+                        name = library.name,
+                        kind = library.kind,
+                        movies = mergeEnrichedMovies(baseMovies).sortedBy { it.displayTitle.lowercase() },
+                        series = mergeEnrichedSeries(baseSeries).sortedBy { it.displayTitle.lowercase() },
+                        fileFingerprints = currentFingerprints,
+                        nfoCache = currentNfoCache,
+                        indexedAtEpochMs = nowMs(),
+                    ),
+                )
+            }
             onProgress(
                 SmbIndexProgress(
                     connectionId = connectionId,
@@ -637,7 +660,14 @@ internal class SmbIndexer(
         )
     }
 
-    private fun needsTmdbEnrichment(metadata: SmbRichMetadata, now: Long): Boolean {
+    private fun needsTmdbEnrichment(
+        metadata: SmbRichMetadata,
+        now: Long,
+        retryNegativeCache: Boolean = false,
+    ): Boolean {
+        if (retryNegativeCache) {
+            return !metadata.tmdbEnriched || metadata.posterUrl.isNullOrBlank()
+        }
         if (metadata.tmdbEnriched) return false
         val lastAttempt = metadata.tmdbLastAttemptEpochMs ?: return true
         return now < lastAttempt || (now - lastAttempt) >= TMDB_NEGATIVE_CACHE_TTL_MS

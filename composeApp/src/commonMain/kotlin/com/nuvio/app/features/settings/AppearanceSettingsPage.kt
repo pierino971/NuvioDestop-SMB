@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.AppTheme
 import com.nuvio.app.core.ui.NuvioBottomSheetActionRow
 import com.nuvio.app.core.ui.NuvioModalBottomSheet
@@ -41,6 +42,8 @@ import nuvio.composeapp.generated.resources.settings_appearance_app_language
 import nuvio.composeapp.generated.resources.settings_appearance_app_language_restart_message
 import nuvio.composeapp.generated.resources.settings_appearance_app_language_restart_title
 import nuvio.composeapp.generated.resources.settings_appearance_app_language_sheet_title
+import nuvio.composeapp.generated.resources.settings_appearance_branding_description
+import nuvio.composeapp.generated.resources.settings_appearance_branding_title
 import nuvio.composeapp.generated.resources.settings_appearance_section_display
 import nuvio.composeapp.generated.resources.settings_appearance_section_theme
 import org.jetbrains.compose.resources.StringResource
@@ -77,6 +80,11 @@ internal fun LazyListScope.appearanceSettingsContent(
         var showLanguageRestartDialog by remember { mutableStateOf(false) }
         val layoutDirection = LocalLayoutDirection.current
         var showAppIconPicker by remember { mutableStateOf(false) }
+        var showBrandingSheet by remember { mutableStateOf(false) }
+        val brandingState by remember {
+            AppBrandingRepository.ensureLoaded()
+            AppBrandingRepository.state
+        }.collectAsStateWithLifecycle()
         SettingsSection(
             title = stringResource(Res.string.settings_appearance_section_display),
             isTablet = isTablet,
@@ -109,6 +117,17 @@ internal fun LazyListScope.appearanceSettingsContent(
                         },
                     )
                 }
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.settings_appearance_branding_title),
+                    description = if (brandingState.hasCustomName || brandingState.hasCustomLogo) {
+                        brandingState.effectiveAppName
+                    } else {
+                        stringResource(Res.string.settings_appearance_branding_description)
+                    },
+                    isTablet = isTablet,
+                    onClick = { showBrandingSheet = true },
+                )
                 SettingsGroupDivider(isTablet = isTablet)
                 SettingsNavigationRow(
                     title = stringResource(Res.string.settings_appearance_app_language),
@@ -148,6 +167,12 @@ internal fun LazyListScope.appearanceSettingsContent(
                     onAppIconFailureDismissed()
                     showAppIconPicker = false
                 },
+            )
+        }
+
+        if (showBrandingSheet) {
+            AppBrandingSheet(
+                onDismiss = { showBrandingSheet = false },
             )
         }
     }

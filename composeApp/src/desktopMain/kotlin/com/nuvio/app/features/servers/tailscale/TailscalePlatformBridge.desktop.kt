@@ -2,6 +2,7 @@ package com.nuvio.app.features.servers.tailscale
 
 import com.nuvio.app.core.storage.DesktopStorage
 import com.nuvio.app.features.player.desktop.DesktopHostOs
+import com.nuvio.app.features.settings.AppBrandingRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -49,7 +50,7 @@ internal actual object TailscalePlatformBridge {
             } catch (err: IOException) {
                 if (DesktopHostOs.current == DesktopHostOs.WINDOWS) {
                     throw IOException(
-                        "Windows Defender or Firewall blocked Nuvio's unsigned Tailscale helper (${binary.name}). " +
+                        "Windows Defender or Firewall blocked ${AppBrandingRepository.effectiveAppName()}'s unsigned Tailscale helper (${binary.name}). " +
                             "Allow ${binary.absolutePath} in Windows Security / Firewall and try again.",
                         err,
                     )

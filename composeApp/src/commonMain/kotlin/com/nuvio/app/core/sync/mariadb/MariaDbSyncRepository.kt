@@ -71,7 +71,7 @@ internal object MariaDbSyncRepository {
         encodeDefaults = true
     }
 
-    private val client = MariaDbBridgeClient()
+    private val client by lazy { MariaDbBridgeClient() }
 
     private val _uiState = MutableStateFlow(
         MariaDbUiState(

@@ -1,5 +1,7 @@
 package com.nuvio.app
 
+import com.nuvio.app.features.settings.brandedStringResource
+
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.core.MutableTransitionState
@@ -2395,7 +2397,7 @@ internal fun MainAppContent(
                 }
                 NuvioStatusModal(
                     title = stringResource(Res.string.diagnostics_crash_banner_title),
-                    message = stringResource(Res.string.diagnostics_crash_banner_message),
+                    message = brandedStringResource(Res.string.diagnostics_crash_banner_message),
                     isVisible = unseenCrash != null && !showCrashDiagnosticsDialog && initialHomeReady,
                     confirmText = stringResource(Res.string.diagnostics_view_details),
                     dismissText = stringResource(Res.string.diagnostics_dismiss),

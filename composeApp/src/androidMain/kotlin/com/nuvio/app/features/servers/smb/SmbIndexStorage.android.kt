@@ -5,6 +5,8 @@ import co.touchlab.kermit.Logger
 import com.nuvio.app.core.diagnostics.AppDiagnostics
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.encodeToStream
@@ -23,6 +25,11 @@ internal actual object SmbIndexStorage {
     private var rootDir: File? = null
     private val memoryFallback = mutableMapOf<String, String>()
     private val summaryMemoryFallback = mutableMapOf<String, SmbIndexSummarySidecar>()
+    private val nfoMemoryFallback = mutableMapOf<String, Map<String, Map<String, ParsedNfoMetadata>>>()
+    private val nfoSerializer = MapSerializer(
+        String.serializer(),
+        MapSerializer(String.serializer(), ParsedNfoMetadata.serializer()),
+    )
     private const val STREAM_BUFFER_BYTES = 32 * 1024
 
     fun initialize(context: Context) {
@@ -69,6 +76,7 @@ internal actual object SmbIndexStorage {
                 if (value == null) {
                     memoryFallback.remove(connectionId)
                     summaryMemoryFallback.remove(connectionId)
+                    nfoMemoryFallback.remove(connectionId)
                 } else {
                     memoryFallback[connectionId] = value
                 }
@@ -78,6 +86,7 @@ internal actual object SmbIndexStorage {
             if (value == null) {
                 if (file.exists()) file.delete()
                 summaryFile(dir, connectionId).takeIf { it.exists() }?.delete()
+                nfoFile(dir, connectionId).takeIf { it.exists() }?.delete()
                 return
             }
             val temp = File(dir, "${file.name}.tmp")
@@ -150,6 +159,7 @@ internal actual object SmbIndexStorage {
                 if (index == null) {
                     memoryFallback.remove(connectionId)
                     summaryMemoryFallback.remove(connectionId)
+                    nfoMemoryFallback.remove(connectionId)
                 } else {
                     try {
                         memoryFallback[connectionId] = json.encodeToString(SmbConnectionIndex.serializer(), index)
@@ -163,6 +173,7 @@ internal actual object SmbIndexStorage {
             if (index == null) {
                 if (file.exists()) file.delete()
                 summaryFile(dir, connectionId).takeIf { it.exists() }?.delete()
+                nfoFile(dir, connectionId).takeIf { it.exists() }?.delete()
                 return
             }
             val temp = File(dir, "${file.name}.tmp")
@@ -227,12 +238,64 @@ internal actual object SmbIndexStorage {
         }
     }
 
+    actual fun readNfoCache(connectionId: String, json: Json): Map<String, Map<String, ParsedNfoMetadata>> =
+        synchronized(lock) {
+            val dir = rootDir ?: return@synchronized nfoMemoryFallback[connectionId].orEmpty()
+            val file = nfoFile(dir, connectionId)
+            if (!file.isFile) return@synchronized emptyMap()
+            try {
+                BufferedInputStream(FileInputStream(file), STREAM_BUFFER_BYTES).use { stream ->
+                    json.decodeFromStream(nfoSerializer, stream)
+                }
+            } catch (err: SerializationException) {
+                runCatching { file.delete() }
+                emptyMap()
+            } catch (err: IllegalArgumentException) {
+                runCatching { file.delete() }
+                emptyMap()
+            } catch (_: Throwable) {
+                emptyMap()
+            }
+        }
+
+    actual fun writeNfoCache(
+        connectionId: String,
+        cache: Map<String, Map<String, ParsedNfoMetadata>>?,
+        json: Json,
+    ) {
+        synchronized(lock) {
+            val dir = rootDir
+            if (dir == null) {
+                if (cache.isNullOrEmpty()) nfoMemoryFallback.remove(connectionId)
+                else nfoMemoryFallback[connectionId] = cache
+                return
+            }
+            val file = nfoFile(dir, connectionId)
+            if (cache.isNullOrEmpty()) {
+                if (file.exists()) file.delete()
+                return
+            }
+            val temp = File(dir, "${file.name}.tmp")
+            try {
+                if (!dir.exists()) dir.mkdirs()
+                BufferedOutputStream(FileOutputStream(temp), STREAM_BUFFER_BYTES).use { stream ->
+                    json.encodeToStream(nfoSerializer, cache, stream)
+                    stream.flush()
+                }
+                replaceAtomically(temp, file)
+            } catch (_: Throwable) {
+                runCatching { temp.delete() }
+            }
+        }
+    }
+
     actual fun clearAll() {
         synchronized(lock) {
             val dir = rootDir
             if (dir == null) {
                 memoryFallback.clear()
                 summaryMemoryFallback.clear()
+                nfoMemoryFallback.clear()
                 return
             }
             if (!dir.exists()) return
@@ -259,5 +322,10 @@ internal actual object SmbIndexStorage {
     private fun summaryFile(dir: File, connectionId: String): File {
         val safe = connectionId.replace(SAFE_NAME, "_")
         return File(dir, "$safe.summary.json")
+    }
+
+    private fun nfoFile(dir: File, connectionId: String): File {
+        val safe = connectionId.replace(SAFE_NAME, "_")
+        return File(dir, "$safe.nfo.json")
     }
 }

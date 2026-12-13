@@ -186,10 +186,10 @@ private fun AttributionRow(
     isTablet: Boolean,
 ) {
     val uriHandler = LocalUriHandler.current
-    val title = stringResource(item.titleRes)
+    val title = brandedStringResource(item.titleRes)
     LinkedPlainRow(
         title = title,
-        body = stringResource(item.bodyRes),
+        body = brandedStringResource(item.bodyRes),
         link = item.link,
         isTablet = isTablet,
         leading = when {
@@ -223,15 +223,15 @@ private fun LicenseRow(
     isTablet: Boolean,
 ) {
     val uriHandler = LocalUriHandler.current
-    val itemBody = stringResource(item.bodyRes)
-    val itemLicense = stringResource(item.licenseRes)
+    val itemBody = brandedStringResource(item.bodyRes)
+    val itemLicense = brandedStringResource(item.licenseRes)
     val body = buildString {
         append(itemBody)
         append("\n")
         append(itemLicense)
     }
     LinkedPlainRow(
-        title = stringResource(item.titleRes),
+        title = brandedStringResource(item.titleRes),
         body = body,
         link = item.link,
         isTablet = isTablet,

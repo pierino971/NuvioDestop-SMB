@@ -1,6 +1,7 @@
 package com.nuvio.app.features.servers.smb
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.core.network.API_RESPONSE_MAX_BYTES
 import com.nuvio.app.features.addons.httpRequestRaw
 import com.nuvio.app.features.tmdb.TmdbSettingsRepository
 import com.nuvio.app.features.tmdb.buildTmdbUrl
@@ -411,7 +412,15 @@ internal class SmbMetadataEnricher(
     ): T? {
         val url = buildTmdbUrl(endpoint = endpoint, apiKey = apiKey, query = query)
         val body = performGet(url) ?: return null
-        return runCatching { json.decodeFromString<T>(body) }.getOrNull()
+        if (body.isBlank() || body.endsWith("...[truncated]")) {
+            throw TmdbTransientHttpException("TMDB response truncated or empty for $endpoint")
+        }
+        return try {
+            json.decodeFromString<T>(body)
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            throw TmdbTransientHttpException("TMDB JSON decode failed for $endpoint: ${error.message}")
+        }
     }
 
     private suspend fun performGet(url: String): String? {
@@ -544,6 +553,7 @@ internal class SmbMetadataEnricher(
                 url = url,
                 headers = mapOf("Accept" to "application/json"),
                 body = "",
+                maxResponseBodyBytes = API_RESPONSE_MAX_BYTES,
             )
             return SmbHttpResponse(
                 status = raw.status,

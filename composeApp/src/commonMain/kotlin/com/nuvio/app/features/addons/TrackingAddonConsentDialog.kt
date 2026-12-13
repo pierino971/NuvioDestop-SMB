@@ -26,6 +26,7 @@ import com.nuvio.app.core.ui.DialogButtons
 import com.nuvio.app.core.ui.DialogSurface
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.features.settings.brandedStringResource
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_cancel
 import nuvio.composeapp.generated.resources.addons_install_button
@@ -47,7 +48,7 @@ internal fun TrackingAddonConsentDialog(
         title = stringResource(Res.string.addons_tracking_consent_title),
     ) {
         Text(
-            text = stringResource(Res.string.addons_tracking_consent_body, manifest.name),
+            text = brandedStringResource(Res.string.addons_tracking_consent_body, manifest.name),
             style = MaterialTheme.typography.bodyMedium,
             color = tokens.colors.textSecondary,
             modifier = Modifier

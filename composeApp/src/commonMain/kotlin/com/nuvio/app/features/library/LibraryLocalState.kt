@@ -606,9 +606,13 @@ internal fun libraryItemKey(id: String, type: String): String =
     "${type.trim().lowercase()}:${id.trim()}"
 
 private val EPHEMERAL_SMB_LOCAL_ART_REGEX = Regex("""^http://127\.0\.0\.1:\d+/smb/[^/]+/(.+)$""")
+private val EPHEMERAL_SMB_STATELESS_ART_REGEX = Regex("""^http://127\.0\.0\.1:\d+/smb-art/([^/?#]+)/([^/?#]+)(?:/[^?#]*)?(?:\?.*)?$""")
 
-private fun normalizeEphemeralArtUrl(url: String?): String? {
+internal fun normalizeEphemeralArtUrl(url: String?): String? {
     if (url.isNullOrBlank()) return url
+    EPHEMERAL_SMB_STATELESS_ART_REGEX.matchEntire(url)?.let { match ->
+        return "smb-art://${match.groupValues[1]}/${match.groupValues[2]}"
+    }
     val match = EPHEMERAL_SMB_LOCAL_ART_REGEX.matchEntire(url) ?: return url
     return "smb-ephemeral://${match.groupValues[1]}"
 }

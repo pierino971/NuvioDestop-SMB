@@ -57,7 +57,7 @@ internal fun SettingsAttribution(
         )
         AppVersionPolicy.basedOnVersionName?.let { basedOnVersionName ->
             Text(
-                text = stringResource(
+                text = brandedStringResource(
                     Res.string.compose_about_based_on_version_format,
                     basedOnVersionName,
                 ),

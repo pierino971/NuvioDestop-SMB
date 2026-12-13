@@ -1,5 +1,7 @@
 package com.nuvio.app.features.notifications
 
+import com.nuvio.app.features.settings.getBrandedString
+
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.deeplink.buildMetaDeepLinkUrl
 import com.nuvio.app.features.addons.AddonRepository
@@ -152,7 +154,7 @@ object EpisodeReleaseNotificationsRepository {
                     permissionGranted = false,
                     scheduledCount = 0,
                     statusMessage = null,
-                    errorMessage = getString(Res.string.settings_notifications_permission_disabled),
+                    errorMessage = getBrandedString(Res.string.settings_notifications_permission_disabled),
                 )
                 persist()
                 return@launch
@@ -200,7 +202,7 @@ object EpisodeReleaseNotificationsRepository {
                     isSendingTest = false,
                     permissionGranted = false,
                     statusMessage = null,
-                    errorMessage = getString(Res.string.settings_notifications_permission_disabled),
+                    errorMessage = getBrandedString(Res.string.settings_notifications_permission_disabled),
                 )
                 return@launch
             }
@@ -295,7 +297,7 @@ object EpisodeReleaseNotificationsRepository {
             permissionGranted = granted,
             testTargetTitle = currentTestTarget()?.name,
             errorMessage = when {
-                _uiState.value.isEnabled && !granted -> runBlocking { getString(Res.string.settings_notifications_permission_disabled) }
+                _uiState.value.isEnabled && !granted -> runBlocking { getBrandedString(Res.string.settings_notifications_permission_disabled) }
                 else -> _uiState.value.errorMessage
             },
         )
@@ -363,7 +365,7 @@ object EpisodeReleaseNotificationsRepository {
                     scheduledCount = 0,
                     testTargetTitle = currentTestTarget()?.name,
                     errorMessage = if (_uiState.value.isEnabled && !permissionGranted) {
-                        runBlocking { getString(Res.string.settings_notifications_permission_disabled) }
+                        runBlocking { getBrandedString(Res.string.settings_notifications_permission_disabled) }
                     } else {
                         null
                     },

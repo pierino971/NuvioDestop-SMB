@@ -592,7 +592,7 @@ func (b *Bridge) DialContext(ctx context.Context, network, address string) (net.
 		return srv.Dial(ctx, network, address)
 	}
 
-	directDialer := &net.Dialer{Timeout: 4 * time.Second}
+	directDialer := &net.Dialer{Timeout: 10 * time.Second}
 	conn, directErr := directDialer.DialContext(ctx, network, address)
 	if directErr == nil {
 		return conn, nil

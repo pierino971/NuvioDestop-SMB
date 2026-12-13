@@ -65,6 +65,7 @@ import com.nuvio.app.features.party.PartySync
 import com.nuvio.app.features.party.message
 import com.nuvio.app.features.party.UnreadBadge
 import com.nuvio.app.features.party.messageRes
+import com.nuvio.app.features.settings.getBrandedString
 import com.nuvio.app.features.party.partyMediaKey
 import com.nuvio.app.isDesktop
 import kotlinx.coroutines.delay
@@ -250,7 +251,7 @@ internal fun PlayerScreenRuntime.publishPartyPlayback(
 internal fun PlayerScreenRuntime.startParty() {
     scope.launch {
         val error = PartyRepository.create(currentPartyMedia()) ?: return@launch
-        val message = getString(error.messageRes)
+        val message = getBrandedString(error.messageRes)
         if (isDesktop) showPartyMessage(message) else NuvioToastController.show(message)
     }
 }

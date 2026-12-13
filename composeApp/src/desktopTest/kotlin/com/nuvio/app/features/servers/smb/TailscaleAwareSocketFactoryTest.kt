@@ -193,6 +193,22 @@ class TailscaleAwareSocketFactoryTest {
         }
     }
 
+    @Test
+    fun directLanConnectIsNotClampedWhenTailscaleIsDisconnectedEvenWithAwaitCallback() {
+        val factory = TailscaleAwareSocketFactory(
+            socksEndpointProvider = { null },
+            isTailscaleHost = { false },
+            awaitSocksEndpoint = { _, _ -> null },
+        )
+
+        // Default direct connect timeout allows sleeping NAS disks to spin up (10s, NOT clamped to 1.5s)
+        assertEquals(10_000, factory.effectiveDirectProbeTimeoutMs(tailscaleTarget = false, socksAvailable = false))
+
+        // Active Tailscale SOCKS or known Tailscale subnet target keeps a short LAN probe before SOCKS fallback
+        assertEquals(2_500, factory.effectiveDirectProbeTimeoutMs(tailscaleTarget = false, socksAvailable = true))
+        assertEquals(2_500, factory.effectiveDirectProbeTimeoutMs(tailscaleTarget = true, socksAvailable = false))
+    }
+
     private fun readExact(input: InputStream, count: Int): ByteArray {
         val buf = ByteArray(count)
         var offset = 0

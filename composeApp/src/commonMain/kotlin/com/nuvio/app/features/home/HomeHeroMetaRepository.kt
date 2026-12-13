@@ -44,6 +44,10 @@ internal object HomeHeroMetaRepository {
     private val _metas = MutableStateFlow<Map<String, HomeHeroMeta>>(emptyMap())
     val metas: StateFlow<Map<String, HomeHeroMeta>> = _metas.asStateFlow()
 
+    fun clearMemoryCache() {
+        _metas.value = emptyMap()
+    }
+
     suspend fun load(items: List<MetaPreview>, ratingSettings: MdbListSettings?) {
         val keys = items.mapTo(mutableSetOf(), MetaPreview::stableKey)
         _metas.update { metas -> metas.filterKeys(keys::contains) }
@@ -80,7 +84,12 @@ internal object HomeHeroMetaRepository {
 
     private suspend fun fetchDetails(item: MetaPreview): MetaDetails? =
         try {
-            MetaDetailsRepository.fetch(type = item.type, id = item.id)
+            MetaDetailsRepository.fetch(
+                type = item.type,
+                id = item.id,
+                cacheResult = true,
+                allowColdServerIndex = false,
+            )
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
             null

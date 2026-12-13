@@ -128,6 +128,10 @@ internal enum class TrackingBrand(val displayName: String) {
     TMDB("TMDB"),
 }
 
+@Composable
+internal fun TrackingBrand.brandedDisplayName(): String =
+    if (this == TrackingBrand.NUVIO) rememberAppDisplayName() else displayName
+
 internal enum class TrackingConnectionCardMode {
     DISCONNECTED,
     AWAITING_APPROVAL,
@@ -232,7 +236,7 @@ private fun TraktProviderCard(
                 Res.string.settings_trakt_finish_sign_in
             },
         ),
-        approvalDescription = stringResource(
+        approvalDescription = brandedStringResource(
             if (usesDeviceCodeFlow) {
                 Res.string.settings_trakt_device_instructions
             } else {
@@ -295,7 +299,7 @@ private fun SimklProviderCard(
                 Res.string.settings_simkl_finish_sign_in
             },
         ),
-        approvalDescription = stringResource(
+        approvalDescription = brandedStringResource(
             if (usesPinFlow) {
                 Res.string.settings_simkl_pin_instructions
             } else {
@@ -716,22 +720,23 @@ private fun TrackingDisconnectDialog(
     onDismiss: () -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
+    val brandLabel = brand.brandedDisplayName()
     DialogSurface(
         onDismissRequest = onDismiss,
-        title = stringResource(Res.string.settings_tracking_disconnect_title, brand.displayName),
+        title = stringResource(Res.string.settings_tracking_disconnect_title, brandLabel),
     ) {
         Text(
             text = when (brand) {
                 TrackingBrand.TRAKT ->
-                    stringResource(Res.string.settings_trakt_disconnect_description)
+                    brandedStringResource(Res.string.settings_trakt_disconnect_description)
                 TrackingBrand.SIMKL ->
                     stringResource(Res.string.settings_simkl_disconnect_description)
                 TrackingBrand.MDBLIST -> stringResource(Res.string.settings_mdblist_disconnect_description)
                 TrackingBrand.NUVIO,
                 TrackingBrand.TMDB,
-                -> stringResource(
+                -> brandedStringResource(
                     Res.string.settings_tracking_disconnect_description,
-                    brand.displayName,
+                    brandLabel,
                 )
             },
             style = MaterialTheme.typography.bodyMedium,

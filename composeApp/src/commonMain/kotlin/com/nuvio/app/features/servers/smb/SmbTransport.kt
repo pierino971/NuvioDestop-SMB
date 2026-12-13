@@ -34,6 +34,13 @@ internal interface SmbTransport {
         sizeBytes: Long?,
     ): SmbStreamHandle
 
+    fun buildArtworkUrl(
+        connectionId: String,
+        location: SmbLocation,
+        credentials: SmbCredentials,
+        relativePath: String,
+    ): String? = null
+
     suspend fun listShares(
         host: String,
         port: Int = SMB_DEFAULT_PORT,
@@ -59,5 +66,11 @@ internal expect object SmbIndexStorage {
     fun writeIndex(connectionId: String, index: SmbConnectionIndex?, json: kotlinx.serialization.json.Json)
     fun readSummary(connectionId: String, json: kotlinx.serialization.json.Json): SmbIndexSummarySidecar?
     fun writeSummary(connectionId: String, sidecar: SmbIndexSummarySidecar?, json: kotlinx.serialization.json.Json)
+    fun readNfoCache(connectionId: String, json: kotlinx.serialization.json.Json): Map<String, Map<String, ParsedNfoMetadata>>
+    fun writeNfoCache(
+        connectionId: String,
+        cache: Map<String, Map<String, ParsedNfoMetadata>>?,
+        json: kotlinx.serialization.json.Json,
+    )
     fun clearAll()
 }

@@ -3,6 +3,7 @@ package com.nuvio.app.features.discordrpc
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.ui.AppPresenceState
 import com.nuvio.app.core.ui.PresenceSnapshot
+import com.nuvio.app.features.settings.AppBrandingRepository
 import com.nuvio.app.features.settings.DiscordRichPresenceRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,7 +26,7 @@ internal suspend fun DiscordIpcClient.publishPresence(
 ) {
     var last: DiscordActivity? = null
     snapshots.collect { snapshot ->
-        val activity = snapshot?.toDiscordActivity() ?: IdleActivity
+        val activity = snapshot?.toDiscordActivity() ?: idleActivity()
         if (activity == last) return@collect
         val result = publishActivity(activity)
         if (result == SetActivityResult.Disconnected) throw DiscordDisconnected()
@@ -91,10 +92,10 @@ internal object DiscordPresenceManager {
     }
 }
 
-// Shown when nothing has been published yet, so the profile still reads "Watching Nuvio".
-private val IdleActivity = DiscordActivity(
+// Shown when nothing has been published yet, so the profile still reads "Watching <AppName>".
+private fun idleActivity(): DiscordActivity = DiscordActivity(
     type = WatchingActivityType,
-    details = "Browsing Nuvio",
+    details = "Browsing ${AppBrandingRepository.effectiveAppName()}".toDiscordActivityText(),
 )
 
 private fun String.toDiscordEpisodeLabel(): String {

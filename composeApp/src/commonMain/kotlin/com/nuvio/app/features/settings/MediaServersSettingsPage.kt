@@ -323,7 +323,7 @@ internal fun LazyListScope.mediaServersSettingsContent(
 
         NuvioStatusModal(
             title = stringResource(Res.string.tailscale_logout_confirm_title),
-            message = stringResource(Res.string.tailscale_logout_confirm_message),
+            message = brandedStringResource(Res.string.tailscale_logout_confirm_message),
             isVisible = confirmTailscaleLogout,
             destructive = true,
             confirmText = stringResource(Res.string.tailscale_logout),

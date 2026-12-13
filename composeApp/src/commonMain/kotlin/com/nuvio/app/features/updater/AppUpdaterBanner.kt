@@ -1,5 +1,7 @@
 package com.nuvio.app.features.updater
 
+import com.nuvio.app.features.settings.brandedStringResource
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -370,7 +372,7 @@ private fun UnknownSourcesDialog(
         title = stringResource(Res.string.updates_title_allow_installs),
     ) {
         Text(
-            text = stringResource(Res.string.updates_message_allow_installs),
+            text = brandedStringResource(Res.string.updates_message_allow_installs),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

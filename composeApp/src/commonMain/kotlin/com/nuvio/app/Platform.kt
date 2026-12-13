@@ -11,3 +11,5 @@ internal expect val isDesktop: Boolean
 internal expect val isWindows: Boolean
 
 internal expect val supportsPosterNavigationMotion: Boolean
+internal expect val isLowRamDevice: Boolean
+internal expect val supportsBackdropBlur: Boolean

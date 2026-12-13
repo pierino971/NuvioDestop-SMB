@@ -50,10 +50,14 @@ import com.nuvio.app.features.player.desktop.trackMaximizedBoundsForCurrentScree
 import com.nuvio.app.features.profiles.ProfileRepository
 import com.nuvio.app.features.servers.smb.SmbPlatformBackend
 import com.nuvio.app.features.servers.tailscale.TailscaleRepository
+import com.nuvio.app.features.settings.AppBrandingLogoMode
+import com.nuvio.app.features.settings.AppBrandingRepository
+import com.nuvio.app.features.settings.AppBrandingStorage
 import com.nuvio.app.features.settings.AppIconRepository
 import com.nuvio.app.features.settings.applyDesktopRendererPreference
 import com.nuvio.app.features.settings.transparentPreviewResource
 import java.awt.Desktop
+import java.io.ByteArrayInputStream
 import javax.imageio.ImageIO
 import java.awt.Color as AwtColor
 import javax.swing.JComponent
@@ -72,6 +76,7 @@ fun main(args: Array<String>) {
     applyDesktopRendererPreference()
     SentryInitializer.start()
     configureDesktopQuickJsLibrary()
+    AppBrandingRepository.ensureLoaded()
     configureDesktopChrome()
     configureLinuxSwingGlobalsBeforeAwt()
     installDesktopOpenUriHandler()
@@ -88,6 +93,7 @@ fun main(args: Array<String>) {
 
     application {
         val appIconState by AppIconRepository.state.collectAsState()
+        val brandingState by AppBrandingRepository.state.collectAsState()
         val smokePlayerUrl = (
             System.getProperty("nuvio.desktop.smokePlayerUrl")
                 ?: System.getenv("NUVIO_DESKTOP_SMOKE_PLAYER_URL")
@@ -159,7 +165,11 @@ fun main(args: Array<String>) {
         CompositionLocalProvider(LocalWindowExceptionHandlerFactory provides diagnosticsExceptionHandlerFactory) {
             SwingWindow(
                 onCloseRequest = closeApplication,
-                title = if (smokePlayerUrl == null) "Nuvio" else "Nuvio Player Smoke",
+                title = if (smokePlayerUrl == null) {
+                    brandingState.effectiveAppName
+                } else {
+                    "${brandingState.effectiveAppName} Player Smoke"
+                },
                 state = windowState,
                 icon = painterResource(appIconState.selected.transparentPreviewResource),
                 init = ::configureMacosWindowBeforePeer,
@@ -174,12 +184,34 @@ fun main(args: Array<String>) {
                 window.contentPane.background = NuvioDesktopNativeBackground
                 (window.contentPane as? JComponent)?.isOpaque = true
             }
-            LaunchedEffect(window, appIconState.selected) {
-                val backgroundSuffix = "-transparent"
-                val iconPath = "icons/app-icon-${appIconState.selected.key}$backgroundSuffix.png"
-                Thread.currentThread().contextClassLoader.getResourceAsStream(iconPath)?.use { stream ->
-                    ImageIO.read(stream)?.let { image ->
-                        window.iconImages = listOf(image)
+            LaunchedEffect(
+                window,
+                appIconState.selected,
+                brandingState.customLogoPath,
+                brandingState.logoMode,
+                brandingState.logoVersion,
+            ) {
+                val customPath = brandingState.customLogoPath
+                val useCustomIcon = !customPath.isNullOrBlank() &&
+                    (brandingState.logoMode == AppBrandingLogoMode.AUTO || brandingState.logoMode == AppBrandingLogoMode.CUSTOM_IMAGE)
+                val customImage = if (useCustomIcon && customPath != null) {
+                    runCatching {
+                        AppBrandingStorage.readCustomLogoBytes(customPath)?.let { bytes ->
+                            ImageIO.read(ByteArrayInputStream(bytes))
+                        }
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                if (customImage != null) {
+                    window.iconImages = listOf(customImage)
+                } else {
+                    val backgroundSuffix = "-transparent"
+                    val iconPath = "icons/app-icon-${appIconState.selected.key}$backgroundSuffix.png"
+                    Thread.currentThread().contextClassLoader.getResourceAsStream(iconPath)?.use { stream ->
+                        ImageIO.read(stream)?.let { image ->
+                            window.iconImages = listOf(image)
+                        }
                     }
                 }
             }
@@ -283,6 +315,7 @@ fun main(args: Array<String>) {
 
 private fun configureDesktopChrome() {
     if (System.getProperty("os.name").contains("mac", ignoreCase = true)) {
+        System.setProperty("apple.awt.application.name", AppBrandingRepository.effectiveAppName())
         System.setProperty("apple.awt.application.appearance", MacosDarkAquaAppearance)
         // AWT only installs a window's JMenuBar in the macOS screen menu bar when this is set
         // before AWT starts; otherwise it would be drawn inside our full-window-content window.

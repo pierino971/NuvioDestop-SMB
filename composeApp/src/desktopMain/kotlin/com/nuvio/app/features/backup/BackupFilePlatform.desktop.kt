@@ -1,6 +1,7 @@
 package com.nuvio.app.features.backup
 
 import com.nuvio.app.core.storage.DesktopStorage
+import com.nuvio.app.features.settings.AppBrandingRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -85,7 +86,11 @@ internal actual object BackupFilePlatform {
         suggestedFileName: String,
         content: String,
     ): BackupFileResult {
-        val chosen = showFileDialog(mode = FileDialog.SAVE, title = "Export Nuvio Backup", defaultFile = suggestedFileName)
+        val chosen = showFileDialog(
+            mode = FileDialog.SAVE,
+            title = "Export ${AppBrandingRepository.effectiveAppName()} Backup",
+            defaultFile = suggestedFileName,
+        )
             ?: return BackupFileResult.Cancelled
         val finalFile = if (chosen.name.endsWith(".json", ignoreCase = true)) chosen else File(chosen.parentFile, "${chosen.name}.json")
         return withContext(Dispatchers.IO) {
@@ -100,7 +105,11 @@ internal actual object BackupFilePlatform {
     }
 
     actual suspend fun importWithFilePicker(): BackupFileResult {
-        val chosen = showFileDialog(mode = FileDialog.LOAD, title = "Import Nuvio Backup", defaultFile = null)
+        val chosen = showFileDialog(
+            mode = FileDialog.LOAD,
+            title = "Import ${AppBrandingRepository.effectiveAppName()} Backup",
+            defaultFile = null,
+        )
             ?: return BackupFileResult.Cancelled
         return readLocalBackup(chosen.absolutePath)
     }

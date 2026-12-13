@@ -67,6 +67,7 @@ internal class NuvioTailnetHostServer(
             null
         }
     },
+    private val smbManifestMetaProvider: ((String) -> Pair<Long, Map<String, Int>>?)? = null,
 ) {
     private val log = Logger.withTag("NuvioTailnetHostServer")
     private val json = Json {
@@ -203,20 +204,35 @@ internal class NuvioTailnetHostServer(
         val connections = enabledSmbConnectionsProvider()
         var version = 0L
         val hosted = connections.mapNotNull { conn ->
-            val index = smbIndexProvider(conn.id)
-            if (index != null && index.indexedAtEpochMs > version) {
-                version = index.indexedAtEpochMs
-            }
-            val libs = conn.selectedLibraries.map { lib ->
-                val indexedLib = index?.libraries?.get(lib.id)
-                val count = if (indexedLib != null) indexedLib.movies.size + indexedLib.series.size else 0
-                TailnetHostedLibraryDto(
-                    id = lib.id,
-                    name = lib.name,
-                    kind = lib.kind,
-                    selected = lib.selected,
-                    itemCount = count,
-                )
+            val manifestMeta = smbManifestMetaProvider?.invoke(conn.id)
+            val libs = if (manifestMeta != null) {
+                val (indexedAt, countsByLib) = manifestMeta
+                if (indexedAt > version) version = indexedAt
+                conn.selectedLibraries.map { lib ->
+                    TailnetHostedLibraryDto(
+                        id = lib.id,
+                        name = lib.name,
+                        kind = lib.kind,
+                        selected = lib.selected,
+                        itemCount = countsByLib[lib.id] ?: 0,
+                    )
+                }
+            } else {
+                val index = smbIndexProvider(conn.id)
+                if (index != null && index.indexedAtEpochMs > version) {
+                    version = index.indexedAtEpochMs
+                }
+                conn.selectedLibraries.map { lib ->
+                    val indexedLib = index?.libraries?.get(lib.id)
+                    val count = if (indexedLib != null) indexedLib.movies.size + indexedLib.series.size else 0
+                    TailnetHostedLibraryDto(
+                        id = lib.id,
+                        name = lib.name,
+                        kind = lib.kind,
+                        selected = lib.selected,
+                        itemCount = count,
+                    )
+                }
             }
             if (libs.isEmpty()) return@mapNotNull null
             TailnetHostedConnectionDto(
@@ -862,6 +878,10 @@ internal class NuvioTailnetHostServer(
         private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
         private val SUBTITLE_EXTENSIONS = setOf("srt", "vtt", "ass", "ssa", "sub", "smi")
 
-        val shared: NuvioTailnetHostServer by lazy { NuvioTailnetHostServer() }
+        val shared: NuvioTailnetHostServer by lazy {
+            NuvioTailnetHostServer(
+                smbManifestMetaProvider = { connId -> SmbProvider.shared.manifestMetadataWithoutDiskDecode(connId) },
+            )
+        }
     }
 }

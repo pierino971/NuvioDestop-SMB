@@ -213,7 +213,7 @@ internal fun MainTabsDestination(
             },
         ) { innerPadding ->
             Box(modifier = Modifier.fillMaxSize()) {
-                val requiresNavBarHaze = if (useDesktopTopBar) {
+                val requiresNavBarHaze = supportsBackdropBlur && if (useDesktopTopBar) {
                     true
                 } else if (isTabletLayout) {
                     useFloatingTopBar

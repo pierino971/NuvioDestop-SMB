@@ -1,5 +1,7 @@
 package com.nuvio.app.features.party
 
+import com.nuvio.app.features.settings.brandedStringResource
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -226,7 +228,7 @@ private fun StartContent(
         )
         when {
             !isSupported -> PartyNote(stringResource(Res.string.party_unavailable))
-            !canStart -> PartyNote(stringResource(Res.string.party_sign_in_required))
+            !canStart -> PartyNote(brandedStringResource(Res.string.party_sign_in_required))
             else -> DialogButton(
                 text = stringResource(Res.string.party_start_action),
                 onClick = onStart,

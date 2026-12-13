@@ -31,6 +31,7 @@ import com.nuvio.app.features.servers.smb.SmbFilenameParser
 import com.nuvio.app.features.servers.smb.smbContentDedupKey
 import com.nuvio.app.features.servers.smb.smbSeriesCanMerge
 import com.nuvio.app.features.servers.verifiedTitleMatches
+import com.nuvio.app.features.settings.AppBrandingRepository
 import com.nuvio.app.features.streams.StreamSubtitle
 import com.nuvio.app.features.tracking.TrackingExternalIds
 import kotlinx.coroutines.CancellationException
@@ -59,7 +60,8 @@ internal class TailnetPeerProvider(
         ServerCapability.SEARCH,
         ServerCapability.EXTERNAL_ID_LOOKUP,
     )
-    override val minimumVersion: String = "Nuvio Tailnet"
+    override val minimumVersion: String
+        get() = "${AppBrandingRepository.effectiveAppName()} Tailnet"
     override val syncsWithAccount: Boolean = false
     override val supportsManualAdd: Boolean = false
 

@@ -1,5 +1,7 @@
 package com.nuvio.app.features.addons
 
+import com.nuvio.app.features.settings.brandedStringResource
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -369,7 +371,7 @@ private fun AddAddonCard(
         if (usePersonalMediaCopy) {
             Spacer(modifier = Modifier.height(14.dp))
             Text(
-                text = stringResource(Res.string.addons_appstore_add_description),
+                text = brandedStringResource(Res.string.addons_appstore_add_description),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -411,7 +413,7 @@ private fun EmptyStateCard(
 ) {
     NuvioSurfaceCard {
         Text(
-            text = stringResource(
+            text = brandedStringResource(
                 if (usePersonalMediaCopy) {
                     Res.string.addons_appstore_empty_title
                 } else {
@@ -423,7 +425,7 @@ private fun EmptyStateCard(
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = stringResource(
+            text = brandedStringResource(
                 if (usePersonalMediaCopy) {
                     Res.string.addons_appstore_empty_subtitle
                 } else {

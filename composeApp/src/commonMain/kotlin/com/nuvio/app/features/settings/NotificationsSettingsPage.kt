@@ -104,7 +104,7 @@ private fun NotificationTestCard(
                     text = if (uiState.isEnabled) {
                         stringResource(Res.string.settings_notifications_scheduled_count, uiState.scheduledCount)
                     } else {
-                        stringResource(Res.string.settings_notifications_disabled_in_app)
+                        brandedStringResource(Res.string.settings_notifications_disabled_in_app)
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -149,7 +149,7 @@ private fun NotificationTestCard(
 
             if (!uiState.permissionGranted) {
                 Text(
-                    text = stringResource(Res.string.settings_notifications_permission_disabled),
+                    text = brandedStringResource(Res.string.settings_notifications_permission_disabled),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )

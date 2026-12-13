@@ -101,7 +101,7 @@ internal fun LazyListScope.advancedSettingsContent(
                 SettingsGroup(isTablet = isTablet) {
                     SettingsSwitchRow(
                         title = stringResource(Res.string.settings_advanced_opengl_renderer),
-                        description = stringResource(
+                        description = brandedStringResource(
                             if (externallyControlled) {
                                 Res.string.settings_advanced_opengl_renderer_external_description
                             } else {

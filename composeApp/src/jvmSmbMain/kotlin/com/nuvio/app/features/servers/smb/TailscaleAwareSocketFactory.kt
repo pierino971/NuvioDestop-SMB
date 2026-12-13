@@ -18,8 +18,8 @@ import javax.net.SocketFactory
 internal class TailscaleAwareSocketFactory(
     private val socksEndpointProvider: () -> Pair<Int, String>? = { TailscaleRepository.activeSocksEndpoint() },
     private val isTailscaleHost: (String) -> Boolean = { TailscaleRepository.isTailscaleHost(it) },
-    private val directConnectTimeoutMs: Int = 4_000,
-    private val socksConnectTimeoutMs: Int = 10_000,
+    private val directConnectTimeoutMs: Int = 10_000,
+    private val socksConnectTimeoutMs: Int = 15_000,
     private val awaitSocksEndpoint: ((String, Long) -> Pair<Int, String>?)? = { host, timeoutMs ->
         runBlocking { TailscaleRepository.awaitSocksEndpoint(host, timeoutMs) }
     },
@@ -70,13 +70,15 @@ internal class TailscaleAwareSocketFactory(
 
         // Non-overlay target (e.g. LAN RFC1918 IP, even if covered by an advertised Tailscale subnet route):
         // probe direct LAN TCP first so LAN SMB never stalls on Tailscale startup or hairpins over SOCKS5.
+        // Only use a shorter probe timeout when Tailscale is actually active (socks != null) or the host
+        // is a known Tailscale subnet target; plain LAN hosts keep the full directConnectTimeoutMs so
+        // sleeping NAS disks have time to spin up and answer TCP SYN.
         val tailscaleTarget = isTailscaleHost(host)
         val effectiveHost = if (tailscaleTarget) peerIpResolver(host) ?: host else host
-        val probeTimeoutMs = if (socks != null || tailscaleTarget || awaitSocksEndpoint != null) {
-            minOf(directConnectTimeoutMs, 1_500)
-        } else {
-            directConnectTimeoutMs
-        }
+        val probeTimeoutMs = effectiveDirectProbeTimeoutMs(
+            tailscaleTarget = tailscaleTarget,
+            socksAvailable = socks != null,
+        )
         var directSocket: Socket? = null
         val directErr: IOException = try {
             directSocket = Socket().apply { tcpNoDelay = true }
@@ -100,6 +102,15 @@ internal class TailscaleAwareSocketFactory(
             }
         }
         throw directErr
+    }
+
+    internal fun effectiveDirectProbeTimeoutMs(
+        tailscaleTarget: Boolean,
+        socksAvailable: Boolean,
+    ): Int = if (socksAvailable || tailscaleTarget) {
+        minOf(directConnectTimeoutMs, 2_500)
+    } else {
+        directConnectTimeoutMs
     }
 
     internal companion object {

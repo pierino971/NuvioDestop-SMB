@@ -57,7 +57,7 @@ internal fun LazyListScope.contentDiscoveryContent(
             SettingsGroup(isTablet = isTablet) {
                 SettingsNavigationRow(
                     title = stringResource(Res.string.compose_settings_page_addons),
-                    description = stringResource(
+                    description = brandedStringResource(
                         if (AppFeaturePolicy.personalMediaAddonCopyEnabled) {
                             Res.string.settings_content_discovery_addons_description_appstore
                         } else {

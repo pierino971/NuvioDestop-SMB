@@ -3,6 +3,7 @@ package com.nuvio.app.core.auth
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.network.SupabaseProvider
 import com.nuvio.app.core.storage.LocalAccountDataCleaner
+import com.nuvio.app.features.settings.getBrandedString
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.exception.AuthRestException
 import io.github.jan.supabase.auth.providers.builtin.Email
@@ -58,7 +59,7 @@ object AuthRepository {
 
         sessionStatusJob = scope.launch {
             if (AuthStorage.loadFlag(KEY_SIGNED_OUT_NOTICE)) {
-                _error.value = getString(Res.string.auth_notice_signed_out)
+                _error.value = getBrandedString(Res.string.auth_notice_signed_out)
             }
             SupabaseProvider.client.auth.sessionStatus.collect { status ->
                 if (AuthStorage.loadAnonymousUserId() != null) return@collect
@@ -246,7 +247,7 @@ object AuthRepository {
     }
 
     private suspend fun resetAfterLostSession() {
-        val notice = runCatching { getString(Res.string.auth_notice_signed_out) }.getOrNull()
+        val notice = runCatching { getBrandedString(Res.string.auth_notice_signed_out) }.getOrNull()
         AuthStorage.clearAnonymousUserId()
         validatedRemoteUserId = null
         val localCleanup = runCatching { LocalAccountDataCleaner.wipe() }

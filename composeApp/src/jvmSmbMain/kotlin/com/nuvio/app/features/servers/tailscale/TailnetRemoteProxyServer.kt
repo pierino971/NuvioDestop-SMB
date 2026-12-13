@@ -2,6 +2,7 @@ package com.nuvio.app.features.servers.tailscale
 
 import co.touchlab.kermit.Logger
 import com.nuvio.app.features.servers.smb.TailscaleAwareSocketFactory
+import com.nuvio.app.isLowRamDevice
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -49,7 +50,8 @@ internal class TailnetRemoteProxyServer(
         }
 
         val socket = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
-        val pool = Executors.newCachedThreadPool { runnable ->
+        val workerCount = if (isLowRamDevice) LOW_RAM_WORKER_THREADS else MAX_WORKER_THREADS
+        val pool = Executors.newFixedThreadPool(workerCount) { runnable ->
             Thread(runnable, "nuvio-tailnet-proxy-${threadCounter.getAndIncrement()}").apply {
                 isDaemon = true
             }
@@ -172,7 +174,7 @@ internal class TailnetRemoteProxyServer(
             client.soTimeout = 30_000
             client.tcpNoDelay = true
             val clientIn = BufferedInputStream(client.getInputStream(), 8192)
-            val clientOut = BufferedOutputStream(client.getOutputStream(), STREAM_CHUNK_SIZE)
+            val clientOut = BufferedOutputStream(client.getOutputStream(), SOCKET_BUFFER_SIZE)
 
             val requestLine = readAsciiLine(clientIn) ?: return
             val parts = requestLine.split(' ')
@@ -232,7 +234,7 @@ internal class TailnetRemoteProxyServer(
                 peerOut.write(upstreamReq.toByteArray(Charsets.US_ASCII))
                 peerOut.flush()
 
-                val peerIn = BufferedInputStream(peerSock.getInputStream(), STREAM_CHUNK_SIZE)
+                val peerIn = BufferedInputStream(peerSock.getInputStream(), SOCKET_BUFFER_SIZE)
                 val statusLine = readAsciiLine(peerIn)
                 if (statusLine == null) {
                     writeError(clientOut, 502, "Bad Gateway")
@@ -322,7 +324,10 @@ internal class TailnetRemoteProxyServer(
     }
 
     companion object {
-        private const val STREAM_CHUNK_SIZE = 256 * 1024
+        private const val MAX_WORKER_THREADS = 12
+        private const val LOW_RAM_WORKER_THREADS = 6
+        private const val SOCKET_BUFFER_SIZE = 16 * 1024
+        private const val STREAM_CHUNK_SIZE = 64 * 1024
         private const val MAX_HEADER_LINE_LENGTH = 8192
         private const val MAX_HEADER_COUNT = 100
 

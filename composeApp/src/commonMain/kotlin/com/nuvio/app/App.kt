@@ -33,6 +33,7 @@ import com.nuvio.app.core.ui.desktopUiScaleForWindow
 import com.nuvio.app.core.ui.platformProvidesImageLoader
 import com.nuvio.app.features.servers.plex.PlexArtworkInterceptor
 import com.nuvio.app.features.servers.silo.SiloArtworkInterceptor
+import com.nuvio.app.features.servers.smb.SmbArtworkInterceptor
 import com.nuvio.app.features.settings.ThemeSettingsRepository
 import com.nuvio.app.navigation.AppRoute
 import com.nuvio.app.navigation.TabsRoute
@@ -97,6 +98,7 @@ internal fun AppEnvironment(content: @Composable () -> Unit) {
                     add(CustomPosterFallbackInterceptor())
                     add(PlexArtworkInterceptor())
                     add(SiloArtworkInterceptor())
+                    add(SmbArtworkInterceptor())
                     addPlatformDecoders()
                     add(SvgDecoder.Factory())
                     add(

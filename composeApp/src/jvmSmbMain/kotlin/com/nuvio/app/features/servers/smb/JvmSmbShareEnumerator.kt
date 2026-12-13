@@ -61,8 +61,11 @@ internal fun enumerateSharesOverSession(
     host: String,
     deadlineMs: Long = System.currentTimeMillis() + DEFAULT_ENUM_DEADLINE_MS,
 ): List<SmbDiscoveredShare> {
-    if (System.currentTimeMillis() >= deadlineMs || Thread.currentThread().isInterrupted) {
-        return emptyList()
+    if (Thread.currentThread().isInterrupted) {
+        throw InterruptedException("SMB share enumeration interrupted for $host")
+    }
+    if (System.currentTimeMillis() >= deadlineMs) {
+        throw java.util.concurrent.TimeoutException("Timed out enumerating SMB shares on $host")
     }
     val rawShare = session.connectShare("IPC$")
     val pipeShare = rawShare as? PipeShare ?: run {
@@ -74,6 +77,15 @@ internal fun enumerateSharesOverSession(
         var useTransactOnly = false
         var callId = 1
 
+        fun checkNotExpired() {
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedException("SMB share enumeration interrupted for $host")
+            }
+            if (System.currentTimeMillis() >= deadlineMs) {
+                throw java.util.concurrent.TimeoutException("Timed out enumerating SMB shares on $host")
+            }
+        }
+
         fun isExpired(): Boolean =
             System.currentTimeMillis() >= deadlineMs || Thread.currentThread().isInterrupted
 
@@ -83,13 +95,13 @@ internal fun enumerateSharesOverSession(
         }
 
         fun ensureBoundPipe(): NamedPipe? {
-            if (isExpired()) return null
+            checkNotExpired()
             activePipe?.let { return it }
-            val opened = openSrvsvcPipe(ipc, deadlineMs)
+            val opened = openSrvsvcPipe(ipc, host, deadlineMs)
             val bindPdu = buildSrvsvcBindPdu(callId = callId++)
             val bindAck = if (!useTransactOnly) {
                 try {
-                    exchangeWriteRead(opened, bindPdu, deadlineMs).firstOrNull()
+                    exchangeWriteRead(opened, bindPdu, host, deadlineMs).firstOrNull()
                 } catch (error: Throwable) {
                     if (isAuthOrAccessError(error) || isTimeoutOrInterruptError(error)) {
                         runCatching { opened.close() }
@@ -97,11 +109,11 @@ internal fun enumerateSharesOverSession(
                     }
                     // Write+read failed; close dirty pipe and retry bind using transact on a fresh pipe.
                     runCatching { opened.close() }
-                    if (isExpired()) return null
+                    checkNotExpired()
                     useTransactOnly = true
-                    val fresh = openSrvsvcPipe(ipc, deadlineMs)
+                    val fresh = openSrvsvcPipe(ipc, host, deadlineMs)
                     try {
-                        val ack = exchangeTransact(fresh, bindPdu, deadlineMs).firstOrNull()
+                        val ack = exchangeTransact(fresh, bindPdu, host, deadlineMs).firstOrNull()
                         if (ack == null || !isSrvsvcBindAck(ack)) {
                             runCatching { fresh.close() }
                             return null
@@ -115,7 +127,7 @@ internal fun enumerateSharesOverSession(
                 }
             } else {
                 try {
-                    exchangeTransact(opened, bindPdu, deadlineMs).firstOrNull()
+                    exchangeTransact(opened, bindPdu, host, deadlineMs).firstOrNull()
                 } catch (error: Throwable) {
                     runCatching { opened.close() }
                     throw error
@@ -142,7 +154,7 @@ internal fun enumerateSharesOverSession(
             )
 
             for ((level, targetHost) in attempts) {
-                if (isExpired()) break
+                checkNotExpired()
                 val pipe = try {
                     ensureBoundPipe()
                 } catch (error: Throwable) {
@@ -163,9 +175,9 @@ internal fun enumerateSharesOverSession(
 
                 val fragments = try {
                     if (useTransactOnly) {
-                        exchangeTransact(pipe, requestPdu, deadlineMs)
+                        exchangeTransact(pipe, requestPdu, host, deadlineMs)
                     } else {
-                        exchangeWriteRead(pipe, requestPdu, deadlineMs)
+                        exchangeWriteRead(pipe, requestPdu, host, deadlineMs)
                     }
                 } catch (error: Throwable) {
                     closeActivePipe()
@@ -177,10 +189,18 @@ internal fun enumerateSharesOverSession(
                     // If write+read failed mid-request, retry this attempt via transact on a fresh pipe.
                     if (!useTransactOnly && !isExpired()) {
                         useTransactOnly = true
-                        val retryPipe = runCatching { ensureBoundPipe() }.getOrNull()
+                        val retryPipe = try {
+                            ensureBoundPipe()
+                        } catch (retryBindErr: Throwable) {
+                            if (isTimeoutOrInterruptError(retryBindErr) || isAuthSessionError(retryBindErr)) {
+                                throw retryBindErr
+                            }
+                            if (isAccessDeniedError(retryBindErr)) sawAccessDenied = true
+                            null
+                        }
                         if (retryPipe != null) {
                             val retryFrags = try {
-                                exchangeTransact(retryPipe, requestPdu, deadlineMs)
+                                exchangeTransact(retryPipe, requestPdu, host, deadlineMs)
                             } catch (retryErr: Throwable) {
                                 closeActivePipe()
                                 if (isAccessDeniedError(retryErr)) sawAccessDenied = true
@@ -229,7 +249,7 @@ internal fun enumerateSharesOverSession(
     }
 }
 
-private const val DEFAULT_ENUM_DEADLINE_MS = 8_000L
+internal const val DEFAULT_ENUM_DEADLINE_MS = 40_000L
 
 private fun isTimeoutOrInterruptError(error: Throwable): Boolean =
     generateSequence(error) { it.cause }.any { cause ->
@@ -258,7 +278,7 @@ private fun isAuthSessionError(error: Throwable): Boolean =
 private fun isAuthOrAccessError(error: Throwable): Boolean =
     isAccessDeniedError(error) || isAuthSessionError(error)
 
-private fun openSrvsvcPipe(ipc: PipeShare, deadlineMs: Long): NamedPipe {
+private fun openSrvsvcPipe(ipc: PipeShare, host: String, deadlineMs: Long): NamedPipe {
     val accessModes = listOf(
         EnumSet.of(AccessMask.GENERIC_READ, AccessMask.GENERIC_WRITE),
         EnumSet.of(AccessMask.FILE_READ_DATA, AccessMask.FILE_WRITE_DATA),
@@ -266,7 +286,12 @@ private fun openSrvsvcPipe(ipc: PipeShare, deadlineMs: Long): NamedPipe {
     )
     var lastError: Throwable? = null
     for (mask in accessModes) {
-        if (System.currentTimeMillis() >= deadlineMs || Thread.currentThread().isInterrupted) break
+        if (Thread.currentThread().isInterrupted) {
+            throw InterruptedException("SMB share enumeration interrupted opening srvsvc on $host")
+        }
+        if (System.currentTimeMillis() >= deadlineMs) {
+            throw java.util.concurrent.TimeoutException("Timed out opening srvsvc pipe on $host")
+        }
         try {
             return ipc.open(
                 "srvsvc",
@@ -288,15 +313,17 @@ private fun openSrvsvcPipe(ipc: PipeShare, deadlineMs: Long): NamedPipe {
 private fun exchangeWriteRead(
     srvsvc: NamedPipe,
     requestPdu: ByteArray,
+    host: String,
     deadlineMs: Long,
 ): List<ByteArray> {
     srvsvc.write(requestPdu)
-    return readDceRpcFragments(srvsvc, deadlineMs)
+    return readDceRpcFragments(srvsvc, host, deadlineMs)
 }
 
 private fun exchangeTransact(
     srvsvc: NamedPipe,
     requestPdu: ByteArray,
+    host: String,
     deadlineMs: Long,
 ): List<ByteArray> {
     val first = srvsvc.transact(requestPdu)
@@ -305,12 +332,12 @@ private fun exchangeTransact(
     val currentFlags = first[3].toInt() and 0xFF
     val ptype = first[2]
     if (ptype != DCERPC_PTYPE_BIND_ACK && ptype != DCERPC_PTYPE_FAULT && (currentFlags and DCERPC_FLAG_LAST_FRAG) == 0) {
-        fragments += readDceRpcFragments(srvsvc, deadlineMs)
+        fragments += readDceRpcFragments(srvsvc, host, deadlineMs)
     }
     return fragments
 }
 
-private fun readDceRpcFragments(srvsvc: NamedPipe, deadlineMs: Long): List<ByteArray> {
+private fun readDceRpcFragments(srvsvc: NamedPipe, host: String, deadlineMs: Long): List<ByteArray> {
     val fragments = mutableListOf<ByteArray>()
     val pending = ByteArrayOutputStream()
     val readBuf = ByteArray(PIPE_READ_BUFFER_SIZE)
@@ -321,7 +348,12 @@ private fun readDceRpcFragments(srvsvc: NamedPipe, deadlineMs: Long): List<ByteA
 
     fun ensureBytes(needed: Int): Boolean {
         while (available() < needed) {
-            if (System.currentTimeMillis() >= deadlineMs || Thread.currentThread().isInterrupted) return false
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedException("SMB share enumeration interrupted reading from $host")
+            }
+            if (System.currentTimeMillis() >= deadlineMs) {
+                throw java.util.concurrent.TimeoutException("Timed out reading SMB share list from $host")
+            }
             val read = srvsvc.read(readBuf)
             if (read <= 0) return false
             if (available() == 0) {

@@ -1,8 +1,14 @@
 package com.nuvio.app
 
+import android.app.ActivityManager
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.BitmapFactory
 import android.os.Bundle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -54,8 +60,10 @@ import com.nuvio.app.features.profiles.ProfileStorage
 import com.nuvio.app.features.details.SeasonViewModeStorage
 import com.nuvio.app.features.search.DiscoverSelectionStorage
 import com.nuvio.app.features.search.SearchHistoryStorage
-import com.nuvio.app.features.settings.SentrySettingsStorage
+import com.nuvio.app.features.settings.AppBrandingRepository
+import com.nuvio.app.features.settings.AppBrandingStorage
 import com.nuvio.app.features.settings.AppIconPlatform
+import com.nuvio.app.features.settings.SentrySettingsStorage
 import com.nuvio.app.features.settings.ThemeSettingsStorage
 import com.nuvio.app.features.trakt.TraktAuthStorage
 import com.nuvio.app.features.trakt.TraktCommentsStorage
@@ -91,7 +99,10 @@ open class MainActivity : AppCompatActivity() {
                 scrim = 0xFF020404.toInt(),
             ),
         )
+        AndroidPlatformCapabilities.initialize(applicationContext)
         ThemeSettingsStorage.initialize(applicationContext)
+        AppBrandingStorage.initialize(applicationContext)
+        AppBrandingRepository.ensureLoaded()
         AppIconPlatform.initialize(applicationContext)
         SentrySettingsStorage.initialize(applicationContext)
         SentryInitializer.start(application)
@@ -171,6 +182,8 @@ open class MainActivity : AppCompatActivity() {
         EpisodeReleaseNotificationPlatform.initialize(applicationContext)
         EpisodeReleaseNotificationPlatform.bindActivity(this)
         com.nuvio.app.features.backup.BackupFilePlatform.bindActivity(this)
+        AppBrandingStorage.bindActivity(this)
+        observeBrandingTaskDescription()
         handleIncomingAppIntent(intent)
 
         setContent {
@@ -198,6 +211,7 @@ open class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        AppBrandingStorage.unbindActivity(this)
         com.nuvio.app.features.backup.BackupFilePlatform.unbindActivity(this)
         EpisodeReleaseNotificationPlatform.unbindActivity(this)
         val receiver = pipRemoteActionReceiver
@@ -337,6 +351,35 @@ open class MainActivity : AppCompatActivity() {
             return true
         }
         return false
+    }
+
+    private fun observeBrandingTaskDescription() {
+        lifecycleScope.launch {
+            AppBrandingRepository.state.collect { branding ->
+                val label = branding.effectiveAppName
+                val customLogoPath = branding.customLogoPath
+                val bitmap = if (!customLogoPath.isNullOrBlank()) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            AppBrandingStorage.readCustomLogoBytes(customLogoPath)?.let { bytes ->
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            }
+                        }.getOrNull()
+                    }
+                } else {
+                    null
+                }
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    val desc = if (bitmap != null) {
+                        ActivityManager.TaskDescription(label, bitmap)
+                    } else {
+                        ActivityManager.TaskDescription(label)
+                    }
+                    setTaskDescription(desc)
+                }
+            }
+        }
     }
 
     private fun handleIncomingAppIntent(intent: Intent?) {

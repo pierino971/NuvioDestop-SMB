@@ -131,7 +131,7 @@ private fun CodeStep(state: PlexSignInState, flow: PlexSignInFlow) {
 
     SheetHeader(
         title = stringResource(Res.string.servers_sign_in_title, "Plex"),
-        subtitle = stringResource(Res.string.plex_sign_in_subtitle),
+        subtitle = brandedStringResource(Res.string.plex_sign_in_subtitle),
     )
     Spacer(modifier = Modifier.height(NuvioTokens.Space.s20))
     when {
@@ -242,7 +242,7 @@ private fun PinStep(state: PlexSignInState, flow: PlexSignInFlow) {
 private fun FailedStep(state: PlexSignInState, flow: PlexSignInFlow) {
     SheetHeader(
         title = stringResource(Res.string.servers_sign_in_title, "Plex"),
-        subtitle = stringResource(Res.string.plex_sign_in_subtitle),
+        subtitle = brandedStringResource(Res.string.plex_sign_in_subtitle),
     )
     ErrorLine(state.error ?: ServerFailure.FAILED)
     Spacer(modifier = Modifier.height(NuvioTokens.Space.s20))

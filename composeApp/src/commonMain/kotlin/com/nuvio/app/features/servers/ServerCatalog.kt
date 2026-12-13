@@ -244,6 +244,17 @@ internal object ServerCatalog {
     suspend fun details(ref: ServerItemRef): ServerItemDetails =
         ServerRepository.call(ref.connectionId) { provider, session -> provider.details(session, ref.itemId) }
 
+    suspend fun details(ref: ServerItemRef, allowColdSmbIndex: Boolean): ServerItemDetails? {
+        if (allowColdSmbIndex) return details(ref)
+        return ServerRepository.call(ref.connectionId) { provider, session ->
+            if (provider is com.nuvio.app.features.servers.smb.SmbProvider) {
+                provider.detailsFromCacheOnly(session, ref.itemId)
+            } else {
+                provider.details(session, ref.itemId)
+            }
+        }
+    }
+
     private fun homeKey(connectionId: String, libraryId: String) = "$HOME_KEY_PREFIX$connectionId:$libraryId"
 
     private const val HOME_KEY_PREFIX = "server:"

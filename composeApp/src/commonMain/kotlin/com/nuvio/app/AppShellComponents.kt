@@ -1,5 +1,7 @@
 package com.nuvio.app
 
+import com.nuvio.app.features.settings.brandedStringResource
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -723,7 +725,7 @@ internal fun AppLoadingContent(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             AppBrandWordmark(
-                contentDescription = stringResource(Res.string.app_brand_name),
+                contentDescription = brandedStringResource(Res.string.app_brand_name),
                 modifier = Modifier
                     .fillMaxWidth(0.48f)
                     .height(44.dp),

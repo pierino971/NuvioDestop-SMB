@@ -1,5 +1,8 @@
 package com.nuvio.app
 
+import android.app.ActivityManager
+import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 
 class AndroidPlatform : Platform {
@@ -13,3 +16,48 @@ internal actual val isDesktop: Boolean = false
 internal actual val isWindows: Boolean = false
 
 internal actual val supportsPosterNavigationMotion: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+internal actual val supportsBackdropBlur: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+internal object AndroidPlatformCapabilities {
+    @Volatile
+    private var initialized: Boolean = false
+
+    @Volatile
+    private var lowRamCached: Boolean = false
+
+    @Volatile
+    private var tvCached: Boolean = false
+
+    fun initialize(context: Context) {
+        val appCtx = context.applicationContext ?: context
+        val am = appCtx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        val totalRamBytes = runCatching {
+            am?.getMemoryInfo(memInfo)
+            memInfo.totalMem
+        }.getOrDefault(0L)
+        val maxHeap = Runtime.getRuntime().maxMemory()
+        val isTv = runCatching {
+            appCtx.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+        }.getOrDefault(false)
+        tvCached = isTv
+        lowRamCached = (am?.isLowRamDevice == true) ||
+            (totalRamBytes in 1L..2_500_000_000L) ||
+            (maxHeap in 1L..256L * 1024L * 1024L)
+        initialized = true
+    }
+
+    val isLowRam: Boolean
+        get() = if (initialized) {
+            lowRamCached
+        } else {
+            val maxHeap = Runtime.getRuntime().maxMemory()
+            maxHeap in 1L..256L * 1024L * 1024L
+        }
+
+    val isLowRamOrTv: Boolean
+        get() = isLowRam || tvCached
+}
+
+internal actual val isLowRamDevice: Boolean
+    get() = AndroidPlatformCapabilities.isLowRam

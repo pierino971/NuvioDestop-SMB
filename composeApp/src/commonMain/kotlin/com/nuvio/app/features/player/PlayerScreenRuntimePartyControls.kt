@@ -1,5 +1,7 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.features.settings.brandedStringResource
+
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
@@ -84,7 +86,7 @@ internal fun PlayerScreenRuntime.rememberPartyControlsState(): PlayerControlPart
     val clipboard = LocalClipboardManager.current
     val party = partyState.party
     val invite = party?.let {
-        stringResource(Res.string.party_invite_message, formatPartyCode(it.code), partyInviteLink(it.code))
+        brandedStringResource(Res.string.party_invite_message, formatPartyCode(it.code), partyInviteLink(it.code))
     }
     val copiedLabel = stringResource(Res.string.party_invite_copied)
     SideEffect {
@@ -110,7 +112,7 @@ internal fun PlayerScreenRuntime.rememberPartyControlsState(): PlayerControlPart
         canStart = canStart,
         startNote = when {
             !available -> stringResource(Res.string.party_unavailable)
-            !canStart -> stringResource(Res.string.party_sign_in_required)
+            !canStart -> brandedStringResource(Res.string.party_sign_in_required)
             else -> ""
         },
         profile = PlayerControlPartyMember(

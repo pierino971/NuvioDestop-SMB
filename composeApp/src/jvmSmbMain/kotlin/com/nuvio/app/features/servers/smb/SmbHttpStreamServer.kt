@@ -1,6 +1,7 @@
 package com.nuvio.app.features.servers.smb
 
 import co.touchlab.kermit.Logger
+import com.nuvio.app.isDesktop
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.Closeable
@@ -43,11 +44,13 @@ internal data class HttpByteRange(
     val length: Long get() = end - start + 1L
 }
 
-internal class SmbHttpStreamServer {
+internal class SmbHttpStreamServer(
+    private val artSourceResolver: ((connectionId: String, relativePath: String) -> Pair<String, SmbRandomAccessSource>?)? = null,
+) {
     private val log = Logger.withTag("SmbHttpStreamServer")
     private val random = SecureRandom()
     private val streams = ConcurrentHashMap<String, SmbRegisteredStream>()
-    private val imageTokenQueue = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    private val artSessionToken: String = generateToken()
     private val started = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private val threadCounter = AtomicInteger(1)
@@ -67,6 +70,16 @@ internal class SmbHttpStreamServer {
             return serverSocket?.localPort ?: error("SMB HTTP stream server is not running")
         }
 
+    fun buildArtUrl(connectionId: String, relativePath: String): String {
+        ensureStarted()
+        return SmbArtworkLink.buildUrl(
+            port = port,
+            connectionId = connectionId,
+            relativePath = relativePath,
+            sessionToken = artSessionToken,
+        )
+    }
+
     fun register(
         connectionId: String,
         fileName: String,
@@ -82,15 +95,6 @@ internal class SmbHttpStreamServer {
             source = source,
         )
         streams[token] = entry
-        if (entry.mimeType.startsWith("image/")) {
-            imageTokenQueue.add(token)
-            while (imageTokenQueue.size > MAX_CACHED_IMAGE_STREAMS) {
-                val evicted = imageTokenQueue.poll() ?: break
-                if (evicted != token) {
-                    streams.remove(evicted)
-                }
-            }
-        }
         val encodedName = URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
         return SmbStreamHandle(
             token = token,
@@ -109,7 +113,6 @@ internal class SmbHttpStreamServer {
     fun shutdown() {
         if (!closed.compareAndSet(false, true)) return
         streams.clear()
-        imageTokenQueue.clear()
         runCatching { serverSocket?.close() }
         serverSocket = null
         acceptThread?.interrupt()
@@ -175,7 +178,8 @@ internal class SmbHttpStreamServer {
             }
 
             val method = parts[0].uppercase(Locale.ROOT)
-            val rawPath = parts[1].substringBefore('?')
+            val rawTarget = parts[1]
+            val rawPath = rawTarget.substringBefore('?')
 
             val headers = mutableMapOf<String, String>()
             var headerCount = 0
@@ -196,8 +200,34 @@ internal class SmbHttpStreamServer {
                 return
             }
 
-            val token = extractToken(rawPath)
-            val stream = token?.let(streams::get)
+            val stream = if (rawPath.startsWith(SmbArtworkLink.PATH_PREFIX)) {
+                val reqToken = SmbArtworkLink.extractQueryParam(rawTarget, "t")
+                if (reqToken != artSessionToken) {
+                    writeError(output, 403, "Forbidden")
+                    return
+                }
+                val parsedArt = SmbArtworkLink.parsePath(rawPath)
+                if (parsedArt == null || !SmbArtworkLink.isArtworkExtension(parsedArt.second)) {
+                    writeError(output, 404, "Not Found")
+                    return
+                }
+                val resolved = artSourceResolver?.invoke(parsedArt.first, parsedArt.second)
+                if (resolved == null) {
+                    writeError(output, 404, "Not Found")
+                    return
+                }
+                val (fileName, source) = resolved
+                SmbRegisteredStream(
+                    token = "",
+                    connectionId = parsedArt.first,
+                    fileName = fileName,
+                    mimeType = mimeTypeFor(fileName),
+                    source = source,
+                )
+            } else {
+                val token = extractToken(rawPath)
+                token?.let(streams::get)
+            }
             if (stream == null) {
                 writeError(output, 404, "Not Found")
                 return
@@ -266,7 +296,12 @@ internal class SmbHttpStreamServer {
                 append("Content-Range: bytes ").append(range.start).append('-').append(range.end)
                     .append('/').append(totalSize).append("\r\n")
             }
-            append("Cache-Control: no-store\r\n")
+            val cacheControl = if (stream.mimeType.startsWith("image/")) {
+                "public, max-age=86400"
+            } else {
+                "no-store"
+            }
+            append("Cache-Control: ").append(cacheControl).append("\r\n")
             append("Connection: close\r\n\r\n")
         }
 
@@ -292,7 +327,13 @@ internal class SmbHttpStreamServer {
                 stream.mimeType.startsWith("image/") ||
                 stream.mimeType.startsWith("text/") ||
                 stream.mimeType.startsWith("application/x-subrip")
-            val maxChunk = if (isSmallOrAsset) SMALL_STREAM_CHUNK_SIZE else STREAM_CHUNK_SIZE
+            val maxChunk = if (isSmallOrAsset) {
+                SMALL_STREAM_CHUNK_SIZE
+            } else if (isDesktop) {
+                DESKTOP_STREAM_CHUNK_SIZE
+            } else {
+                ANDROID_STREAM_CHUNK_SIZE
+            }
             val bufferSize = minOf(contentLength, maxChunk.toLong()).toInt().coerceAtLeast(1)
             val buffer = ByteArray(bufferSize)
             var offset = range.start
@@ -385,11 +426,11 @@ internal class SmbHttpStreamServer {
 
     companion object {
         private const val MAX_WORKER_THREADS = 8
-        private const val MAX_CACHED_IMAGE_STREAMS = 200
         private const val OUTPUT_BUFFER_SIZE = 16 * 1024
         private const val SMALL_STREAM_CHUNK_SIZE = 64 * 1024
         private const val SMALL_ASSET_THRESHOLD_BYTES = 1024L * 1024L
-        private const val STREAM_CHUNK_SIZE = 1024 * 1024
+        private const val DESKTOP_STREAM_CHUNK_SIZE = 1024 * 1024
+        private const val ANDROID_STREAM_CHUNK_SIZE = 256 * 1024
         private const val MAX_HEADER_LINE_LENGTH = 8192
         private const val MAX_HEADER_COUNT = 100
         private const val HEX_CHARS = "0123456789abcdef"

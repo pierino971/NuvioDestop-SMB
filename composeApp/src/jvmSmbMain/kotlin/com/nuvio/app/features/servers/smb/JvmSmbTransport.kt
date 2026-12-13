@@ -17,7 +17,9 @@ import com.hierynomus.smbj.share.DiskShare
 import com.hierynomus.smbj.share.File as SmbFile
 import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
+import com.nuvio.app.features.servers.ServerRepository
 import com.nuvio.app.features.servers.tailscale.TailscaleRepository
+import com.nuvio.app.isDesktop
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,11 +38,15 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class JvmSmbTransport(
-    private val httpServer: SmbHttpStreamServer = SmbHttpStreamServer(),
+    httpServer: SmbHttpStreamServer? = null,
     private val clientFactory: () -> SMBClient = ::createDefaultSmbClient,
     private val discoveryClientFactory: () -> SMBClient = ::createDiscoverySmbClient,
 ) : SmbTransport {
     private val log = Logger.withTag("JvmSmbTransport")
+    private val artTargets = ConcurrentHashMap<String, Pair<SmbLocation, SmbCredentials>>()
+    private val httpServer: SmbHttpStreamServer = httpServer ?: SmbHttpStreamServer(
+        artSourceResolver = ::resolveArtSource,
+    )
 
     private val clientInitialized = AtomicBoolean(false)
 
@@ -194,6 +200,33 @@ internal class JvmSmbTransport(
         )
     }
 
+    override fun buildArtworkUrl(
+        connectionId: String,
+        location: SmbLocation,
+        credentials: SmbCredentials,
+        relativePath: String,
+    ): String? {
+        val normPath = runCatching { normalizeSmbRelativePath(relativePath) }.getOrNull() ?: return null
+        if (normPath.isEmpty() || !SmbArtworkLink.isArtworkExtension(normPath)) return null
+        artTargets[connectionId] = location to credentials
+        return httpServer.buildArtUrl(connectionId, normPath)
+    }
+
+    private fun resolveArtSource(
+        connectionId: String,
+        relativePath: String,
+    ): Pair<String, SmbRandomAccessSource>? {
+        val normPath = runCatching { normalizeSmbRelativePath(relativePath) }.getOrNull() ?: return null
+        if (normPath.isEmpty() || !SmbArtworkLink.isArtworkExtension(normPath)) return null
+        val target = ServerRepository.session(connectionId)?.let { session ->
+            val loc = runCatching { SmbLocation.parse(session.connection.address).location }.getOrNull()
+            val creds = runCatching { SmbCredentials.decode(session.token) }.getOrNull()
+            if (loc != null && creds != null) loc to creds else null
+        } ?: artTargets[connectionId] ?: return null
+        val fileName = normPath.substringAfterLast('/').ifBlank { "poster.jpg" }
+        return fileName to openRandomAccessSource(target.first, target.second, normPath, sizeBytes = null)
+    }
+
     override fun releaseStream(token: String) {
         httpServer.unregister(token)
     }
@@ -238,9 +271,14 @@ internal class JvmSmbTransport(
         if (!currentCoroutineContext().isActive || System.currentTimeMillis() >= deadlineMs) {
             val primary = guestError
             if (primary != null &&
-                (primary.failure == ServerFailure.AUTH_REQUIRED || primary.failure == ServerFailure.FORBIDDEN)
+                (primary.failure == ServerFailure.AUTH_REQUIRED ||
+                    primary.failure == ServerFailure.FORBIDDEN ||
+                    primary.failure == ServerFailure.UNREACHABLE)
             ) {
                 throw primary
+            }
+            if (System.currentTimeMillis() >= deadlineMs && guestShares == null) {
+                throw ServerException(ServerFailure.UNREACHABLE, "Timed out waiting for SMB shares on $host:$port")
             }
             return guestShares.orEmpty()
         }
@@ -343,10 +381,12 @@ internal class JvmSmbTransport(
     }
 
     override fun releaseConnectionStreams(connectionId: String) {
+        artTargets.remove(connectionId)
         httpServer.unregisterConnection(connectionId)
     }
 
     fun shutdown() {
+        artTargets.clear()
         httpServer.shutdown()
         val toClose = synchronized(poolLock) {
             val entries = sharePool.values.toList()
@@ -368,7 +408,21 @@ internal class JvmSmbTransport(
         var attempt = 0
         while (true) {
             if (job?.isCancelled == true) throw CancellationException("SMB operation cancelled")
-            val (pooled, reused) = leasePooledShare(key, location, credentials, job)
+            val (pooled, reused) = try {
+                leasePooledShare(key, location, credentials, job)
+            } catch (error: Throwable) {
+                if (error is CancellationException || job?.isCancelled == true) {
+                    throw (error as? CancellationException ?: CancellationException("SMB operation cancelled"))
+                }
+                val mapped = mapSmbException(error)
+                // Allow 1 retry on initial connection/share-mount timeout so sleeping NAS disks
+                // that spin up right as the first attempt times out connect on the second try.
+                if (attempt == 0 && isTimeoutError(error)) {
+                    attempt++
+                    continue
+                }
+                throw mapped
+            }
             try {
                 return block(pooled.handle.share)
             } catch (error: Throwable) {
@@ -378,7 +432,7 @@ internal class JvmSmbTransport(
                 }
                 val mapped = mapSmbException(error)
                 val preserveOnTimeout = shouldPreserveSharedHandleOnTimeout(error, pooled)
-                if (attempt == 0 && !preserveOnTimeout && (reused && (mapped.failure == ServerFailure.UNREACHABLE || isStaleSessionError(error)) || isStaleSessionError(error))) {
+                if (attempt == 0 && !preserveOnTimeout && (isTimeoutError(error) || isStaleSessionError(error) || (reused && mapped.failure == ServerFailure.UNREACHABLE))) {
                     evictPooledShare(key, pooled)
                     attempt++
                     continue
@@ -761,7 +815,9 @@ internal class JvmSmbTransport(
 
     companion object {
         private const val POOL_IDLE_TTL_MS = 300_000L
-        private const val SHARE_ENUM_TOTAL_TIMEOUT_MS = 12_000L
+        private const val SHARE_ENUM_TOTAL_TIMEOUT_MS = 55_000L
+        private const val DESKTOP_READ_BUFFER_BYTES = 1024 * 1024
+        private const val ANDROID_READ_BUFFER_BYTES = 256 * 1024
         private val AUTH_NT_STATUS_CODES = setOf(
             0xC0000064L, // STATUS_NO_SUCH_USER
             0xC000006AL, // STATUS_WRONG_PASSWORD
@@ -798,9 +854,9 @@ internal class JvmSmbTransport(
                     SMB2Dialect.SMB_2_0_2,
                 )
                 .withMultiProtocolNegotiate(true)
-                .withTimeout(20, TimeUnit.SECONDS)
-                .withSoTimeout(30, TimeUnit.SECONDS)
-                .withReadBufferSize(1024 * 1024)
+                .withTimeout(30, TimeUnit.SECONDS)
+                .withSoTimeout(40, TimeUnit.SECONDS)
+                .withReadBufferSize(if (isDesktop) DESKTOP_READ_BUFFER_BYTES else ANDROID_READ_BUFFER_BYTES)
                 .withDfsEnabled(false)
                 .build()
             return SMBClient(config)
@@ -817,8 +873,9 @@ internal class JvmSmbTransport(
                     SMB2Dialect.SMB_2_0_2,
                 )
                 .withMultiProtocolNegotiate(true)
-                .withTimeout(6, TimeUnit.SECONDS)
-                .withSoTimeout(8, TimeUnit.SECONDS)
+                .withTimeout(30, TimeUnit.SECONDS)
+                .withSoTimeout(35, TimeUnit.SECONDS)
+                .withReadBufferSize(if (isDesktop) DESKTOP_READ_BUFFER_BYTES else ANDROID_READ_BUFFER_BYTES)
                 .withDfsEnabled(false)
                 .build()
             return SMBClient(config)
@@ -851,7 +908,9 @@ internal class JvmSmbTransport(
         }
 
         internal fun isTimeoutError(error: Throwable): Boolean =
-            generateSequence(error) { it.cause }.any { it is TimeoutException }
+            generateSequence(error) { it.cause }.any {
+                it is TimeoutException || it is java.net.SocketTimeoutException
+            }
 
         internal fun shouldPreserveSharedHandleOnTimeout(
             error: Throwable,

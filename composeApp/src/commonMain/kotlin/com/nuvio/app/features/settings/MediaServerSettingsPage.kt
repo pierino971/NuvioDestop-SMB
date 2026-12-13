@@ -83,6 +83,8 @@ import nuvio.composeapp.generated.resources.smb_index_empty
 import nuvio.composeapp.generated.resources.smb_index_enriching
 import nuvio.composeapp.generated.resources.smb_index_scanning
 import nuvio.composeapp.generated.resources.smb_index_summary
+import nuvio.composeapp.generated.resources.smb_force_refresh_artwork
+import nuvio.composeapp.generated.resources.smb_force_refresh_artwork_description
 import nuvio.composeapp.generated.resources.smb_reindex_description
 import nuvio.composeapp.generated.resources.smb_reindex_disabled_browse_only
 import nuvio.composeapp.generated.resources.smb_reindex_done
@@ -408,6 +410,52 @@ private fun MediaServerSettingsBody(
                                 AppDiagnostics.recordError(
                                     "MediaServerSettings",
                                     "SMB reindex failed for ${connection.name}: ${err.message}",
+                                    err,
+                                )
+                                NuvioToastController.show(
+                                    AppDiagnostics.userMessageFor(err, getString(err.serverFailure().message())),
+                                )
+                            } finally {
+                                reindexing = false
+                            }
+                        }
+                    },
+                )
+                SettingsGroupDivider(isTablet = isTablet)
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.smb_force_refresh_artwork),
+                    description = stringResource(Res.string.smb_force_refresh_artwork_description),
+                    icon = Icons.Rounded.Sync,
+                    enabled = connection.enabled && hasIndexedFolders && !isIndexingNow,
+                    isTablet = isTablet,
+                    trailingContent = if (isIndexingNow) {
+                        { NuvioLoadingIndicator(modifier = Modifier.size(tokens.icons.sm)) }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        reindexing = true
+                        scope.launch {
+                            try {
+                                val summary = withContext(Dispatchers.Default) {
+                                    smbProvider.reindex(
+                                        connectionId = connection.id,
+                                        forceRebuildMetadata = true,
+                                        retryMissingMetadata = true,
+                                    )
+                                }
+                                val msg = if (autoAddToSaved) {
+                                    getString(Res.string.smb_reindex_done_saved, summary.movieCount, summary.seriesCount)
+                                } else {
+                                    getString(Res.string.smb_reindex_done, summary.movieCount, summary.seriesCount)
+                                }
+                                NuvioToastController.show(msg)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (err: Throwable) {
+                                AppDiagnostics.recordError(
+                                    "MediaServerSettings",
+                                    "SMB force artwork refresh failed for ${connection.name}: ${err.message}",
                                     err,
                                 )
                                 NuvioToastController.show(

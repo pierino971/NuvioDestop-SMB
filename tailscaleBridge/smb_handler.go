@@ -133,7 +133,7 @@ func (b *Bridge) handleSmbTest(w http.ResponseWriter, r *http.Request) {
 		writeSmbError(w, http.StatusBadRequest, &smbCodedError{failure: "FAILED", message: err.Error()})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	err := b.withMountedShare(ctx, req, func(share *smb2.Share) error {
 		dirPath := resolveShareRelativePath(req.BasePath, "")
@@ -166,7 +166,7 @@ func (b *Bridge) handleSmbList(w http.ResponseWriter, r *http.Request) {
 		writeSmbError(w, http.StatusBadRequest, &smbCodedError{failure: "FAILED", message: err.Error()})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 
 	normRel := strings.Trim(strings.ReplaceAll(strings.TrimSpace(req.RelativePath), "\\", "/"), "/")
@@ -222,7 +222,7 @@ func (b *Bridge) handleSmbReadText(w http.ResponseWriter, r *http.Request) {
 	if maxBytes <= 0 {
 		maxBytes = 256 * 1024
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 
 	fullPath := resolveShareRelativePath(req.BasePath, req.RelativePath)
@@ -262,7 +262,7 @@ func (b *Bridge) handleSmbListShares(w http.ResponseWriter, r *http.Request) {
 		writeSmbError(w, http.StatusBadRequest, &smbCodedError{failure: "FAILED", message: err.Error()})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 
 	listWithReq := func(target smbTargetRequest) ([]smbShareResponse, error) {

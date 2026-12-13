@@ -111,6 +111,49 @@ class SmbStorageSidecarAndTailnetTest {
         }
     }
 
+    @Test
+    fun `nfo cache spills to sidecar and tailnet manifest reads summary counts without decoding full index`() {
+        val tempDir = Files.createTempDirectory("smb-nfo-tailnet-test")
+        try {
+            SmbIndexStorage.initializeForDirectory(tempDir)
+            val connId = "conn-nfo-1"
+            val nfoMap = mapOf(
+                "Movies" to mapOf(
+                    "Movies/Dune/Dune.nfo" to ParsedNfoMetadata(title = "Dune", year = 2021, overview = "Arrakis"),
+                ),
+            )
+            SmbIndexStorage.writeNfoCache(connId, nfoMap, json)
+            val readBack = SmbIndexStorage.readNfoCache(connId, json)
+            assertEquals("Dune", readBack["Movies"]?.get("Movies/Dune/Dune.nfo")?.title)
+
+            // Write summary sidecar with per-library item counts + malformed full JSON that must NOT be decoded
+            val sidecar = SmbIndexSummarySidecar(
+                version = SMB_INDEX_VERSION,
+                indexedAtEpochMs = 1_720_000_000_000L,
+                movieCount = 25,
+                seriesCount = 4,
+                episodeCount = 40,
+                fileCount = 65,
+                libraryIds = listOf("Movies", "TV"),
+                libraryItemCounts = mapOf("Movies" to 25, "TV" to 4),
+            )
+            SmbIndexStorage.writeSummary(connId, sidecar, json)
+            Files.writeString(tempDir.resolve("$connId.json"), "{ corrupted full index must not be read by manifest }")
+
+            val provider = SmbProvider(transport = UnsupportedTestTransport)
+            val meta = assertNotNull(provider.manifestMetadataWithoutDiskDecode(connId))
+            assertEquals(1_720_000_000_000L, meta.first)
+            assertEquals(25, meta.second["Movies"])
+            assertEquals(4, meta.second["TV"])
+
+            // Clearing connection removes NFO sidecar cleanly too
+            SmbIndexStorage.write(connId, null)
+            assertTrue(SmbIndexStorage.readNfoCache(connId, json).isEmpty())
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
     private object UnsupportedTestTransport : SmbTransport {
         override val isSupported: Boolean = false
         override suspend fun testConnection(location: SmbLocation, credentials: SmbCredentials): SmbConnectionCheck =

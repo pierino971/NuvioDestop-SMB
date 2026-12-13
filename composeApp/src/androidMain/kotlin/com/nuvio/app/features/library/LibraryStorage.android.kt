@@ -3,12 +3,14 @@ package com.nuvio.app.features.library
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import android.util.Xml
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.diagnostics.AppDiagnostics
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.encodeToStream
+import org.xmlpull.v1.XmlPullParser
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -135,6 +137,26 @@ internal actual object LibraryStorage {
             }
         }
 
+        val ctx = appContext
+        if (dir != null && ctx != null) {
+            val xmlFile = legacyPrefsFile(ctx)
+            if (xmlFile.isFile && runCatching { xmlFile.length() }.getOrDefault(0L) > MAX_LEGACY_PREFS_BYTES) {
+                streamMigrateOversizedLegacyXmlLocked(xmlFile)
+                val migratedFile = profileFile(dir, profileId)
+                if (migratedFile.isFile) {
+                    return@synchronized runCatching {
+                        BufferedInputStream(FileInputStream(migratedFile), STREAM_BUFFER_BYTES).use { stream ->
+                            LibraryStoragePayloadCodec.json.decodeFromStream(
+                                StoredLibraryPayload.serializer(),
+                                stream,
+                            )
+                        }
+                    }.getOrDefault(StoredLibraryPayload())
+                }
+                return@synchronized StoredLibraryPayload()
+            }
+        }
+
         val legacyRaw = loadAndMigrateLegacyRaw(profileId)?.trim().orEmpty()
         if (legacyRaw.isEmpty()) return@synchronized StoredLibraryPayload()
         val decoded = LibraryStoragePayloadCodec.decode(legacyRaw)
@@ -194,15 +216,10 @@ internal actual object LibraryStorage {
         val xmlFile = legacyPrefsFile(ctx)
         if (!xmlFile.isFile) return null
         // Guard against oversized legacy SharedPreferences XML that would OOM SharedPreferencesImpl-load off-thread.
+        // Instead of deleting user data, stream-migrate every profile directly to profile_X.json via XmlPullParser!
         val xmlBytes = runCatching { xmlFile.length() }.getOrDefault(0L)
         if (xmlBytes > MAX_LEGACY_PREFS_BYTES) {
-            log.w { "Legacy nuvio_library.xml is ${xmlBytes / 1024} KB (exceeds safe limit); deleting directly without loading SharedPreferences" }
-            AppDiagnostics.recordError(
-                "LibraryStorage",
-                "Removed oversized legacy SharedPreferences store (${xmlBytes / 1024} KB) to prevent OOM",
-            )
-            runCatching { xmlFile.delete() }
-            runCatching { File(xmlFile.parentFile, "$preferencesName.xml.bak").delete() }
+            streamMigrateOversizedLegacyXmlLocked(xmlFile)
             return null
         }
         return try {
@@ -210,14 +227,85 @@ internal actual object LibraryStorage {
                 legacyPreferences = it
             }
         } catch (err: Throwable) {
-            log.w(err) { "Failed to open legacy library SharedPreferences; deleting corrupt/oversized legacy XML" }
+            log.w(err) { "Failed to open legacy library SharedPreferences; attempting streaming XML migration" }
             AppDiagnostics.recordError("LibraryStorage", "Failed to open legacy library SharedPreferences", err)
-            deleteLegacyPreferencesLocked(ctx)
+            if (!streamMigrateOversizedLegacyXmlLocked(xmlFile)) {
+                deleteLegacyPreferencesLocked(ctx)
+            }
             null
         }
     }
 
+    /**
+     * Stream-parses an oversized legacy `nuvio_library.xml` using [XmlPullParser] directly from
+     * [FileInputStream] without ever touching `SharedPreferencesImpl` (which loads the full DOM
+     * into memory and pins it forever in `sSharedPrefsCache`). Migrates each `library_payload_<id>`
+     * entry to `profile_<id>.json` one at a time, and deletes the legacy XML only after all found
+     * profiles have been safely persisted.
+     */
+    private fun streamMigrateOversizedLegacyXmlLocked(xmlFile: File): Boolean {
+        val dir = rootDir ?: return false
+        var migratedProfiles = 0
+        var sawWriteFailure = false
+        try {
+            BufferedInputStream(FileInputStream(xmlFile), STREAM_BUFFER_BYTES).use { stream ->
+                val parser = Xml.newPullParser()
+                parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+                parser.setInput(stream, "UTF-8")
+                var event = parser.eventType
+                while (event != XmlPullParser.END_DOCUMENT) {
+                    if (event == XmlPullParser.START_TAG && parser.name == "string") {
+                        val nameAttr = parser.getAttributeValue(null, "name").orEmpty()
+                        if (nameAttr.startsWith("library_payload_")) {
+                            val profileId = nameAttr.removePrefix("library_payload_").toIntOrNull()
+                            val rawText = runCatching { parser.nextText() }.getOrNull()?.trim().orEmpty()
+                            if (profileId != null && rawText.isNotEmpty()) {
+                                val targetFile = profileFile(dir, profileId)
+                                if (!targetFile.isFile) {
+                                    val decoded = LibraryStoragePayloadCodec.decode(rawText)
+                                    if (writeStoredPayloadLocked(dir, profileId, decoded)) {
+                                        migratedProfiles++
+                                    } else {
+                                        sawWriteFailure = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    event = parser.next()
+                }
+            }
+            if (!sawWriteFailure) {
+                log.i { "Stream-migrated $migratedProfiles profile(s) from oversized legacy nuvio_library.xml (${xmlFile.length() / 1024} KB)" }
+                runCatching { xmlFile.delete() }
+                runCatching { File(xmlFile.parentFile, "$preferencesName.xml.bak").delete() }
+                return true
+            }
+        } catch (oom: OutOfMemoryError) {
+            // Preserve the legacy XML so no user data is lost on transient memory pressure.
+            log.e(oom) { "OutOfMemoryError stream-migrating legacy nuvio_library.xml (${xmlFile.length() / 1024} KB); preserving file" }
+            AppDiagnostics.recordError("LibraryStorage", "OOM stream-migrating legacy library XML", oom)
+        } catch (err: Throwable) {
+            log.w(err) { "Failed stream-migrating legacy nuvio_library.xml" }
+            AppDiagnostics.recordError("LibraryStorage", "Failed stream-migrating legacy library XML", err)
+        }
+        return false
+    }
+
     private fun loadAndMigrateLegacyRaw(profileId: Int): String? {
+        val dir = rootDir
+        val ctx = appContext
+        if (ctx != null && dir != null) {
+            val xmlFile = legacyPrefsFile(ctx)
+            if (xmlFile.isFile && runCatching { xmlFile.length() }.getOrDefault(0L) > MAX_LEGACY_PREFS_BYTES) {
+                streamMigrateOversizedLegacyXmlLocked(xmlFile)
+                val migratedFile = profileFile(dir, profileId)
+                if (migratedFile.isFile) {
+                    return runCatching { migratedFile.readText(Charsets.UTF_8) }.getOrNull()
+                }
+                return null
+            }
+        }
         val prefs = openLegacyPreferencesIfPresent() ?: return null
         val key = payloadKey(profileId)
         return try {
@@ -225,7 +313,6 @@ internal actual object LibraryStorage {
             prefs.getString(key, null)
         } catch (err: Throwable) {
             log.w(err) { "Failed to read legacy library SharedPreferences for profile $profileId; removing broken legacy store" }
-            val ctx = appContext
             if (ctx != null) {
                 deleteLegacyPreferencesLocked(ctx)
             } else {

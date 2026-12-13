@@ -43,8 +43,16 @@ internal fun RootTabHost(
     key(profileId) {
         val tabStateHolder = rememberSaveableStateHolder()
         val visitedTabs = remember { mutableSetOf<AppScreenTab>() }
-        val displayedTabs = remember(selectedTab) { (visitedTabs + selectedTab).toList() }
-        SideEffect { visitedTabs += selectedTab }
+        val displayedTabs = if (isLowRamDevice) {
+            listOf(selectedTab)
+        } else {
+            remember(selectedTab) { (visitedTabs + selectedTab).toList() }
+        }
+        SideEffect {
+            if (!isLowRamDevice) {
+                visitedTabs += selectedTab
+            }
+        }
 
         Layout(
             modifier = modifier.fillMaxSize(),

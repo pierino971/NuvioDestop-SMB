@@ -1,5 +1,7 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.features.settings.brandedStringResource
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -358,7 +360,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         pipLabel = stringResource(Res.string.compose_player_picture_in_picture),
         pipPlaceholderTitle = stringResource(Res.string.compose_player_pip_placeholder_title),
         pipRestoreLabel = stringResource(Res.string.compose_player_pip_restore),
-        pipWindowTitle = stringResource(Res.string.compose_player_pip_window_title),
+        pipWindowTitle = brandedStringResource(Res.string.compose_player_pip_window_title),
         playbackErrorTitle = stringResource(Res.string.compose_player_playback_error),
         playbackErrorMessage = errorMessage.orEmpty(),
         playbackErrorActionLabel = stringResource(Res.string.compose_player_go_back),
@@ -383,7 +385,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         submitIntroCaptureLabel = stringResource(Res.string.submit_intro_capture_button),
         submitIntroSubmitLabel = stringResource(Res.string.submit_intro_button_submit),
         p2pConsentTitle = stringResource(Res.string.p2p_consent_title),
-        p2pConsentBody = stringResource(Res.string.p2p_consent_body),
+        p2pConsentBody = brandedStringResource(Res.string.p2p_consent_body),
         p2pConsentEnableLabel = stringResource(Res.string.p2p_consent_enable),
         p2pConsentCancelLabel = stringResource(Res.string.p2p_consent_cancel),
         speedPanelTitle = stringResource(Res.string.compose_player_playback_speed),

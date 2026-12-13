@@ -236,7 +236,7 @@ private fun BackupTransferSettingsBody(
                             NuvioBackupCodec.decode(result.content)
                         }
                         if (decoded == null) {
-                            val msg = getString(Res.string.backup_invalid_file)
+                            val msg = getBrandedString(Res.string.backup_invalid_file)
                             errorMessage = msg
                             NuvioToastController.show(msg)
                         } else {
