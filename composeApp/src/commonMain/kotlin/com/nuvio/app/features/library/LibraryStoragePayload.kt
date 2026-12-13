@@ -24,7 +24,8 @@ internal object LibraryStoragePayloadCodec {
     fun decode(payload: String): StoredLibraryPayload =
         try {
             json.decodeFromString<StoredLibraryPayload>(payload)
-        } catch (_: Throwable) {
+        } catch (err: Throwable) {
+            if (err is Error) throw err
             StoredLibraryPayload()
         }
 

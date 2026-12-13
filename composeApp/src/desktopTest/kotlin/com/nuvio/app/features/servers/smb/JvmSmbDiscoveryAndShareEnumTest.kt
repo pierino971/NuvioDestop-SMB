@@ -419,6 +419,82 @@ class JvmSmbDiscoveryAndShareEnumTest {
         assertTrue(threwTimeout, "Expired share enumeration deadline must throw TimeoutException instead of emptyList()")
     }
 
+    @Test
+    fun mapSmbExceptionPreservesTimeoutCauseAndRetriesInitialSleepingDiskTimeout() = runBlocking {
+        // 1. mapSmbException MUST preserve the underlying timeout cause so withShare/listShares retry logic detects it
+        val mappedSockTimeout = JvmSmbTransport.mapSmbException(java.net.SocketTimeoutException("disk spinning up"))
+        assertEquals(com.nuvio.app.features.servers.ServerFailure.UNREACHABLE, mappedSockTimeout.failure)
+        assertTrue(
+            JvmSmbTransport.isTimeoutError(mappedSockTimeout),
+            "mapSmbException must preserve SocketTimeoutException in cause chain",
+        )
+        val mappedTimeout = JvmSmbTransport.mapSmbException(java.util.concurrent.TimeoutException("SMB2 timeout"))
+        assertEquals(com.nuvio.app.features.servers.ServerFailure.UNREACHABLE, mappedTimeout.failure)
+        assertTrue(
+            JvmSmbTransport.isTimeoutError(mappedTimeout),
+            "mapSmbException must preserve TimeoutException in cause chain",
+        )
+
+        // 2. withShare (via testConnection) must retry ONCE when initial connect throws SocketTimeoutException
+        var pooledConnectAttempts = 0
+        val pooledFactory = {
+            object : com.hierynomus.smbj.SMBClient() {
+                override fun connect(hostname: String, port: Int): com.hierynomus.smbj.connection.Connection {
+                    pooledConnectAttempts++
+                    if (pooledConnectAttempts == 1) {
+                        throw java.net.SocketTimeoutException("Sleeping NAS initial connect timeout")
+                    }
+                    throw com.nuvio.app.features.servers.ServerException(
+                        com.nuvio.app.features.servers.ServerFailure.FORBIDDEN,
+                        "Reached second attempt cleanly",
+                    )
+                }
+            }
+        }
+        var discoveryConnectAttempts = 0
+        val discoveryFactory = {
+            object : com.hierynomus.smbj.SMBClient() {
+                override fun connect(hostname: String, port: Int): com.hierynomus.smbj.connection.Connection {
+                    discoveryConnectAttempts++
+                    if (discoveryConnectAttempts == 1) {
+                        throw java.net.SocketTimeoutException("Sleeping NAS share enum timeout")
+                    }
+                    throw com.nuvio.app.features.servers.ServerException(
+                        com.nuvio.app.features.servers.ServerFailure.FORBIDDEN,
+                        "Reached second discovery attempt cleanly",
+                    )
+                }
+            }
+        }
+        val transport = JvmSmbTransport(
+            clientFactory = pooledFactory,
+            discoveryClientFactory = discoveryFactory,
+        )
+        try {
+            val location = SmbLocation.parse("smb://192.168.1.50/Media").location
+            val creds = SmbCredentials.fromInputs("user", "pass", "", guest = false)
+            var testConnErr: com.nuvio.app.features.servers.ServerException? = null
+            try {
+                transport.testConnection(location, creds)
+            } catch (err: com.nuvio.app.features.servers.ServerException) {
+                testConnErr = err
+            }
+            assertEquals(2, pooledConnectAttempts, "withShare must retry once after initial SocketTimeoutException")
+            assertEquals(com.nuvio.app.features.servers.ServerFailure.FORBIDDEN, testConnErr?.failure)
+
+            var listSharesErr: com.nuvio.app.features.servers.ServerException? = null
+            try {
+                transport.listShares("192.168.1.50", 445, creds)
+            } catch (err: com.nuvio.app.features.servers.ServerException) {
+                listSharesErr = err
+            }
+            assertEquals(2, discoveryConnectAttempts, "listShares must retry once after initial SocketTimeoutException while budget remains")
+            assertEquals(com.nuvio.app.features.servers.ServerFailure.FORBIDDEN, listSharesErr?.failure)
+        } finally {
+            transport.shutdown()
+        }
+    }
+
     private fun writeDnsName(out: ByteArrayOutputStream, labels: List<String>) {
         for (label in labels) {
             val bytes = label.encodeToByteArray()

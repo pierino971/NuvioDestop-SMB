@@ -256,6 +256,177 @@ class SmbMilestone1ReliabilityTest {
     }
 
     @Test
+    fun indexerForceRefreshRebuildsStaleMetadataAndPreservesFallbackOnTransientFailure() = runTest {
+        val now = 1_750_000_000_000L
+        val transport = FakeArtTransport(
+            linkedMapOf(
+                "Movies/Inception (2010)/Inception.2010.mkv" to FakeArtTransport.FakeEntry(),
+            ),
+        )
+        var mode = "stale"
+        var tmdbCalls = 0
+        val enricher = SmbMetadataEnricher(
+            apiKeyProvider = { "test-key" },
+            httpRawGet = { url ->
+                tmdbCalls++
+                when (mode) {
+                    "offline" -> SmbHttpResponse(status = 503, body = "unavailable")
+                    "stale" -> if ("/search/movie" in url) {
+                        SmbHttpResponse(
+                            status = 200,
+                            body = """{"results":[{"id":100,"title":"Inception","release_date":"2010-07-16","popularity":10.0}]}""",
+                        )
+                    } else {
+                        SmbHttpResponse(
+                            status = 200,
+                            body = """{"id":100,"title":"Wrong Match","release_date":"2010-07-16","poster_path":"/old-poster.jpg"}""",
+                        )
+                    }
+                    else -> if ("/search/movie" in url) {
+                        SmbHttpResponse(
+                            status = 200,
+                            body = """{"results":[{"id":27205,"title":"Inception","release_date":"2010-07-16","popularity":100.0}]}""",
+                        )
+                    } else {
+                        SmbHttpResponse(
+                            status = 200,
+                            body = """{"id":27205,"title":"Inception","release_date":"2010-07-16","poster_path":"/fresh-poster.jpg"}""",
+                        )
+                    }
+                }
+            },
+        )
+        val indexer = SmbIndexer(transport = transport, enricher = enricher, nowMs = { now })
+        val location = SmbLocation.parse("smb://192.168.1.50/Media").location
+        val creds = SmbCredentials.fromInputs("", "", "", guest = true)
+        val lib = ServerLibrary(id = "Movies", name = "Movies", kind = ServerMediaKind.MOVIE)
+
+        val initial = indexer.indexLibrary("conn-1", location, creds, lib, previous = null)
+        assertEquals("Wrong Match", initial.movies.single().metadata.title)
+        assertEquals("https://image.tmdb.org/t/p/w500/old-poster.jpg", initial.movies.single().metadata.posterUrl)
+
+        // Force rebuild while TMDB is offline must NOT wipe existing cover/metadata
+        mode = "offline"
+        val offlineRetry = indexer.indexLibrary(
+            connectionId = "conn-1",
+            location = location,
+            credentials = creds,
+            library = lib,
+            previous = initial,
+            forceRefresh = true,
+            forceRebuildMetadata = true,
+        )
+        assertEquals("https://image.tmdb.org/t/p/w500/old-poster.jpg", offlineRetry.movies.single().metadata.posterUrl)
+
+        // Force rebuild once TMDB is healthy must overwrite stale metadata even with retryNegativeCache = false
+        mode = "fresh"
+        val callsBeforeForce = tmdbCalls
+        val rebuilt = indexer.indexLibrary(
+            connectionId = "conn-1",
+            location = location,
+            credentials = creds,
+            library = lib,
+            previous = offlineRetry,
+            forceRefresh = true,
+            retryNegativeCache = false,
+            forceRebuildMetadata = true,
+        )
+        assertTrue(tmdbCalls > callsBeforeForce, "forceRebuildMetadata = true must re-query TMDB even for already-enriched items")
+        assertEquals("Inception", rebuilt.movies.single().metadata.title)
+        assertEquals("https://image.tmdb.org/t/p/w500/fresh-poster.jpg", rebuilt.movies.single().metadata.posterUrl)
+        assertEquals(27205, rebuilt.movies.single().externalIds.tmdb)
+    }
+
+    @Test
+    fun indexerRetryNegativeCacheHitsFastPathWhenAllItemsHaveCoversAndRetriesOnlyMissingOnes() = runTest {
+        val now = 1_750_000_000_000L
+        val files = linkedMapOf(
+            "Movies/Matrix (1999)/The.Matrix.1999.mkv" to FakeArtTransport.FakeEntry(),
+            "Movies/HomeVideo (2020)/HomeVideo.2020.mkv" to FakeArtTransport.FakeEntry(),
+            "Movies/HomeVideo (2020)/poster.jpg" to FakeArtTransport.FakeEntry(size = 10_000L),
+        )
+        val transport = FakeArtTransport(files)
+        var tmdbCalls = 0
+        var allowNoCoverFetch = false
+        val enricher = SmbMetadataEnricher(
+            apiKeyProvider = { "test-key" },
+            httpRawGet = { url ->
+                tmdbCalls++
+                when {
+                    "Matrix" in url && "/search/movie" in url -> SmbHttpResponse(
+                        status = 200,
+                        body = """{"results":[{"id":603,"title":"The Matrix","release_date":"1999-03-31","popularity":99.0}]}""",
+                    )
+                    "/movie/603" in url -> SmbHttpResponse(
+                        status = 200,
+                        body = """{"id":603,"title":"The Matrix","release_date":"1999-03-31","poster_path":"/matrix.jpg"}""",
+                    )
+                    "HomeVideo" in url && "/search/movie" in url -> SmbHttpResponse(
+                        status = 200,
+                        body = """{"results":[{"id":999,"title":"HomeVideo","release_date":"2020-01-01","popularity":10.0}]}""",
+                    )
+                    "/movie/999" in url -> SmbHttpResponse(
+                        status = 200,
+                        body = """{"id":999,"title":"HomeVideo","release_date":"2020-01-01","poster_path":null}""",
+                    )
+                    "MissingCover" in url && "/search/movie" in url -> if (!allowNoCoverFetch) {
+                        SmbHttpResponse(status = 200, body = """{"results":[]}""")
+                    } else {
+                        SmbHttpResponse(
+                            status = 200,
+                            body = """{"results":[{"id":777,"title":"MissingCover","release_date":"2022-01-01","popularity":50.0}]}""",
+                        )
+                    }
+                    "/movie/777" in url -> SmbHttpResponse(
+                        status = 200,
+                        body = """{"id":777,"title":"MissingCover","release_date":"2022-01-01","poster_path":"/recovered.jpg"}""",
+                    )
+                    else -> SmbHttpResponse(status = 404, body = "{}")
+                }
+            },
+        )
+        val indexer = SmbIndexer(transport = transport, enricher = enricher, nowMs = { now })
+        val location = SmbLocation.parse("smb://192.168.1.50/Media").location
+        val creds = SmbCredentials.fromInputs("", "", "", guest = true)
+        val lib = ServerLibrary(id = "Movies", name = "Movies", kind = ServerMediaKind.MOVIE)
+
+        // 1. Initial scan enriches Matrix (TMDB poster) + HomeVideo (enriched with local poster.jpg)
+        val first = indexer.indexLibrary("conn-1", location, creds, lib, previous = null)
+        assertEquals(2, first.movies.size)
+
+        // 2. Manual Update All (retryNegativeCache = true) when all items already have covers hits fast-path: 0 TMDB calls!
+        val callsBeforeFastPath = tmdbCalls
+        val fastPath = indexer.indexLibrary("conn-1", location, creds, lib, previous = first, retryNegativeCache = true)
+        assertEquals(callsBeforeFastPath, tmdbCalls, "retryNegativeCache = true must still hit fast-path when all items have covers")
+        assertEquals(2, fastPath.movies.size)
+
+        // 3. Add MissingCover that initially hits negative cache, then recovers on manual Update All (retryNegativeCache = true)
+        files["Movies/MissingCover (2022)/MissingCover.2022.mkv"] = FakeArtTransport.FakeEntry()
+        val withNegCached = indexer.indexLibrary("conn-1", location, creds, lib, previous = fastPath)
+        val negItem = withNegCached.movies.first { it.parsedTitle == "MissingCover" }
+        assertNull(negItem.metadata.posterUrl)
+        assertNotNull(negItem.metadata.tmdbLastAttemptEpochMs)
+
+        allowNoCoverFetch = true
+        val callsBeforeRetry = tmdbCalls
+        val recovered = indexer.indexLibrary(
+            connectionId = "conn-1",
+            location = location,
+            credentials = creds,
+            library = lib,
+            previous = withNegCached,
+            forceRefresh = false,
+            retryNegativeCache = true,
+        )
+        assertEquals(
+            "https://image.tmdb.org/t/p/w500/recovered.jpg",
+            recovered.movies.first { it.parsedTitle == "MissingCover" }.metadata.posterUrl,
+        )
+        // Must ONLY query TMDB for MissingCover (search + detail = 2 calls), NOT re-query Matrix or HomeVideo!
+        assertEquals(callsBeforeRetry + 2, tmdbCalls, "Manual Update All must retry only the missing-cover item")
+    }
+
+    @Test
     fun statelessArtworkUrlsServeOver500LocalPostersWithoutEvictionAndNormalizeEphemeralUrl() = runTest {
         val files = linkedMapOf<String, FakeArtTransport.FakeEntry>()
         for (i in 0 until 520) {

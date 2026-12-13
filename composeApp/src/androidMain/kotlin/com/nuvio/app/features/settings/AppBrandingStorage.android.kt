@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.lang.ref.WeakReference
@@ -27,6 +28,7 @@ internal actual object AppBrandingStorage {
     private const val KEY_LOGO_MODE = "logo_mode"
     private const val KEY_LOGO_VERSION = "logo_version"
     private const val MAX_LOGO_DIMENSION_PX = 512
+    private const val MAX_LOGO_FILE_BYTES = 10 * 1024 * 1024
 
     private sealed interface PickerOutcome {
         data class Picked(val uri: Uri) : PickerOutcome
@@ -234,11 +236,33 @@ internal actual object AppBrandingStorage {
                 "System file picker is unavailable on this device. Use Image URL instead.",
             )
         }
+        var tooLarge = false
         val rawBytes = withContext(Dispatchers.IO) {
             runCatching {
-                ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ctx.contentResolver.openInputStream(uri)?.use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_LOGO_FILE_BYTES) {
+                            tooLarge = true
+                            return@use null
+                        }
+                        out.write(buf, 0, read)
+                    }
+                    out.toByteArray()
+                }
             }.getOrNull()
-        } ?: return AppBrandingLogoImportResult.Error("Unable to read selected image file.")
+        }
+        if (tooLarge) {
+            return AppBrandingLogoImportResult.Error("Selected image is too large (maximum 10 MB).")
+        }
+        if (rawBytes == null) {
+            return AppBrandingLogoImportResult.Error("Unable to read selected image file.")
+        }
         return saveCustomLogoBytes(rawBytes)
     }
 }

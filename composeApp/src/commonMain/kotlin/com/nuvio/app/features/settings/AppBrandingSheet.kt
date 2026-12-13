@@ -306,6 +306,31 @@ internal fun AppBrandingSheet(
                     }
                 }
 
+                fun submitImageUrl() {
+                    if (busyImporting || imageUrlInput.isBlank()) return
+                    statusError = null
+                    busyImporting = true
+                    val targetUrl = imageUrlInput
+                    scope.launch {
+                        try {
+                            when (val res = AppBrandingRepository.importCustomLogoFromUrl(targetUrl)) {
+                                is AppBrandingLogoImportResult.Success -> {
+                                    imageUrlInput = ""
+                                    NuvioToastController.show(
+                                        getString(Res.string.settings_appearance_branding_logo_imported),
+                                    )
+                                }
+                                AppBrandingLogoImportResult.Cancelled -> Unit
+                                is AppBrandingLogoImportResult.Error -> {
+                                    statusError = res.message
+                                }
+                            }
+                        } finally {
+                            busyImporting = false
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = imageUrlInput,
                     onValueChange = {
@@ -321,33 +346,12 @@ internal fun AppBrandingSheet(
                         keyboardType = KeyboardType.Uri,
                         imeAction = ImeAction.Done,
                     ),
+                    keyboardActions = KeyboardActions(onDone = { submitImageUrl() }),
                     shape = tokens.shapes.button,
                 )
                 OutlinedButton(
                     enabled = !busyImporting && imageUrlInput.isNotBlank(),
-                    onClick = {
-                        statusError = null
-                        busyImporting = true
-                        val targetUrl = imageUrlInput
-                        scope.launch {
-                            try {
-                                when (val res = AppBrandingRepository.importCustomLogoFromUrl(targetUrl)) {
-                                    is AppBrandingLogoImportResult.Success -> {
-                                        imageUrlInput = ""
-                                        NuvioToastController.show(
-                                            getString(Res.string.settings_appearance_branding_logo_imported),
-                                        )
-                                    }
-                                    AppBrandingLogoImportResult.Cancelled -> Unit
-                                    is AppBrandingLogoImportResult.Error -> {
-                                        statusError = res.message
-                                    }
-                                }
-                            } finally {
-                                busyImporting = false
-                            }
-                        }
-                    },
+                    onClick = ::submitImageUrl,
                     modifier = Modifier
                         .fillMaxWidth()
                         .nuvioFocusBorder(tokens.shapes.button, borderWidth = 2.dp),

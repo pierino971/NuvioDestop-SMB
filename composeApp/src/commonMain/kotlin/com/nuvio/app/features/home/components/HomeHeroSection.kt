@@ -347,7 +347,8 @@ private fun HeroContentLayers(
 
     layerPages.forEach { page ->
         val item = items[page % items.size]
-        key(item.stableKey()) {
+        val layerKey: Any = if (items.size >= 3) item.stableKey() else "${item.stableKey()}:${page % 3}"
+        key(layerKey) {
             Box(
                 modifier = Modifier.graphicsLayer {
                     val pageOffset = heroPageOffset(pagerState, page)

@@ -322,6 +322,33 @@ internal class JvmSmbTransport(
         auth: AuthenticationContext,
         deadlineMs: Long,
     ): List<SmbDiscoveredShare> {
+        var attempt = 0
+        while (true) {
+            try {
+                return listSharesWithAuthOnce(host, port, auth, deadlineMs)
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                val remainingMs = deadlineMs - System.currentTimeMillis()
+                if (attempt == 0 &&
+                    isTimeoutError(error) &&
+                    currentCoroutineContext().isActive &&
+                    remainingMs >= SHARE_ENUM_RETRY_MIN_REMAINING_MS
+                ) {
+                    log.d { "SMB share enumeration timed out on $host:$port (${remainingMs}ms remaining); retrying once for waking disk" }
+                    attempt++
+                    continue
+                }
+                throw error
+            }
+        }
+    }
+
+    private suspend fun listSharesWithAuthOnce(
+        host: String,
+        port: Int,
+        auth: AuthenticationContext,
+        deadlineMs: Long,
+    ): List<SmbDiscoveredShare> {
         val ephemeralClient = newDiscoveryClient()
         val cancelled = AtomicBoolean(false)
         val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
@@ -704,7 +731,16 @@ internal class JvmSmbTransport(
             fun openFileOnPooledShare(): Pair<PooledShare, SmbFile> {
                 var attempt = 0
                 while (true) {
-                    val (pooled, reused) = leasePooledShare(key, location, credentials)
+                    val (pooled, reused) = try {
+                        leasePooledShare(key, location, credentials)
+                    } catch (error: Throwable) {
+                        val mapped = mapSmbException(error)
+                        if (attempt == 0 && isTimeoutError(error)) {
+                            attempt++
+                            continue
+                        }
+                        throw mapped
+                    }
                     val file: SmbFile = try {
                         pooled.handle.share.openFile(
                             smbPath,
@@ -716,7 +752,7 @@ internal class JvmSmbTransport(
                         )
                     } catch (error: Throwable) {
                         val mapped = mapSmbException(error)
-                        if (attempt == 0 && (reused && (mapped.failure == ServerFailure.UNREACHABLE || isStaleSessionError(error)) || isStaleSessionError(error))) {
+                        if (attempt == 0 && (isTimeoutError(error) || isStaleSessionError(error) || (reused && mapped.failure == ServerFailure.UNREACHABLE))) {
                             evictPooledShare(key, pooled)
                             releasePooledShare(pooled)
                             attempt++
@@ -816,6 +852,7 @@ internal class JvmSmbTransport(
     companion object {
         private const val POOL_IDLE_TTL_MS = 300_000L
         private const val SHARE_ENUM_TOTAL_TIMEOUT_MS = 55_000L
+        private const val SHARE_ENUM_RETRY_MIN_REMAINING_MS = 8_000L
         private const val DESKTOP_READ_BUFFER_BYTES = 1024 * 1024
         private const val ANDROID_READ_BUFFER_BYTES = 256 * 1024
         private val AUTH_NT_STATUS_CODES = setOf(
@@ -943,12 +980,12 @@ internal class JvmSmbTransport(
 
                     else -> ServerFailure.FAILED
                 }
-                return ServerException(failure, smbErr.message)
+                return ServerException(failure, smbErr.message, cause = error)
             }
             if (chain.any { it is IOException || it is TimeoutException || it is UnresolvedAddressException }) {
-                return ServerException(ServerFailure.UNREACHABLE, error.message)
+                return ServerException(ServerFailure.UNREACHABLE, error.message, cause = error)
             }
-            return ServerException(ServerFailure.FAILED, error.message)
+            return ServerException(ServerFailure.FAILED, error.message, cause = error)
         }
     }
 }

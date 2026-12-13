@@ -43,7 +43,7 @@ internal suspend fun updateAllLibrarySources(
     refreshServerLibraries: suspend (String) -> Unit = { ServerRepository.refreshLibraries(it) },
     reindexSmb: suspend (String) -> Unit = { connectionId ->
         val smb = (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
-        smb.reindex(connectionId)
+        smb.reindex(connectionId, retryMissingMetadata = true)
     },
     notifyServersUpdated: () -> Unit = { ServerRepository.notifyIndexUpdated() },
 ): LibraryUpdateAllResult {

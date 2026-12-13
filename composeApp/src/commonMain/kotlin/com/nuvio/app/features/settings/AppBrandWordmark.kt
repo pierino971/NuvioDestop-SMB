@@ -53,28 +53,41 @@ internal fun AppBrandWordmark(
     }.collectAsStateWithLifecycle()
 
     val logoPath = brandingState.customLogoPath
-    val logoKey = if (!logoPath.isNullOrBlank()) "$logoPath#${brandingState.logoVersion}" else null
-    val customBitmap by produceState(
-        initialValue = logoKey?.let(CustomBrandLogoCache::get),
+    val wantsCustomImage = !logoPath.isNullOrBlank() &&
+        (brandingState.logoMode == AppBrandingLogoMode.AUTO || brandingState.logoMode == AppBrandingLogoMode.CUSTOM_IMAGE)
+    val logoKey = if (wantsCustomImage) "$logoPath#${brandingState.logoVersion}" else null
+    val logoLoadState by produceState<CustomLogoLoadState>(
+        initialValue = when {
+            logoKey == null -> CustomLogoLoadState.None
+            else -> CustomBrandLogoCache[logoKey]?.let(CustomLogoLoadState::Loaded) ?: CustomLogoLoadState.Loading
+        },
         key1 = logoKey,
     ) {
         value = if (logoKey != null && logoPath != null) {
-            CustomBrandLogoCache.load(logoKey, logoPath)
+            CustomBrandLogoCache.load(logoKey, logoPath)?.let(CustomLogoLoadState::Loaded)
+                ?: CustomLogoLoadState.Failed
         } else {
-            null
+            CustomLogoLoadState.None
         }
     }
 
+    // Never flash the default Nuvio PNG or fallback text on Frame 1 while a configured custom
+    // starting logo PNG is being decoded off-thread (~2-5 ms).
+    if (wantsCustomImage && logoLoadState is CustomLogoLoadState.Loading) {
+        Box(modifier = modifier)
+        return
+    }
+
+    val loadedBitmap = (logoLoadState as? CustomLogoLoadState.Loaded)?.bitmap
     val effectiveMode = resolveEffectiveWordmarkMode(
         state = brandingState,
-        customLogoAvailable = customBitmap != null,
+        customLogoAvailable = loadedBitmap != null,
     )
 
     when (effectiveMode) {
         EffectiveBrandWordmarkMode.CUSTOM_IMAGE -> {
-            val loaded = customBitmap
-            if (loaded != null) {
-                val painter = remember(loaded) { BitmapPainter(loaded) }
+            if (loadedBitmap != null) {
+                val painter = remember(loadedBitmap) { BitmapPainter(loadedBitmap) }
                 Image(
                     painter = painter,
                     contentDescription = contentDescription ?: brandingState.effectiveAppName,
@@ -171,14 +184,33 @@ internal fun PreloadAppBrandWordmark() {
     }.collectAsStateWithLifecycle()
     val resource = rememberAppBrandWordmarkResource(icon = null)
     val environment = rememberResourceEnvironment()
-    LaunchedEffect(resource, environment, brandingState.customLogoPath, brandingState.logoVersion) {
+    LaunchedEffect(
+        resource,
+        environment,
+        brandingState.customLogoPath,
+        brandingState.logoMode,
+        brandingState.logoVersion,
+    ) {
         val customPath = brandingState.customLogoPath
-        if (!customPath.isNullOrBlank()) {
+        val wantsCustom = !customPath.isNullOrBlank() &&
+            (brandingState.logoMode == AppBrandingLogoMode.AUTO || brandingState.logoMode == AppBrandingLogoMode.CUSTOM_IMAGE)
+        if (wantsCustom && customPath != null) {
             CustomBrandLogoCache.load("$customPath#${brandingState.logoVersion}", customPath)
         } else {
             AppBrandWordmarkCache.load(resource, environment)
         }
     }
+}
+
+internal fun clearCustomBrandLogoCache() {
+    CustomBrandLogoCache.clear()
+}
+
+private sealed interface CustomLogoLoadState {
+    data object None : CustomLogoLoadState
+    data object Loading : CustomLogoLoadState
+    data class Loaded(val bitmap: ImageBitmap) : CustomLogoLoadState
+    data object Failed : CustomLogoLoadState
 }
 
 @Composable
@@ -194,6 +226,10 @@ private object CustomBrandLogoCache {
     private val cached = MutableStateFlow<Pair<String, ImageBitmap>?>(null)
 
     operator fun get(key: String): ImageBitmap? = cached.value?.takeIf { it.first == key }?.second
+
+    fun clear() {
+        cached.value = null
+    }
 
     suspend fun load(key: String, path: String): ImageBitmap? {
         get(key)?.let { return it }

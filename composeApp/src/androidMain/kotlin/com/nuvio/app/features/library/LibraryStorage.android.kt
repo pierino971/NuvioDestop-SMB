@@ -3,14 +3,12 @@ package com.nuvio.app.features.library
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
-import android.util.Xml
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.diagnostics.AppDiagnostics
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.encodeToStream
-import org.xmlpull.v1.XmlPullParser
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -226,70 +224,57 @@ internal actual object LibraryStorage {
             ctx.getSharedPreferences(preferencesName, Context.MODE_PRIVATE).also {
                 legacyPreferences = it
             }
+        } catch (oom: OutOfMemoryError) {
+            log.e(oom) { "OutOfMemoryError opening legacy library SharedPreferences; attempting constant-memory streaming migration" }
+            AppDiagnostics.recordError("LibraryStorage", "OOM opening legacy library SharedPreferences", oom)
+            streamMigrateOversizedLegacyXmlLocked(xmlFile)
+            null
         } catch (err: Throwable) {
+            if (err is Error) {
+                log.e(err) { "Error opening legacy library SharedPreferences; preserving file" }
+                AppDiagnostics.recordError("LibraryStorage", "Error opening legacy library SharedPreferences", err)
+                return null
+            }
             log.w(err) { "Failed to open legacy library SharedPreferences; attempting streaming XML migration" }
             AppDiagnostics.recordError("LibraryStorage", "Failed to open legacy library SharedPreferences", err)
-            if (!streamMigrateOversizedLegacyXmlLocked(xmlFile)) {
-                deleteLegacyPreferencesLocked(ctx)
-            }
+            streamMigrateOversizedLegacyXmlLocked(xmlFile)
             null
         }
     }
 
     /**
-     * Stream-parses an oversized legacy `nuvio_library.xml` using [XmlPullParser] directly from
-     * [FileInputStream] without ever touching `SharedPreferencesImpl` (which loads the full DOM
-     * into memory and pins it forever in `sSharedPrefsCache`). Migrates each `library_payload_<id>`
-     * entry to `profile_<id>.json` one at a time, and deletes the legacy XML only after all found
-     * profiles have been safely persisted.
+     * Stream-parses an oversized legacy `nuvio_library.xml` via [LegacyLibraryXmlMigrator] directly
+     * from [FileInputStream] without ever touching `SharedPreferencesImpl` or accumulating the
+     * multi-MB JSON payload as a Java [String]. Migrates each `library_payload_<id>` entry directly
+     * into `profile_<id>.json`, and deletes the legacy XML only after a clean, error-free pass.
      */
     private fun streamMigrateOversizedLegacyXmlLocked(xmlFile: File): Boolean {
         val dir = rootDir ?: return false
-        var migratedProfiles = 0
-        var sawWriteFailure = false
-        try {
-            BufferedInputStream(FileInputStream(xmlFile), STREAM_BUFFER_BYTES).use { stream ->
-                val parser = Xml.newPullParser()
-                parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-                parser.setInput(stream, "UTF-8")
-                var event = parser.eventType
-                while (event != XmlPullParser.END_DOCUMENT) {
-                    if (event == XmlPullParser.START_TAG && parser.name == "string") {
-                        val nameAttr = parser.getAttributeValue(null, "name").orEmpty()
-                        if (nameAttr.startsWith("library_payload_")) {
-                            val profileId = nameAttr.removePrefix("library_payload_").toIntOrNull()
-                            val rawText = runCatching { parser.nextText() }.getOrNull()?.trim().orEmpty()
-                            if (profileId != null && rawText.isNotEmpty()) {
-                                val targetFile = profileFile(dir, profileId)
-                                if (!targetFile.isFile) {
-                                    val decoded = LibraryStoragePayloadCodec.decode(rawText)
-                                    if (writeStoredPayloadLocked(dir, profileId, decoded)) {
-                                        migratedProfiles++
-                                    } else {
-                                        sawWriteFailure = true
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    event = parser.next()
+        return try {
+            val result = LegacyLibraryXmlMigrator.migrate(xmlFile = xmlFile, targetDir = dir)
+            if (result.canDeleteLegacyXml) {
+                log.i {
+                    "Stream-migrated ${result.migratedProfiles} profile(s) (skipped=${result.skippedExistingProfiles}) from oversized legacy nuvio_library.xml (${xmlFile.length() / 1024} KB)"
                 }
-            }
-            if (!sawWriteFailure) {
-                log.i { "Stream-migrated $migratedProfiles profile(s) from oversized legacy nuvio_library.xml (${xmlFile.length() / 1024} KB)" }
                 runCatching { xmlFile.delete() }
                 runCatching { File(xmlFile.parentFile, "$preferencesName.xml.bak").delete() }
-                return true
+                true
+            } else {
+                log.w {
+                    "Streaming migration of legacy nuvio_library.xml incomplete (migrated=${result.migratedProfiles}, sawErrors=${result.sawErrors}, completed=${result.completedCleanly}); preserving legacy XML"
+                }
+                false
             }
         } catch (oom: OutOfMemoryError) {
             // Preserve the legacy XML so no user data is lost on transient memory pressure.
             log.e(oom) { "OutOfMemoryError stream-migrating legacy nuvio_library.xml (${xmlFile.length() / 1024} KB); preserving file" }
             AppDiagnostics.recordError("LibraryStorage", "OOM stream-migrating legacy library XML", oom)
+            false
         } catch (err: Throwable) {
-            log.w(err) { "Failed stream-migrating legacy nuvio_library.xml" }
+            log.w(err) { "Failed stream-migrating legacy nuvio_library.xml; preserving file" }
             AppDiagnostics.recordError("LibraryStorage", "Failed stream-migrating legacy library XML", err)
+            false
         }
-        return false
     }
 
     private fun loadAndMigrateLegacyRaw(profileId: Int): String? {

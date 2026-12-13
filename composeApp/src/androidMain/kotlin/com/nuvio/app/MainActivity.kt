@@ -60,6 +60,7 @@ import com.nuvio.app.features.profiles.ProfileStorage
 import com.nuvio.app.features.details.SeasonViewModeStorage
 import com.nuvio.app.features.search.DiscoverSelectionStorage
 import com.nuvio.app.features.search.SearchHistoryStorage
+import com.nuvio.app.features.settings.AppBrandingLogoMode
 import com.nuvio.app.features.settings.AppBrandingRepository
 import com.nuvio.app.features.settings.AppBrandingStorage
 import com.nuvio.app.features.settings.AppIconPlatform
@@ -358,7 +359,9 @@ open class MainActivity : AppCompatActivity() {
             AppBrandingRepository.state.collect { branding ->
                 val label = branding.effectiveAppName
                 val customLogoPath = branding.customLogoPath
-                val bitmap = if (!customLogoPath.isNullOrBlank()) {
+                val useCustomIcon = !customLogoPath.isNullOrBlank() &&
+                    (branding.logoMode == AppBrandingLogoMode.AUTO || branding.logoMode == AppBrandingLogoMode.CUSTOM_IMAGE)
+                val bitmap = if (useCustomIcon && customLogoPath != null) {
                     withContext(Dispatchers.IO) {
                         runCatching {
                             AppBrandingStorage.readCustomLogoBytes(customLogoPath)?.let { bytes ->

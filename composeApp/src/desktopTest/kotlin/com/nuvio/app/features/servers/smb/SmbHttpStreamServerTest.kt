@@ -1,11 +1,19 @@
 package com.nuvio.app.features.servers.smb
 
+import coil3.PlatformContext
+import coil3.intercept.Interceptor
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
+import coil3.request.ImageResult
+import coil3.size.Size
 import com.hierynomus.mserref.NtStatus
 import com.hierynomus.mssmb2.SMB2MessageCommandCode
 import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.common.SMBRuntimeException
 import com.nuvio.app.features.servers.ServerFailure
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
@@ -363,6 +371,75 @@ class SmbHttpStreamServerTest {
             }
         } finally {
             artServer.shutdown()
+        }
+    }
+
+    @Test
+    fun smbArtworkInterceptorRewritesPortAndAnchorsStableCacheKeysOffCallerThread() = runBlocking {
+        val ioExec = Executors.newSingleThreadExecutor { r -> Thread(r, "smb-art-interceptor-test-io") }
+        val ioDispatcher = ioExec.asCoroutineDispatcher()
+        try {
+            var resolverThreadName: String? = null
+            val interceptor = SmbArtworkInterceptor(
+                resolveDispatcher = ioDispatcher,
+                resolveLiveUrl = { connId, relPath ->
+                    resolverThreadName = Thread.currentThread().name
+                    SmbArtworkLink.buildUrl(
+                        port = 59999,
+                        connectionId = connId,
+                        relativePath = relPath,
+                        sessionToken = "fresh-session-token",
+                    )
+                },
+            )
+
+            val staleUrl = SmbArtworkLink.buildUrl(
+                port = 41111,
+                connectionId = "conn-1",
+                relativePath = "Movies/Amélie (2001)/poster.jpg",
+                sessionToken = "stale-session-token",
+            )
+            val initialReq = ImageRequest.Builder(PlatformContext.INSTANCE).data(staleUrl).build()
+            var proceededReq: ImageRequest? = null
+
+            fun makeChain(req: ImageRequest): Interceptor.Chain = object : Interceptor.Chain {
+                override val request: ImageRequest = req
+                override val size: Size = Size.ORIGINAL
+                override fun withRequest(request: ImageRequest): Interceptor.Chain = makeChain(request)
+                override fun withSize(size: Size): Interceptor.Chain = this
+                override suspend fun proceed(): ImageResult {
+                    proceededReq = request
+                    return ErrorResult(image = null, request = request, throwable = RuntimeException("stub"))
+                }
+            }
+
+            interceptor.intercept(makeChain(initialReq))
+
+            val rewritten = assertNotNull(proceededReq)
+            val expectedLive = SmbArtworkLink.buildUrl(
+                port = 59999,
+                connectionId = "conn-1",
+                relativePath = "Movies/Amélie (2001)/poster.jpg",
+                sessionToken = "fresh-session-token",
+            )
+            assertEquals(expectedLive, rewritten.data)
+            val expectedKey = SmbArtworkLink.cacheKey("conn-1", "Movies/Amélie (2001)/poster.jpg")
+            assertEquals(expectedKey, rewritten.diskCacheKey)
+            assertEquals(expectedKey, rewritten.memoryCacheKey)
+            assertTrue(
+                resolverThreadName.orEmpty().startsWith("smb-art-interceptor-test-io"),
+                "Expected resolver to run on IO dispatcher thread, got: $resolverThreadName",
+            )
+
+            // Non-SMB URL passes straight through untouched without invoking resolver
+            resolverThreadName = null
+            proceededReq = null
+            val tmdbUrl = "https://image.tmdb.org/t/p/w500/abc.jpg"
+            interceptor.intercept(makeChain(ImageRequest.Builder(PlatformContext.INSTANCE).data(tmdbUrl).build()))
+            assertEquals(tmdbUrl, proceededReq?.data)
+            assertNull(resolverThreadName)
+        } finally {
+            ioExec.shutdownNow()
         }
     }
 

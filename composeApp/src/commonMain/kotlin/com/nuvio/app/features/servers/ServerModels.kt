@@ -214,4 +214,5 @@ enum class ServerFailure {
 class ServerException(
     val failure: ServerFailure,
     message: String? = null,
-) : Exception(message ?: failure.name)
+    cause: Throwable? = null,
+) : Exception(message ?: failure.name, cause)

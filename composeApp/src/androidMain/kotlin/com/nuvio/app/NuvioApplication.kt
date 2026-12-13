@@ -1,10 +1,8 @@
 package com.nuvio.app
 
-import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
-import android.content.pm.PackageManager
 import android.os.Build
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
@@ -28,6 +26,7 @@ import com.nuvio.app.features.servers.silo.SiloArtworkInterceptor
 import com.nuvio.app.features.servers.smb.SmbArtworkInterceptor
 import com.nuvio.app.features.servers.smb.SmbIndexStorage
 import com.nuvio.app.features.servers.smb.SmbProvider
+import com.nuvio.app.features.settings.clearCustomBrandLogoCache
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import okhttp3.Dispatcher
@@ -61,6 +60,7 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
         ) {
             runCatching { HomeHeroMetaRepository.clearMemoryCache() }
             runCatching { SmbProvider.shared.evictMemoryIndexes() }
+            runCatching { clearCustomBrandLogoCache() }
         }
     }
 
@@ -70,11 +70,13 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
         runCatching { MetaDetailsRepository.clearMemoryCache() }
         runCatching { HomeHeroMetaRepository.clearMemoryCache() }
         runCatching { SmbProvider.shared.evictMemoryIndexes() }
+        runCatching { clearCustomBrandLogoCache() }
     }
 
     override fun newImageLoader(context: Context): ImageLoader {
-        val isLowRamOrTv = isLowRamOrTvDevice(context)
-        val maxCacheBytes = computeCoilMemoryCacheBytes(context, isLowRamOrTv)
+        AndroidPlatformCapabilities.initialize(context)
+        val isLowRamOrTv = AndroidPlatformCapabilities.isLowRamOrTv
+        val maxCacheBytes = computeCoilMemoryCacheBytes(isLowRamOrTv)
         val coilDispatcher = Dispatcher().apply {
             maxRequests = if (isLowRamOrTv) 8 else 32
             maxRequestsPerHost = if (isLowRamOrTv) 4 else 8
@@ -120,21 +122,7 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
             .build()
     }
 
-    private fun isLowRamOrTvDevice(context: Context): Boolean {
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val memInfo = ActivityManager.MemoryInfo()
-        val totalRamBytes = runCatching {
-            am?.getMemoryInfo(memInfo)
-            memInfo.totalMem
-        }.getOrDefault(0L)
-        val maxHeap = Runtime.getRuntime().maxMemory()
-        return (am?.isLowRamDevice == true) ||
-            (totalRamBytes in 1L..2_500_000_000L) ||
-            (maxHeap in 1L..256L * 1024L * 1024L) ||
-            context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
-    }
-
-    private fun computeCoilMemoryCacheBytes(context: Context, isLowRamOrTv: Boolean): Long {
+    private fun computeCoilMemoryCacheBytes(isLowRamOrTv: Boolean): Long {
         val maxHeap = Runtime.getRuntime().maxMemory().coerceAtLeast(32L * 1024L * 1024L)
         return if (isLowRamOrTv) {
             // Strict budget for 1-2 GB Android TV boxes (e.g. TX-3 Mini): 8% of heap, capped at 16 MB.

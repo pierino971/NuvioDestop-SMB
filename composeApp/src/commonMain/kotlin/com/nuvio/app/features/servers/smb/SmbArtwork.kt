@@ -4,6 +4,10 @@ import coil3.intercept.Interceptor
 import coil3.request.ImageResult
 import io.ktor.http.decodeURLPart
 import io.ktor.http.encodeURLPathPart
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.withContext
 
 /**
  * Stateless, deterministic SMB local artwork URL codec.
@@ -149,6 +153,7 @@ internal object SmbArtworkLink {
  * to `(connectionId, relativePath)` so local covers survive app restarts with instant cache hits.
  */
 internal class SmbArtworkInterceptor(
+    private val resolveDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val resolveLiveUrl: (connectionId: String, relativePath: String) -> String? = { connId, relPath ->
         SmbProvider.shared.resolveArtworkUrl(connId, relPath)
     },
@@ -158,7 +163,9 @@ internal class SmbArtworkInterceptor(
         val url = request.data as? String ?: return chain.proceed()
         val (connectionId, relativePath) = SmbArtworkLink.parse(url) ?: return chain.proceed()
         val cacheKey = SmbArtworkLink.cacheKey(connectionId, relativePath)
-        val liveUrl = resolveLiveUrl(connectionId, relativePath) ?: url
+        val liveUrl = withContext(resolveDispatcher) {
+            resolveLiveUrl(connectionId, relativePath)
+        } ?: url
         val rewritten = request.newBuilder()
             .data(liveUrl)
             .diskCacheKey(request.diskCacheKey ?: cacheKey)

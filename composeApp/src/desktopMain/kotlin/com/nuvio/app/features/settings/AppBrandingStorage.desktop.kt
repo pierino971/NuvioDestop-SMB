@@ -24,6 +24,7 @@ import kotlin.math.roundToInt
 
 internal actual object AppBrandingStorage {
     private const val MAX_LOGO_DIMENSION_PX = 512
+    private const val MAX_LOGO_FILE_BYTES = 10L * 1024L * 1024L
     private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
     private val json = Json {
         ignoreUnknownKeys = true
@@ -122,7 +123,7 @@ internal actual object AppBrandingStorage {
                 Files.createDirectories(brandingDir)
                 val target = brandingDir.resolve("custom_logo.png")
                 val temp = brandingDir.resolve("custom_logo.png.tmp")
-                ImageIO.write(targetImage, "png", temp.toFile())
+                check(ImageIO.write(targetImage, "png", temp.toFile())) { "Failed to encode logo PNG." }
                 try {
                     Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
                 } catch (_: Exception) {
@@ -136,6 +137,12 @@ internal actual object AppBrandingStorage {
 
     actual suspend fun pickAndSaveCustomLogo(): AppBrandingLogoImportResult {
         val chosen = showImageFileDialog() ?: return AppBrandingLogoImportResult.Cancelled
+        val fileSize = withContext(Dispatchers.IO) {
+            runCatching { chosen.length() }.getOrDefault(-1L)
+        }
+        if (fileSize > MAX_LOGO_FILE_BYTES) {
+            return AppBrandingLogoImportResult.Error("Selected image is too large (maximum 10 MB).")
+        }
         val bytes = withContext(Dispatchers.IO) {
             runCatching { chosen.readBytes() }.getOrNull()
         } ?: return AppBrandingLogoImportResult.Error("Unable to read selected image file.")

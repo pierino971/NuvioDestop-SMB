@@ -1869,6 +1869,7 @@ internal class SmbProvider(
                         onScanComplete = null,
                         previousNfoCacheOverride = previousLibNfo,
                         retryNegativeCache = retryMissingMetadata,
+                        forceRebuildMetadata = forceRebuildMetadata,
                     )
                     val updatedLibrary = if (useStreamingIndexWrite) {
                         if (rawUpdatedLibrary.nfoCache.isNotEmpty()) {
@@ -2039,6 +2040,7 @@ internal class SmbProvider(
                             onScanComplete = null,
                             previousNfoCacheOverride = previousLibNfo,
                             retryNegativeCache = retryMissingMetadata,
+                            forceRebuildMetadata = forceRebuildMetadata,
                         )
                         val scanned = if (useStreamingIndexWrite) {
                             val nextNfo = rawScanned.nfoCache
@@ -2441,78 +2443,7 @@ internal class SmbProvider(
         }
         return synchronized(perConnLock) {
             synchronized(lock) { memoryIndexes[connectionId] }?.let { return@synchronized it }
-            val rawDecoded = try {
-                if (useStreamingIndexRead) {
-                    SmbIndexStorage.readIndex(connectionId, json)
-                } else {
-                    val raw = indexStorageRead(connectionId) ?: return@synchronized null
-                    json.decodeFromString(SmbConnectionIndex.serializer(), raw)
-                }
-            } catch (err: Throwable) {
-                log.w { "Failed to decode SMB index cache for $connectionId: ${err.message}" }
-                AppDiagnostics.recordError("SmbProvider", "Failed to load SMB index cache for $connectionId", err)
-                null
-            }?.takeIf { it.version in 1..SMB_INDEX_VERSION } ?: return@synchronized null
-            val needsVersionMigration = rawDecoded.version < SMB_INDEX_VERSION
-            val needsNfoSpill = useStreamingIndexWrite && rawDecoded.libraries.values.any { it.nfoCache.isNotEmpty() }
-            val needsNegCacheReset = rawDecoded.negativeCacheEpoch < SMB_NEGATIVE_CACHE_EPOCH &&
-                rawDecoded.libraries.values.any { lib ->
-                    lib.movies.any { !it.metadata.tmdbEnriched && it.metadata.tmdbLastAttemptEpochMs != null } ||
-                        lib.series.any { !it.metadata.tmdbEnriched && it.metadata.tmdbLastAttemptEpochMs != null }
-                }
-            val migrated = needsVersionMigration || needsNfoSpill || needsNegCacheReset
-            val decoded = if (migrated) {
-                if (needsNfoSpill) {
-                    val spilled = linkedMapOf<String, Map<String, ParsedNfoMetadata>>()
-                    rawDecoded.libraries.forEach { (libId, lib) ->
-                        if (lib.nfoCache.isNotEmpty()) spilled[libId] = lib.nfoCache
-                    }
-                    if (spilled.isNotEmpty()) {
-                        runCatching { SmbIndexStorage.writeNfoCache(connectionId, spilled, json) }
-                    }
-                }
-                val migratedLibs = linkedMapOf<String, SmbIndexedLibrary>()
-                for ((libId, lib) in rawDecoded.libraries) {
-                    var movies = if (needsVersionMigration) {
-                        SmbIndexer.mergeEnrichedMovies(lib.movies).sortedBy { it.displayTitle.lowercase() }
-                    } else {
-                        lib.movies
-                    }
-                    var series = if (needsVersionMigration) {
-                        SmbIndexer.mergeEnrichedSeries(lib.series).sortedBy { it.displayTitle.lowercase() }
-                    } else {
-                        lib.series
-                    }
-                    if (needsNegCacheReset) {
-                        movies = movies.map { m ->
-                            if (!m.metadata.tmdbEnriched && m.metadata.tmdbLastAttemptEpochMs != null) {
-                                m.copy(metadata = m.metadata.copy(tmdbLastAttemptEpochMs = null))
-                            } else {
-                                m
-                            }
-                        }
-                        series = series.map { s ->
-                            if (!s.metadata.tmdbEnriched && s.metadata.tmdbLastAttemptEpochMs != null) {
-                                s.copy(metadata = s.metadata.copy(tmdbLastAttemptEpochMs = null))
-                            } else {
-                                s
-                            }
-                        }
-                    }
-                    migratedLibs[libId] = lib.copy(
-                        movies = movies,
-                        series = series,
-                        nfoCache = if (useStreamingIndexWrite) emptyMap() else lib.nfoCache,
-                    )
-                }
-                rawDecoded.copy(
-                    version = SMB_INDEX_VERSION,
-                    libraries = migratedLibs,
-                    negativeCacheEpoch = SMB_NEGATIVE_CACHE_EPOCH,
-                )
-            } else {
-                rawDecoded
-            }
+            val (decoded, migrated) = decodeAndMigrateIndex(connectionId) ?: return@synchronized null
             synchronized(lock) { memoryIndexes[connectionId] = decoded }
             val selectedIds = activeSelectedLibraryIds(ServerRepository.connection(connectionId))
             val summary = decoded.summary(selectedIds)
@@ -2548,6 +2479,90 @@ internal class SmbProvider(
             }
             decoded
         }
+    }
+
+    /**
+     * Decodes and (if needed) migrates the persisted SMB index in its own stack frame so the
+     * pre-migration [SmbConnectionIndex] is never retained on the caller's stack during subsequent
+     * disk serialization in [loadIndexFromCache].
+     */
+    private fun decodeAndMigrateIndex(connectionId: String): Pair<SmbConnectionIndex, Boolean>? {
+        val rawDecoded = try {
+            if (useStreamingIndexRead) {
+                SmbIndexStorage.readIndex(connectionId, json)
+            } else {
+                val raw = indexStorageRead(connectionId) ?: return null
+                json.decodeFromString(SmbConnectionIndex.serializer(), raw)
+            }
+        } catch (err: Throwable) {
+            log.w { "Failed to decode SMB index cache for $connectionId: ${err.message}" }
+            AppDiagnostics.recordError("SmbProvider", "Failed to load SMB index cache for $connectionId", err)
+            null
+        }?.takeIf { it.version in 1..SMB_INDEX_VERSION } ?: return null
+        val needsVersionMigration = rawDecoded.version < SMB_INDEX_VERSION
+        val needsNfoSpill = useStreamingIndexWrite && rawDecoded.libraries.values.any { it.nfoCache.isNotEmpty() }
+        val needsNegCacheReset = rawDecoded.negativeCacheEpoch < SMB_NEGATIVE_CACHE_EPOCH &&
+            rawDecoded.libraries.values.any { lib ->
+                lib.movies.any { !it.metadata.tmdbEnriched && it.metadata.tmdbLastAttemptEpochMs != null } ||
+                    lib.series.any { !it.metadata.tmdbEnriched && it.metadata.tmdbLastAttemptEpochMs != null }
+            }
+        val migrated = needsVersionMigration || needsNfoSpill || needsNegCacheReset
+        if (!migrated) return rawDecoded to false
+
+        if (needsNfoSpill) {
+            val spilled = linkedMapOf<String, Map<String, ParsedNfoMetadata>>()
+            rawDecoded.libraries.forEach { (libId, lib) ->
+                if (lib.nfoCache.isNotEmpty()) spilled[libId] = lib.nfoCache
+            }
+            if (spilled.isNotEmpty()) {
+                runCatching { SmbIndexStorage.writeNfoCache(connectionId, spilled, json) }
+            }
+        }
+        val baseIndexedAt = rawDecoded.indexedAtEpochMs
+        val pendingLibs = LinkedHashMap(rawDecoded.libraries)
+        val migratedLibs = linkedMapOf<String, SmbIndexedLibrary>()
+        val iterator = pendingLibs.entries.iterator()
+        while (iterator.hasNext()) {
+            val (libId, lib) = iterator.next()
+            iterator.remove()
+            var movies = if (needsVersionMigration) {
+                SmbIndexer.mergeEnrichedMovies(lib.movies).sortedBy { it.displayTitle.lowercase() }
+            } else {
+                lib.movies
+            }
+            var series = if (needsVersionMigration) {
+                SmbIndexer.mergeEnrichedSeries(lib.series).sortedBy { it.displayTitle.lowercase() }
+            } else {
+                lib.series
+            }
+            if (needsNegCacheReset) {
+                movies = movies.map { m ->
+                    if (!m.metadata.tmdbEnriched && m.metadata.tmdbLastAttemptEpochMs != null) {
+                        m.copy(metadata = m.metadata.copy(tmdbLastAttemptEpochMs = null))
+                    } else {
+                        m
+                    }
+                }
+                series = series.map { s ->
+                    if (!s.metadata.tmdbEnriched && s.metadata.tmdbLastAttemptEpochMs != null) {
+                        s.copy(metadata = s.metadata.copy(tmdbLastAttemptEpochMs = null))
+                    } else {
+                        s
+                    }
+                }
+            }
+            migratedLibs[libId] = lib.copy(
+                movies = movies,
+                series = series,
+                nfoCache = if (useStreamingIndexWrite) emptyMap() else lib.nfoCache,
+            )
+        }
+        return SmbConnectionIndex(
+            version = SMB_INDEX_VERSION,
+            indexedAtEpochMs = baseIndexedAt,
+            libraries = migratedLibs,
+            negativeCacheEpoch = SMB_NEGATIVE_CACHE_EPOCH,
+        ) to true
     }
 
     private suspend fun saveIndex(

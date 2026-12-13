@@ -33,6 +33,7 @@ internal class SmbIndexer(
         onScanComplete: (suspend (SmbIndexedLibrary) -> Unit)? = null,
         previousNfoCacheOverride: Map<String, ParsedNfoMetadata>? = null,
         retryNegativeCache: Boolean = false,
+        forceRebuildMetadata: Boolean = false,
     ): SmbIndexedLibrary {
         val libraryRoot = normalizeSmbRelativePath(library.id)
         val normalizedExcluded = excludedPaths
@@ -267,11 +268,11 @@ internal class SmbIndexer(
 
         // Fast path: if fingerprints are identical and previous index is already settled (or TMDB isn't configured), reuse!
         if (!forceRefresh &&
-            !retryNegativeCache &&
+            !forceRebuildMetadata &&
             previous != null &&
             previous.kind == library.kind &&
             previous.fileFingerprints == currentFingerprints &&
-            (!enricher.isConfigured() || allSettled(previous, scanCompletedNow))
+            (!enricher.isConfigured() || allSettled(previous, scanCompletedNow, retryNegativeCache))
         ) {
             val slimCache = currentNfoCache.ifEmpty {
                 previousNfoCache.entries.take(MAX_NFO_CACHE_ENTRIES).associate { (k, v) -> k to v.slimForCache() }
@@ -423,6 +424,7 @@ internal class SmbIndexer(
         }
 
         // Build base movies & series, carrying over already-enriched TMDB metadata & negative lookup timestamps
+        val baseMovieRebuildInputs = ArrayList<Pair<SmbExternalIds, SmbRichMetadata>>(movieBuckets.size)
         val baseMovies = movieBuckets.values.map { acc ->
             val prev = previousMoviesById[acc.id]
                 ?: acc.files.firstNotNullOfOrNull { file ->
@@ -430,9 +432,10 @@ internal class SmbIndexer(
                         ?.takeUnless { candidate -> externalIdsConflict(acc.externalIds, candidate.externalIds) }
                 }
             val nfoMeta = acc.nfo?.toRichMetadata() ?: SmbRichMetadata()
+            baseMovieRebuildInputs += acc.externalIds to nfoMeta
             val metadata = when {
                 prev != null && prev.metadata.tmdbEnriched -> {
-                    if (retryNegativeCache && prev.metadata.posterUrl.isNullOrBlank()) {
+                    if (retryNegativeCache && prev.metadata.posterUrl.isNullOrBlank() && acc.art.poster.isNullOrBlank()) {
                         prev.metadata.copy(tmdbEnriched = false, tmdbLastAttemptEpochMs = null)
                     } else {
                         prev.metadata
@@ -440,7 +443,7 @@ internal class SmbIndexer(
                 }
                 prev != null -> {
                     val merged = nfoMeta.mergeMissingMetadata(prev.metadata)
-                    if (retryNegativeCache) merged.copy(tmdbLastAttemptEpochMs = null) else merged
+                    if (retryNegativeCache || forceRebuildMetadata) merged.copy(tmdbLastAttemptEpochMs = null) else merged
                 }
                 else -> nfoMeta
             }
@@ -461,6 +464,7 @@ internal class SmbIndexer(
 
         val mergedSeriesBuckets = mergeSeriesBuckets(seriesBuckets.values)
 
+        val baseSeriesRebuildInputs = ArrayList<Pair<SmbExternalIds, SmbRichMetadata>>(mergedSeriesBuckets.size)
         val baseSeries = mergedSeriesBuckets.map { acc ->
             val prev = previousSeriesById[acc.id]
                 ?: acc.episodes.values.firstNotNullOfOrNull { ep ->
@@ -471,9 +475,10 @@ internal class SmbIndexer(
                 }
             val prevEpisodes = prev?.episodes.orEmpty().associateBy { it.season to it.episode }
             val nfoMeta = acc.nfo?.toRichMetadata() ?: SmbRichMetadata()
+            baseSeriesRebuildInputs += acc.externalIds to nfoMeta
             val metadata = when {
                 prev != null && prev.metadata.tmdbEnriched -> {
-                    if (retryNegativeCache && prev.metadata.posterUrl.isNullOrBlank()) {
+                    if (retryNegativeCache && prev.metadata.posterUrl.isNullOrBlank() && acc.art.poster.isNullOrBlank()) {
                         prev.metadata.copy(tmdbEnriched = false, tmdbLastAttemptEpochMs = null)
                     } else {
                         prev.metadata
@@ -481,7 +486,7 @@ internal class SmbIndexer(
                 }
                 prev != null -> {
                     val merged = nfoMeta.mergeMissingMetadata(prev.metadata)
-                    if (retryNegativeCache) merged.copy(tmdbLastAttemptEpochMs = null) else merged
+                    if (retryNegativeCache || forceRebuildMetadata) merged.copy(tmdbLastAttemptEpochMs = null) else merged
                 }
                 else -> nfoMeta
             }
@@ -528,12 +533,12 @@ internal class SmbIndexer(
         val tasks = if (enricher.isConfigured()) {
             buildList {
                 baseMovies.forEachIndexed { idx, movie ->
-                    if (needsTmdbEnrichment(movie.metadata, enrichNow, retryNegativeCache)) {
+                    if (needsTmdbEnrichment(movie.metadata, movie.localPosterPath, enrichNow, forceRebuildMetadata, retryNegativeCache)) {
                         add(EnrichTask(isMovie = true, index = idx))
                     }
                 }
                 baseSeries.forEachIndexed { idx, series ->
-                    if (needsTmdbEnrichment(series.metadata, enrichNow, retryNegativeCache)) {
+                    if (needsTmdbEnrichment(series.metadata, series.localPosterPath, enrichNow, forceRebuildMetadata, retryNegativeCache)) {
                         add(EnrichTask(isMovie = false, index = idx))
                     }
                 }
@@ -586,11 +591,16 @@ internal class SmbIndexer(
                             val task = tasks[taskIdx]
                             if (task.isMovie) {
                                 val movie = baseMovies[task.index]
+                                val (enrichIds, enrichMeta) = if (forceRebuildMetadata) {
+                                    baseMovieRebuildInputs[task.index]
+                                } else {
+                                    movie.externalIds to movie.metadata
+                                }
                                 val attempt = enricher.enrichMovieAttempt(
                                     title = movie.parsedTitle,
                                     year = movie.parsedYear,
-                                    existingIds = movie.externalIds,
-                                    existingMetadata = movie.metadata,
+                                    existingIds = enrichIds,
+                                    existingMetadata = enrichMeta,
                                 )
                                 val updated = when (attempt) {
                                     is SmbEnrichAttempt.Enriched -> movie.copy(
@@ -605,11 +615,16 @@ internal class SmbIndexer(
                                 synchronized(resultLock) { enrichedMovies[task.index] = updated }
                             } else {
                                 val series = baseSeries[task.index]
+                                val (enrichIds, enrichMeta) = if (forceRebuildMetadata) {
+                                    baseSeriesRebuildInputs[task.index]
+                                } else {
+                                    series.externalIds to series.metadata
+                                }
                                 val attempt = enricher.enrichSeriesAttempt(
                                     title = series.parsedTitle,
                                     year = series.parsedYear,
-                                    existingIds = series.externalIds,
-                                    existingMetadata = series.metadata,
+                                    existingIds = enrichIds,
+                                    existingMetadata = enrichMeta,
                                 )
                                 val updated = when (attempt) {
                                     is SmbEnrichAttempt.Enriched -> series.copy(
@@ -662,20 +677,27 @@ internal class SmbIndexer(
 
     private fun needsTmdbEnrichment(
         metadata: SmbRichMetadata,
+        localPosterPath: String? = null,
         now: Long,
+        forceRebuildMetadata: Boolean = false,
         retryNegativeCache: Boolean = false,
     ): Boolean {
+        if (forceRebuildMetadata) return true
         if (retryNegativeCache) {
-            return !metadata.tmdbEnriched || metadata.posterUrl.isNullOrBlank()
+            return !metadata.tmdbEnriched || (metadata.posterUrl.isNullOrBlank() && localPosterPath.isNullOrBlank())
         }
         if (metadata.tmdbEnriched) return false
         val lastAttempt = metadata.tmdbLastAttemptEpochMs ?: return true
         return now < lastAttempt || (now - lastAttempt) >= TMDB_NEGATIVE_CACHE_TTL_MS
     }
 
-    private fun allSettled(library: SmbIndexedLibrary, now: Long): Boolean =
-        library.movies.none { needsTmdbEnrichment(it.metadata, now) } &&
-            library.series.none { needsTmdbEnrichment(it.metadata, now) }
+    private fun allSettled(
+        library: SmbIndexedLibrary,
+        now: Long,
+        retryNegativeCache: Boolean = false,
+    ): Boolean =
+        library.movies.none { needsTmdbEnrichment(it.metadata, it.localPosterPath, now, retryNegativeCache = retryNegativeCache) } &&
+            library.series.none { needsTmdbEnrichment(it.metadata, it.localPosterPath, now, retryNegativeCache = retryNegativeCache) }
 
     private fun relativeToRoot(fullPath: String, rootPath: String): String {
         val normFull = normalizeSmbRelativePath(fullPath)

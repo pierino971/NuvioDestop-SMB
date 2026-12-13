@@ -267,7 +267,7 @@ internal fun MainTabsDestination(
                     FloatingNavigationBar(
                         modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 416.dp),
                         scrollState = tabletNavBarScrollState,
-                        hazeState = navBarHazeState,
+                        hazeState = if (requiresNavBarHaze) navBarHazeState else null,
                         contentPadding = PaddingValues(
                             top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 10.dp,
                             bottom = 8.dp,
@@ -305,7 +305,7 @@ internal fun MainTabsDestination(
                     FloatingNavigationBar(
                         modifier = Modifier.align(Alignment.BottomCenter),
                         scrollState = navBarScrollState,
-                        hazeState = navBarHazeState,
+                        hazeState = if (requiresNavBarHaze) navBarHazeState else null,
                         items = floatingNavigationItems,
                         glowEnabled = navBarGlowEnabled,
                     )

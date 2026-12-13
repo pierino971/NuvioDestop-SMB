@@ -1,5 +1,6 @@
 package com.nuvio.app.features.settings
 
+import com.nuvio.app.features.addons.RawHttpResponse
 import com.nuvio.app.features.addons.httpRequestRaw
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -63,7 +64,19 @@ internal object AppBrandingRepository {
         return result
     }
 
-    suspend fun importCustomLogoFromUrl(rawUrl: String): AppBrandingLogoImportResult {
+    suspend fun importCustomLogoFromUrl(
+        rawUrl: String,
+        fetcher: suspend (url: String, maxBytes: Int) -> RawHttpResponse = { url, maxBytes ->
+            httpRequestRaw(
+                method = "GET",
+                url = url,
+                headers = mapOf("Accept" to "image/*"),
+                body = "",
+                followRedirects = true,
+                maxResponseBodyBytes = maxBytes,
+            )
+        },
+    ): AppBrandingLogoImportResult {
         ensureLoaded()
         val trimmed = rawUrl.trim()
         if (!trimmed.startsWith("http://", ignoreCase = true) &&
@@ -72,14 +85,7 @@ internal object AppBrandingRepository {
             return AppBrandingLogoImportResult.Error("Please enter a valid http:// or https:// image URL.")
         }
         val response = try {
-            httpRequestRaw(
-                method = "GET",
-                url = trimmed,
-                headers = mapOf("Accept" to "image/*"),
-                body = "",
-                followRedirects = true,
-                maxResponseBodyBytes = MAX_LOGO_DOWNLOAD_BYTES,
-            )
+            fetcher(trimmed, MAX_LOGO_DOWNLOAD_BYTES)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (err: Throwable) {
@@ -87,6 +93,9 @@ internal object AppBrandingRepository {
         }
         if (response.status !in 200..299) {
             return AppBrandingLogoImportResult.Error("Image server returned HTTP ${response.status}.")
+        }
+        if (response.body.endsWith("...[truncated]")) {
+            return AppBrandingLogoImportResult.Error("Image file is too large (maximum 8 MB).")
         }
         val bytes = response.bodyBytes
         if (bytes.isEmpty()) {
@@ -103,6 +112,7 @@ internal object AppBrandingRepository {
         ensureLoaded()
         val oldPath = _state.value.customLogoPath
         runCatching { AppBrandingStorage.deleteCustomLogo(oldPath) }
+        clearCustomBrandLogoCache()
         updateAndPersist { current ->
             current.copy(
                 customLogoPath = null,
@@ -120,6 +130,7 @@ internal object AppBrandingRepository {
         ensureLoaded()
         val oldPath = _state.value.customLogoPath
         runCatching { AppBrandingStorage.deleteCustomLogo(oldPath) }
+        clearCustomBrandLogoCache()
         synchronized(lock) {
             val next = AppBrandingState(logoVersion = nextLogoVersion(_state.value.logoVersion))
             _state.value = next
