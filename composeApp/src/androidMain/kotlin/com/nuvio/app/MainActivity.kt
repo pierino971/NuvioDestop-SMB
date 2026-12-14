@@ -112,9 +112,10 @@ open class MainActivity : AppCompatActivity() {
         window.setBackgroundDrawableResource(R.color.nuvio_background)
         @Suppress("DEPRECATION")
         window.setSoftInputMode(
-            android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+            android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN or
                 android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
         )
+        AndroidTvNavigationBridge.bindActivity(this)
         pipRemoteActionReceiver = PipRemoteActionReceiver.register(this)
         SyncClientIdentityStorage.initialize(applicationContext)
         AddonHttpClientProvider.initialize(applicationContext)
@@ -212,6 +213,7 @@ open class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        AndroidTvNavigationBridge.unbindActivity(this)
         AppBrandingStorage.unbindActivity(this)
         com.nuvio.app.features.backup.BackupFilePlatform.unbindActivity(this)
         EpisodeReleaseNotificationPlatform.unbindActivity(this)

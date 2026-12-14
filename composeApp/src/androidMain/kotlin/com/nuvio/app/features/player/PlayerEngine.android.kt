@@ -16,6 +16,7 @@ import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
 import android.os.SystemClock
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import androidx.compose.runtime.getValue
@@ -61,16 +62,19 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ForwardingRenderer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.extractor.ts.TsExtractor
@@ -195,6 +199,8 @@ actual fun PlatformPlayerSurface(
                 videoOutput = playerSettings.androidLibmpvVideoOutput,
                 hardwareDecodingEnabled = playerSettings.androidLibmpvHardwareDecodingEnabled,
                 yuv420pEnabled = playerSettings.androidLibmpvYuv420pEnabled,
+                autoFrameRateEnabled = playerSettings.autoFrameRateEnabled,
+                rememberAudioDelayPerDevice = playerSettings.rememberAudioDelayPerDevice,
                 preferredSubtitleLanguage = playerSettings.preferredSubtitleLanguage,
                 onControllerReady = onControllerReady,
                 onSnapshot = onSnapshot,
@@ -260,7 +266,30 @@ private fun ExoPlayerSurface(
         normalizeStreamType(streamType)
     }
     val useLibass = playerSettings.useLibass
-    val libassRenderMode = playerSettings.libassRenderMode
+    val effectiveTunnelingEnabled = playerSettings.tunnelingEnabled &&
+        !(Build.VERSION.SDK_INT <= Build.VERSION_CODES.P && isAmlogicDevice())
+    val deviceGlEsVersion = remember(context) {
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
+            ?.deviceConfigurationInfo
+            ?.reqGlEsVersion
+            ?: 0x20000
+    }
+    val libassRenderMode = resolveEffectiveLibassRenderMode(
+        requestedMode = playerSettings.libassRenderMode,
+        tunnelingEnabled = effectiveTunnelingEnabled,
+        sdkInt = Build.VERSION.SDK_INT,
+        glEsVersion = deviceGlEsVersion,
+    )
+    val frameRateMatcher = remember(context, playerSettings.autoFrameRateEnabled) {
+        if (playerSettings.autoFrameRateEnabled) {
+            context.findActivity()?.let(::AndroidFrameRateMatcher)
+        } else {
+            null
+        }
+    }
+    DisposableEffect(frameRateMatcher) {
+        onDispose { frameRateMatcher?.restore() }
+    }
     val playerSourceKey = listOf(
         sourceUrl,
         sourceAudioUrl.orEmpty(),
@@ -342,8 +371,6 @@ private fun ExoPlayerSurface(
     val isLoopbackSource = remember(sourceUrl) {
         isLoopbackPlaybackSource(sourceUrl)
     }
-    val effectiveTunnelingEnabled = playerSettings.tunnelingEnabled &&
-        !(Build.VERSION.SDK_INT <= Build.VERSION_CODES.P && isAmlogicDevice())
 
     val extractorsFactory = remember(sourceUrl) {
         DefaultExtractorsFactory()
@@ -483,7 +510,9 @@ private fun ExoPlayerSurface(
             audioAmplificationDbProvider = audioAmplificationDb::get,
             audioDownmix = audioDownmix,
             preferAppAudioDecoder = bluetoothOutput,
+            preferFfmpegForLegacyPcm = isLegacyPcmAudioDevice(),
             hdmiPassthroughEnabled = playerSettings.hdmiPassthroughEnabled,
+            mapDolbyVisionToHevc = playerSettings.mapDV7ToHevc,
             centerMixLevelDbProvider = centerMixLevelDb::get,
             onFfmpegAudioRenderer = ffmpegAudioRenderer::set,
             shouldNormalizeCuePositionProvider = {
@@ -583,8 +612,7 @@ private fun ExoPlayerSurface(
                 // detects a selected ASS track, it flips to true which triggers a
                 // player rebuild via the remember key.
                 if (videoEffectsNeeded) {
-                    val effectiveMode = if (effectiveTunnelingEnabled) "OVERLAY" else playerSettings.libassRenderMode
-                    if (effectiveMode != "OVERLAY") {
+                    if (libassRenderMode != "OVERLAY") {
                         builtPlayer.getAssHandlerCompat()?.let { handler ->
                             builtPlayer.setVideoEffects(
                                 listOf(com.nuvio.tv.libass.media.effect.AssVideoEffectAsync(handler))
@@ -695,6 +723,31 @@ private fun ExoPlayerSurface(
     val pendingAudioTrackSelection = remember { mutableListOf<TrackSelectionSnapshot>() }
     var subtitleSelectionJob by remember { mutableStateOf<Job?>(null) }
     var audioDelayResyncJob by remember(exoPlayer) { mutableStateOf<Job?>(null) }
+    var pendingRestoreSeekParameters by remember(exoPlayer) { mutableStateOf<SeekParameters?>(null) }
+    fun restorePendingSeekParameters() {
+        val toRestore = pendingRestoreSeekParameters ?: return
+        pendingRestoreSeekParameters = null
+        if (exoPlayer.seekParameters != toRestore) {
+            exoPlayer.setSeekParameters(toRestore)
+        }
+    }
+    fun performExactResyncSeek() {
+        val currentState = exoPlayer.playbackState
+        if (currentState != Player.STATE_READY && currentState != Player.STATE_BUFFERING) return
+        val currentParams = exoPlayer.seekParameters
+        if (currentParams != SeekParameters.EXACT) {
+            if (pendingRestoreSeekParameters == null) {
+                pendingRestoreSeekParameters = currentParams
+            }
+            exoPlayer.setSeekParameters(SeekParameters.EXACT)
+        }
+        exoPlayer.seekTo(exoPlayer.currentPosition.coerceAtLeast(0L))
+    }
+    fun applyExoVideoFrameRate(frameRate: Float?) {
+        val fps = frameRate?.takeIf { it.isFinite() && it > 0f } ?: return
+        val surface = (playerViewRef?.videoSurfaceView as? SurfaceView)?.holder?.surface
+        frameRateMatcher?.applyFrameRate(fps, surface)
+    }
     val isInPip = rememberIsInPictureInPicture()
     // Player size outside PiP, so PiP subtitles keep the full-screen size relative to the video.
     var playerSizeOutsidePip by remember { mutableStateOf(IntSize.Zero) }
@@ -854,13 +907,25 @@ private fun ExoPlayerSurface(
                         "terminalError=${exoPlayer.playerError?.errorCodeName ?: "none"}",
                 )
                 if (playbackState == Player.STATE_READY) {
+                    restorePendingSeekParameters()
                     fallbackStartPositionMs = null
                     stallSession.onReady()
                     latestOnError.value(null)
                     exoPlayer.logCurrentTracks("STATE_READY")
+                    applyExoVideoFrameRate(exoPlayer.videoFormat?.frameRate)
                 }
                 syncPlayerViewKeepScreenOn()
                 dispatchExoPlayerSnapshot()
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    restorePendingSeekParameters()
+                }
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -896,6 +961,7 @@ private fun ExoPlayerSurface(
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     videoAspectRatio = videoSize.width.toFloat() / videoSize.height.toFloat()
                 }
+                applyExoVideoFrameRate(exoPlayer.videoFormat?.frameRate)
                 playerViewRef?.post {
                     playerViewRef?.syncLibassOverlayGeometry()
                 }
@@ -961,15 +1027,27 @@ private fun ExoPlayerSurface(
                         videoEffectsNeeded = true
                     }
                 }
+                applyExoVideoFrameRate(exoPlayer.videoFormat?.frameRate)
                 dispatchExoPlayerSnapshot()
             }
 
         }
+        val analyticsListener = object : AnalyticsListener {
+            override fun onVideoInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?,
+            ) {
+                applyExoVideoFrameRate(format.frameRate)
+            }
+        }
         exoPlayer.addListener(listener)
+        exoPlayer.addAnalyticsListener(analyticsListener)
         onDispose {
             PlayerPictureInPictureManager.registerPausePlaybackCallback(null)
             PlayerPictureInPictureManager.registerTogglePlaybackCallback(null)
             exoPlayer.removeListener(listener)
+            exoPlayer.removeAnalyticsListener(analyticsListener)
             playerViewRef?.keepScreenOn = false
             subtitleSelectionJob?.cancel()
             audioDelayResyncJob?.cancel()
@@ -981,8 +1059,12 @@ private fun ExoPlayerSurface(
         val activity = context.findActivity()
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> exoPlayer.playWhenReady = latestPlayWhenReady.value
+                Lifecycle.Event.ON_START -> {
+                    exoPlayer.playWhenReady = latestPlayWhenReady.value
+                    applyExoVideoFrameRate(exoPlayer.videoFormat?.frameRate)
+                }
                 Lifecycle.Event.ON_STOP -> {
+                    frameRateMatcher?.restore()
                     val isInPictureInPicture =
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity?.isInPictureInPictureMode == true
                     val isFinishing = activity?.isFinishing == true
@@ -1067,10 +1149,12 @@ private fun ExoPlayerSurface(
                 }
 
                 override fun seekTo(positionMs: Long) {
+                    restorePendingSeekParameters()
                     exoPlayer.seekTo(positionMs.coerceAtLeast(0L))
                 }
 
                 override fun seekBy(offsetMs: Long) {
+                    restorePendingSeekParameters()
                     exoPlayer.seekTo((exoPlayer.currentPosition + offsetMs).coerceAtLeast(0L))
                 }
 
@@ -1308,10 +1392,7 @@ private fun ExoPlayerSurface(
                             audioDelayResyncJob?.cancel()
                             audioDelayResyncJob = coroutineScope.launch {
                                 delay(AUDIO_DELAY_RESYNC_DEBOUNCE_MS)
-                                val currentState = exoPlayer.playbackState
-                                if (currentState == Player.STATE_READY || currentState == Player.STATE_BUFFERING) {
-                                    exoPlayer.seekTo(exoPlayer.currentPosition.coerceAtLeast(0L))
-                                }
+                                performExactResyncSeek()
                             }
                         }
                     }
@@ -1320,7 +1401,12 @@ private fun ExoPlayerSurface(
                 override val supportsAudioAmplification = true
 
                 override fun setAudioAmplificationDb(db: Int) {
-                    audioAmplificationDb.set(db.coerceIn(AUDIO_AMPLIFICATION_MIN_DB, AUDIO_AMPLIFICATION_MAX_DB))
+                    val clamped = db.coerceIn(AUDIO_AMPLIFICATION_MIN_DB, AUDIO_AMPLIFICATION_MAX_DB)
+                    val previous = audioAmplificationDb.getAndSet(clamped)
+                    val toggledActive = (previous == 0) != (clamped == 0)
+                    if (toggledActive) {
+                        performExactResyncSeek()
+                    }
                 }
 
                 override fun isCenterMixActive(): Boolean =
@@ -1380,11 +1466,20 @@ private fun ExoPlayerSurface(
                 }
             },
             update = { playerView ->
-                playerView.player = exoPlayer
-                playerView.useController = useNativeController
-                playerView.resizeMode = resizeMode.toExoResizeMode()
-                playerViewRef = playerView
-                sidecarController.bindSubtitleView(playerView.subtitleView)
+                if (playerView.player !== exoPlayer) {
+                    playerView.player = exoPlayer
+                }
+                if (playerView.useController != useNativeController) {
+                    playerView.useController = useNativeController
+                }
+                val targetResizeMode = resizeMode.toExoResizeMode()
+                if (playerView.resizeMode != targetResizeMode) {
+                    playerView.resizeMode = targetResizeMode
+                }
+                if (playerViewRef !== playerView) {
+                    playerViewRef = playerView
+                    sidecarController.bindSubtitleView(playerView.subtitleView)
+                }
                 syncPlayerViewKeepScreenOn()
                 playerView.syncLibassOverlay(
                     player = exoPlayer,
@@ -1414,6 +1509,8 @@ private fun LibmpvPlayerSurface(
     videoOutput: AndroidLibmpvVideoOutput,
     hardwareDecodingEnabled: Boolean,
     yuv420pEnabled: Boolean,
+    autoFrameRateEnabled: Boolean,
+    rememberAudioDelayPerDevice: Boolean,
     preferredSubtitleLanguage: String?,
     onControllerReady: (PlayerEngineController) -> Unit,
     onSnapshot: (PlayerPlaybackSnapshot) -> Unit,
@@ -1428,6 +1525,26 @@ private fun LibmpvPlayerSurface(
     val playbackDiagnostics = remember { PlaybackDiagnostics() }
     val sanitizedSourceHeaders = remember(sourceHeaders) {
         sanitizePlaybackHeaders(sourceHeaders)
+    }
+    val initialAudioDelayMs = remember(context, rememberAudioDelayPerDevice) {
+        if (rememberAudioDelayPerDevice) {
+            context.currentMediaAudioOutputKey()
+                ?.let(PlayerTrackPreferenceStorage::loadAudioDelayMs)
+                ?.coerceIn(AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS)
+                ?: 0
+        } else {
+            0
+        }
+    }
+    val frameRateMatcher = remember(context, autoFrameRateEnabled) {
+        if (autoFrameRateEnabled) {
+            context.findActivity()?.let(::AndroidFrameRateMatcher)
+        } else {
+            null
+        }
+    }
+    DisposableEffect(frameRateMatcher) {
+        onDispose { frameRateMatcher?.restore() }
     }
     val autoSyncCoordinator = rememberLibmpvAutoSyncCoordinator( // AutoSync hook
         scope = coroutineScope,
@@ -1474,8 +1591,19 @@ private fun LibmpvPlayerSurface(
         val observer = LifecycleEventObserver { _, event ->
             val view = playerViewRef ?: return@LifecycleEventObserver
             when (event) {
-                Lifecycle.Event.ON_START -> view.setPaused(!latestPlayWhenReady.value)
+                Lifecycle.Event.ON_START -> {
+                    view.setPaused(!latestPlayWhenReady.value)
+                    coroutineScope.launch {
+                        val fps = view.readVideoFrameRate()
+                        if (fps != null) {
+                            withContext(Dispatchers.Main.immediate) {
+                                frameRateMatcher?.applyFrameRate(fps, view.attachedSurface)
+                            }
+                        }
+                    }
+                }
                 Lifecycle.Event.ON_STOP -> {
+                    frameRateMatcher?.restore()
                     val isInPictureInPicture =
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity?.isInPictureInPictureMode == true
                     val isFinishing = activity?.isFinishing == true
@@ -1536,8 +1664,12 @@ private fun LibmpvPlayerSurface(
                 if (property == "sub-text" || property == "sid") view.updateStyledSubtitle()
             }
             override fun eventProperty(property: String, value: Double) {
-                if (property == "duration" || property == "time-pos" || property == "speed") {
+                if (property == "duration" || property == "speed") {
                     dispatchSnapshot()
+                } else if (property == "container-fps" && value.isFinite() && value > 0.0) {
+                    coroutineScope.launch(Dispatchers.Main.immediate) {
+                        frameRateMatcher?.applyFrameRate(value.toFloat(), view.attachedSurface)
+                    }
                 }
             }
             override fun eventProperty(property: String, value: MPVNode) {
@@ -1572,6 +1704,10 @@ private fun LibmpvPlayerSurface(
                         }
                         coroutineScope.launch(Dispatchers.Main.immediate) {
                             latestOnError.value(null)
+                            val fps = view.readVideoFrameRate()
+                            if (fps != null) {
+                                frameRateMatcher?.applyFrameRate(fps, view.attachedSurface)
+                            }
                             val snapshot = view.snapshot()
                             Log.i(
                                 PLAYER_DIAGNOSTIC_TAG,
@@ -1742,6 +1878,7 @@ private fun LibmpvPlayerSurface(
                     videoOutput = videoOutput,
                     hardwareDecodingEnabled = hardwareDecodingEnabled,
                     yuv420pEnabled = yuv420pEnabled,
+                    initialAudioDelayMs = initialAudioDelayMs,
                 ).apply {
                     isFocusable = false
                     isFocusableInTouchMode = false
@@ -1783,7 +1920,12 @@ private class NuvioLibmpvView(
     videoOutput: AndroidLibmpvVideoOutput,
     private val hardwareDecodingEnabled: Boolean,
     private val yuv420pEnabled: Boolean,
+    initialAudioDelayMs: Int = 0,
 ) : MpvSurfaceView(context, resolveAndroidLibmpvVideoOutput(videoOutput)) {
+    @Volatile
+    private var currentAudioDelayMs: Int = initialAudioDelayMs.coerceIn(AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS)
+    @Volatile
+    private var appliedResizeMode: PlayerResizeMode? = null
     private var currentSourceUrl: String? = null
     private var currentSourceAudioUrl: String? = null
     private var currentRequestHeaders: Map<String, String> = emptyMap()
@@ -1862,6 +2004,12 @@ private class NuvioLibmpvView(
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
             mpv.setOptionString("gpu-api", "opengl").logIfMpvError("gpu-api")
         }
+        if (shouldApplyLegacyGlesColorOptions(sdkInt = Build.VERSION.SDK_INT, isAmlogic = isAmlogicDevice())) {
+            mpv.setOptionString("tone-mapping", "reinhard").logIfMpvError("tone-mapping")
+            mpv.setOptionString("target-prim", "bt.709").logIfMpvError("target-prim")
+            mpv.setOptionString("target-trc", "bt.1886").logIfMpvError("target-trc")
+            mpv.setOptionString("dither-depth", "8").logIfMpvError("dither-depth")
+        }
         mpv.setOptionString(
             "hwdec",
             if (hardwareDecodingEnabled) "mediacodec,mediacodec-copy" else "no",
@@ -1871,6 +2019,9 @@ private class NuvioLibmpvView(
         mpv.setOptionString("video-sync", "audio").logIfMpvError("video-sync")
         if (yuv420pEnabled) {
             mpv.setOptionString("vf", "format=yuv420p")
+        }
+        if (currentAudioDelayMs != 0) {
+            mpv.setOptionString("audio-delay", (currentAudioDelayMs / 1000.0).toString()).logIfMpvError("audio-delay")
         }
         mpv.setOptionString("msg-level", "all=warn")
         // Android has no youtube-dl, so mpv's fallback to it can only fail and bury the real error.
@@ -1898,9 +2049,8 @@ private class NuvioLibmpvView(
             "seeking" to MPV.mpvFormat.MPV_FORMAT_FLAG,
             "cache-buffering-state" to MPV.mpvFormat.MPV_FORMAT_INT64,
             "duration" to MPV.mpvFormat.MPV_FORMAT_DOUBLE,
-            "time-pos" to MPV.mpvFormat.MPV_FORMAT_DOUBLE,
-            "demuxer-cache-time" to MPV.mpvFormat.MPV_FORMAT_DOUBLE,
             "speed" to MPV.mpvFormat.MPV_FORMAT_DOUBLE,
+            "container-fps" to MPV.mpvFormat.MPV_FORMAT_DOUBLE,
             "track-list" to MPV.mpvFormat.MPV_FORMAT_NODE,
             "sid" to MPV.mpvFormat.MPV_FORMAT_INT64,
             "sub-text" to MPV.mpvFormat.MPV_FORMAT_STRING,
@@ -1942,6 +2092,8 @@ private class NuvioLibmpvView(
         applyRequestHeadersNow(currentRequestHeaders)
         setPausedNow(!playWhenReady)
         mpv.setPropertyString("aid", "auto")
+        // Seed saved per-device audio delay before loadfile so playback opens in sync.
+        mpv.setPropertyDouble("audio-delay", currentAudioDelayMs / 1000.0)
         fileLoaded = false
         mpv.command("loadfile", sourceUrl.toMpvSource(), "replace")
         currentSourceAudioUrl?.takeIf { it.isNotBlank() }?.let { sourceAudioUrl ->
@@ -2068,7 +2220,23 @@ private class NuvioLibmpvView(
         )
     }
 
+    suspend fun readVideoFrameRate(): Float? {
+        if (released.get()) return null
+        return runCatching {
+            withContext(mpvDispatcher) {
+                if (released.get()) return@withContext null
+                val fps = mpv.getPropertyDouble("container-fps")
+                    ?.takeIf { it.isFinite() && it > 0.0 }
+                    ?: mpv.getPropertyDouble("estimated-vf-fps")
+                        ?.takeIf { it.isFinite() && it > 0.0 }
+                fps?.toFloat()
+            }
+        }.getOrNull()
+    }
+
     fun applyResizeMode(resizeMode: PlayerResizeMode) {
+        if (appliedResizeMode == resizeMode) return
+        appliedResizeMode = resizeMode
         executeMpv {
             when (resizeMode) {
                 PlayerResizeMode.Fit,
@@ -2267,10 +2435,12 @@ private class NuvioLibmpvView(
             override val supportsAudioDelay = true
 
             override fun setAudioDelayMs(delayMs: Int) {
+                val clamped = delayMs.coerceIn(AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS)
+                currentAudioDelayMs = clamped
                 executeMpv {
                     mpv.setPropertyDouble(
                         "audio-delay",
-                        delayMs.coerceIn(AUDIO_DELAY_MIN_MS, AUDIO_DELAY_MAX_MS) / 1000.0,
+                        clamped / 1000.0,
                     )
                 }
             }
@@ -2387,6 +2557,23 @@ private const val LIBMPV_MAX_VOLUME_PERCENT = 400
 internal data class LibmpvCacheLimits(
     val maxBytes: Int,
     val maxBackBytes: Int,
+)
+
+internal fun shouldApplyLegacyGlesColorOptions(
+    sdkInt: Int = Build.VERSION.SDK_INT,
+    isAmlogic: Boolean = isAmlogicDevice(),
+): Boolean = shouldApplyLegacyGlesColorOptionsFor(sdkInt = sdkInt, isAmlogic = isAmlogic)
+
+internal fun resolveEffectiveLibassRenderMode(
+    requestedMode: String,
+    tunnelingEnabled: Boolean,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+    glEsVersion: Int = 0x30000,
+): String = resolveEffectiveLibassRenderModeFor(
+    requestedMode = requestedMode,
+    tunnelingEnabled = tunnelingEnabled,
+    sdkInt = sdkInt,
+    glEsVersion = glEsVersion,
 )
 
 internal fun resolveAndroidLibmpvVideoOutput(
@@ -3098,7 +3285,9 @@ private class SubtitleOffsetRenderersFactory(
     private val audioAmplificationDbProvider: () -> Int,
     private val audioDownmix: FfmpegAudioDownmix?,
     private val preferAppAudioDecoder: Boolean,
+    private val preferFfmpegForLegacyPcm: Boolean,
     private val hdmiPassthroughEnabled: Boolean,
+    private val mapDolbyVisionToHevc: Boolean,
     private val centerMixLevelDbProvider: () -> Int,
     private val onFfmpegAudioRenderer: (FfmpegAudioRenderer?) -> Unit,
     private val shouldNormalizeCuePositionProvider: () -> Boolean,
@@ -3106,6 +3295,31 @@ private class SubtitleOffsetRenderersFactory(
     private val presentCues: (List<Cue>) -> List<Cue>,
     private val videoBoundsFractionProvider: () -> RectF?,
 ) : DefaultRenderersFactory(context) {
+    override fun buildVideoRenderers(
+        context: Context,
+        extensionRendererMode: Int,
+        mediaCodecSelector: MediaCodecSelector,
+        enableDecoderFallback: Boolean,
+        eventHandler: Handler,
+        eventListener: VideoRendererEventListener,
+        allowedVideoJoiningTimeMs: Long,
+        out: ArrayList<Renderer>,
+    ) {
+        super.buildVideoRenderers(
+            context,
+            extensionRendererMode,
+            DolbyVisionFallbackMediaCodecSelector(
+                delegate = mediaCodecSelector,
+                mapDvToHevc = mapDolbyVisionToHevc,
+            ),
+            enableDecoderFallback,
+            eventHandler,
+            eventListener,
+            allowedVideoJoiningTimeMs,
+            out,
+        )
+    }
+
     override fun buildAudioSink(
         context: Context,
         enableFloatOutput: Boolean,
@@ -3149,6 +3363,7 @@ private class SubtitleOffsetRenderersFactory(
                 preferAppAudioDecoder = preferAppAudioDecoder,
                 hdmiPassthroughEnabled = hdmiPassthroughEnabled,
                 requestedExtensionRendererMode = extensionRendererMode,
+                preferFfmpegForLegacyPcm = preferFfmpegForLegacyPcm,
             ),
             DolbyFreeMediaCodecSelector(
                 delegate = mediaCodecSelector,
@@ -3201,9 +3416,49 @@ private class SubtitleOffsetRenderersFactory(
 }
 
 /**
+ * Bypasses the bundled Media3 AAR's `mapDV7ToHevc` dead-code bug: when [mapDvToHevc] is enabled
+ * and [mimeType] is Dolby Vision on a device without a hardware Dolby Vision decoder, fall back
+ * directly to HEVC ([MimeTypes.VIDEO_H265]) decoders so the base layer plays with accurate colors.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+internal class DolbyVisionFallbackMediaCodecSelector(
+    private val delegate: MediaCodecSelector,
+    private val mapDvToHevc: Boolean,
+    private val hevcFallbackProvider: (Boolean, Boolean) -> List<MediaCodecInfo> = { secure, tunneling ->
+        MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_H265, secure, tunneling)
+    },
+) : MediaCodecSelector {
+    override fun getDecoderInfos(
+        mimeType: String,
+        requiresSecureDecoder: Boolean,
+        requiresTunnelingDecoder: Boolean,
+    ): List<MediaCodecInfo> {
+        val decoderInfos = delegate.getDecoderInfos(
+            mimeType,
+            requiresSecureDecoder,
+            requiresTunnelingDecoder,
+        )
+        if (
+            shouldFallbackDolbyVisionToHevc(
+                mapDvToHevc = mapDvToHevc,
+                isDolbyVisionMime = mimeType == MimeTypes.VIDEO_DOLBY_VISION,
+                hasAnyDvDecoder = decoderInfos.isNotEmpty(),
+                hasHardwareDvDecoder = decoderInfos.any { it.hardwareAccelerated },
+            )
+        ) {
+            val hevcDecoders = hevcFallbackProvider(requiresSecureDecoder, requiresTunnelingDecoder)
+            if (hevcDecoders.isNotEmpty()) {
+                return hevcDecoders
+            }
+        }
+        return decoderInfos
+    }
+}
+
+/**
  * Hides crashing platform Dolby decoders (e.g. `c2.dolby.eac3.decoder.eac3`) and Amlogic firmware
- * OMX audio decoders (`OMX.amlogic.audio.decoder.*`) from the MediaCodec audio renderer so the
- * bundled ffmpeg extension renderer decodes cleanly to PCM from the first prepare attempt.
+ * OMX audio decoders (`OMX.amlogic.*`) from the MediaCodec audio renderer so the bundled ffmpeg
+ * extension renderer decodes cleanly to PCM from the first prepare attempt.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 private class DolbyFreeMediaCodecSelector(
@@ -3235,8 +3490,10 @@ internal fun resolveAudioExtensionRendererMode(
     preferAppAudioDecoder: Boolean,
     hdmiPassthroughEnabled: Boolean,
     requestedExtensionRendererMode: Int,
+    preferFfmpegForLegacyPcm: Boolean = false,
 ): Int = when {
-    preferAppAudioDecoder -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+    preferAppAudioDecoder || (!hdmiPassthroughEnabled && preferFfmpegForLegacyPcm) ->
+        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
     !hdmiPassthroughEnabled &&
         requestedExtensionRendererMode == DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF ->
         DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
@@ -3254,9 +3511,10 @@ internal fun shouldExcludeAudioDecoder(
     if (isDolbyMime && codecName.contains("dolby", ignoreCase = true)) {
         return true
     }
-    val isAmlogicAudioDecoder = codecName.startsWith("OMX.amlogic.audio.decoder.", ignoreCase = true)
+    val isAmlogicAudioDecoder = codecName.startsWith("OMX.amlogic.", ignoreCase = true) &&
+        MimeTypes.isAudio(mimeType)
     if (!isAmlogicAudioDecoder) return false
-    if (!hdmiPassthroughEnabled && MimeTypes.isAudio(mimeType)) {
+    if (!hdmiPassthroughEnabled) {
         return true
     }
     return isDolbyMime ||

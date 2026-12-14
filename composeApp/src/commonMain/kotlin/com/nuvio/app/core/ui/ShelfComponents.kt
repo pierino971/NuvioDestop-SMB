@@ -33,6 +33,7 @@ import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -154,6 +155,7 @@ fun <T> NuvioShelfSection(
                 LazyRow(
                     state = state,
                     modifier = rowModifier
+                        .focusProperties { canFocus = false }
                         .nuvioHorizontalScrollBleed(LocalVerticalBarPadding.current)
                         .nuvioDesktopDragScroll(state),
                     contentPadding = rowContentPadding.withVerticalBar(),

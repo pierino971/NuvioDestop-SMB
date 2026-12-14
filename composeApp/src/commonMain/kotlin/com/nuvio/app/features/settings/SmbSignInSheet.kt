@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -646,6 +647,7 @@ internal fun SmbSignInSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .focusProperties { canFocus = false }
                 .verticalScroll(rememberScrollState())
                 .padding(
                     start = tokens.spacing.sheetPadding,
@@ -1250,6 +1252,7 @@ private fun SmbDiscoveredSharesSection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .focusProperties { canFocus = false }
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(NuvioTokens.Space.s8),
             ) {

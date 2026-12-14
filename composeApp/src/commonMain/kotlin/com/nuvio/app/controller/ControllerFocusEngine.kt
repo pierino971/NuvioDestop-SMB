@@ -57,6 +57,7 @@ import androidx.compose.ui.zIndex
 import com.nuvio.app.controller.audio.ControllerSoundPlayer
 import com.nuvio.app.core.ui.LocalScreenActive
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.isDesktop
 import kotlin.time.Clock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -267,7 +268,8 @@ object ControllerFocusEngine {
     )
 
     private const val PENDING_RESTORE_POLL_MS = 40L
-    private const val PENDING_RESTORE_TIMEOUT_MS = 1500L
+    internal const val PENDING_RESTORE_TIMEOUT_MS = 1500L
+    internal var nowEpochMsProvider: () -> Long = { Clock.System.now().toEpochMilliseconds() }
 
     private val routeFocusHistory = mutableMapOf<String, RouteFocusMemory>()
     private var pendingRestoredNodeId: String? = null
@@ -467,7 +469,7 @@ object ControllerFocusEngine {
                     _focusedNodeId.value = null
                     _focusedNodeSnapshot.value = null
                     pendingRestoredNodeId = targetId
-                    pendingRestoredAt = Clock.System.now().toEpochMilliseconds()
+                    pendingRestoredAt = nowEpochMsProvider()
                     val scope = activeCoroutineScope ?: nodes.values.firstNotNullOfOrNull { it.coroutineScope }
                     pendingRestoreFallbackJob = scope?.launch {
                         var waited = 0L
@@ -715,7 +717,13 @@ object ControllerFocusEngine {
                 )
                 return true
             }
-            return false
+            val elapsedMs = nowEpochMsProvider() - pendingRestoredAt
+            if (elapsedMs >= PENDING_RESTORE_TIMEOUT_MS) {
+                pendingRestoreFallbackJob?.cancel()
+                pendingRestoredNodeId = null
+            } else {
+                return false
+            }
         }
 
         val current = _focusedNodeId.value?.let { nodes[it] }
@@ -790,6 +798,7 @@ object ControllerFocusEngine {
             return true
         }
         pendingRestoredNodeId = id
+        pendingRestoredAt = nowEpochMsProvider()
         return false
     }
 
@@ -820,6 +829,7 @@ object ControllerFocusEngine {
             }
         }
         if (node.zone == ControllerFocusZone.Navigation) {
+            manualSidebarOpen = true
             _isNavigationZoneExpanded.value = true
             _isTopBarVisibleByScroll.value = true
             invokeGlobalHandler { it.onEnterNavigationZone?.invoke(); false }
@@ -2240,9 +2250,12 @@ object ControllerFocusEngine {
                     }
                 }
             }
-            // Left/Up at the rail edge stay in the rail instead of leaking to Compose's focus
-            // search, which would select an unrelated focusable.
-            if (direction == ControllerDirection.Left || direction == ControllerDirection.Up) {
+            // Left/Up/Right at the rail or top-bar edge stay in the navigation zone instead of
+            // leaking to Compose's focus search, which would select an unrelated focusable.
+            if (direction == ControllerDirection.Left ||
+                direction == ControllerDirection.Up ||
+                direction == ControllerDirection.Right
+            ) {
                 return true
             }
         }
@@ -2493,7 +2506,7 @@ fun RegisterControllerVerticalScroll(
         }
     }
     LaunchedEffect(lazyListState, scrollState, lazyGridState, isScreenActive, isControllerActive) {
-        if (!isScreenActive || !isControllerActive) return@LaunchedEffect
+        if (!isDesktop || !isScreenActive || !isControllerActive) return@LaunchedEffect
         var lastIndex = lazyListState?.firstVisibleItemIndex ?: lazyGridState?.firstVisibleItemIndex ?: 0
         var lastOffset = lazyListState?.firstVisibleItemScrollOffset
             ?: lazyGridState?.firstVisibleItemScrollOffset
@@ -2577,7 +2590,11 @@ fun Modifier.controllerFocusable(
     /** Appends the ambient group key to [id] so the same card in two rows gets distinct ids. */
     dedupeByGroup: Boolean = false,
     onSelect: () -> Unit,
-): Modifier = composed {
+): Modifier = if (!isDesktop) {
+    // Spatial focus engine is desktop/gamepad-only; Android TV uses Compose's native 2D
+    // FocusManager and skips all per-card StateFlow/animation/graphicsLayer allocations here.
+    this
+} else composed {
     val ambientZone = LocalControllerFocusZone.current
     val ambientGroupKey = LocalControllerGroupKey.current
     val ambientRowState = LocalControllerRowLazyListState.current

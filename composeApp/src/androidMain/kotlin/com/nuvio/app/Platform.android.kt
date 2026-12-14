@@ -1,8 +1,10 @@
 package com.nuvio.app
 
 import android.app.ActivityManager
+import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 
 class AndroidPlatform : Platform {
@@ -37,15 +39,20 @@ internal object AndroidPlatformCapabilities {
             memInfo.totalMem
         }.getOrDefault(0L)
         val maxHeap = Runtime.getRuntime().maxMemory()
-        val isTv = runCatching {
-            appCtx.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
-        }.getOrDefault(false)
+        val uiMode = appCtx.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        val isTv = uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+            runCatching {
+                appCtx.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+            }.getOrDefault(false)
         tvCached = isTv
         lowRamCached = (am?.isLowRamDevice == true) ||
             (totalRamBytes in 1L..2_500_000_000L) ||
             (maxHeap in 1L..256L * 1024L * 1024L)
         initialized = true
     }
+
+    val isTv: Boolean
+        get() = tvCached
 
     val isLowRam: Boolean
         get() = if (initialized) {

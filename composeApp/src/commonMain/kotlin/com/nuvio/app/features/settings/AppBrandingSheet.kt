@@ -37,11 +37,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nuvio.app.controller.PlatformVirtualKeyboard
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import com.nuvio.app.core.ui.NuvioModalBottomSheet
 import com.nuvio.app.core.ui.NuvioToastController
@@ -116,6 +118,7 @@ internal fun AppBrandingSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .focusProperties { canFocus = false }
                 .verticalScroll(rememberScrollState())
                 .padding(
                     start = tokens.spacing.sheetPadding,
@@ -188,12 +191,17 @@ internal fun AppBrandingSheet(
                             statusError = null
                         }
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .nuvioFocusBorder(tokens.shapes.button, borderWidth = 2.dp),
                     singleLine = true,
                     label = { Text(stringResource(Res.string.settings_appearance_branding_name_label)) },
                     placeholder = { Text(stringResource(Res.string.settings_appearance_branding_name_placeholder)) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { applyName() }),
+                    keyboardActions = KeyboardActions(onDone = {
+                        PlatformVirtualKeyboard.hide()
+                        applyName()
+                    }),
                     shape = tokens.shapes.button,
                 )
                 Button(
@@ -337,7 +345,9 @@ internal fun AppBrandingSheet(
                         imageUrlInput = it
                         statusError = null
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .nuvioFocusBorder(tokens.shapes.button, borderWidth = 2.dp),
                     enabled = !busyImporting,
                     singleLine = true,
                     label = { Text(stringResource(Res.string.settings_appearance_branding_url_label)) },
@@ -346,7 +356,10 @@ internal fun AppBrandingSheet(
                         keyboardType = KeyboardType.Uri,
                         imeAction = ImeAction.Done,
                     ),
-                    keyboardActions = KeyboardActions(onDone = { submitImageUrl() }),
+                    keyboardActions = KeyboardActions(onDone = {
+                        PlatformVirtualKeyboard.hide()
+                        submitImageUrl()
+                    }),
                     shape = tokens.shapes.button,
                 )
                 OutlinedButton(

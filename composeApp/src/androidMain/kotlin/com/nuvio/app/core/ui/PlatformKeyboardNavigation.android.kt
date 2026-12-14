@@ -1,11 +1,16 @@
 package com.nuvio.app.core.ui
 
+import android.app.Activity
 import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -28,44 +33,147 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import com.nuvio.app.controller.ControllerDirection
 import com.nuvio.app.controller.ControllerFocusEngine
-import com.nuvio.app.controller.ControllerFocusZone
 import com.nuvio.app.controller.ControllerManager
+import com.nuvio.app.controller.PlatformVirtualKeyboard
 import com.nuvio.app.controller.XboxButton
-import java.util.concurrent.atomic.AtomicInteger
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
+internal interface TvImeGateController {
+    fun unlockAndShowIme()
+    fun lockAndHideIme()
+}
+
+private fun showAndroidSoftInput(view: View?) {
+    if (view == null) return
+    val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+    val target = view.findFocus() ?: view
+    if (!target.hasFocus()) {
+        target.requestFocus()
+    }
+    imm.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)
+}
+
+private fun hideAndroidSoftInput(view: View?) {
+    if (view == null) return
+    val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+    imm.hideSoftInputFromWindow(view.windowToken, 0)
+}
+
 /**
  * Bridges Android TV / HDMI-CEC remote D-pad, OK/Enter, and remote shortcut key events from
- * [com.nuvio.app.MainActivity] into Nuvio's spatial focus engine ([ControllerFocusEngine]) and
- * Compose's [FocusManager], so the entire app is usable with only a TV remote (no mouse or keyboard).
+ * [com.nuvio.app.MainActivity] into Compose's native 2D [FocusManager] and app-level remote
+ * shortcuts, so the entire app is usable with only a TV remote (no mouse or pointer mode).
  */
 internal object AndroidTvNavigationBridge {
     @Volatile
     private var rootFocusManager: FocusManager? = null
 
-    private val imeEditingGateCount = AtomicInteger(0)
+    private val keyRoutingLock = Any()
+    private val keyRoutingState = TvKeyRoutingState()
 
     internal val isImeEditingActive: Boolean
-        get() = imeEditingGateCount.get() > 0
+        get() = keyRoutingState.isImeEditingActive
 
-    private var consumedKeyCode: Int? = null
+    private val imeGateStack = mutableListOf<TvImeGateController>()
+
+    @Volatile
+    private var boundActivityRef: WeakReference<Activity>? = null
+
+    private val androidVirtualKeyboardDelegate = object : PlatformVirtualKeyboard.Delegate {
+        override val isKeyboardActive: Boolean
+            get() = isImeEditingActive
+
+        override fun show(fromAutoFocus: Boolean) {
+            ControllerFocusEngine.clearFocus()
+            val topGate = synchronized(imeGateStack) { imeGateStack.lastOrNull() }
+            if (topGate != null) {
+                topGate.unlockAndShowIme()
+            } else {
+                val activity = boundActivityRef?.get()
+                val targetView = activity?.currentFocus ?: activity?.window?.decorView
+                targetView?.post { showAndroidSoftInput(targetView) }
+            }
+        }
+
+        override fun hide() {
+            val gates = synchronized(imeGateStack) { imeGateStack.toList() }
+            if (gates.isNotEmpty()) {
+                gates.forEach { it.lockAndHideIme() }
+            } else {
+                val activity = boundActivityRef?.get()
+                hideAndroidSoftInput(activity?.currentFocus ?: activity?.window?.decorView)
+            }
+        }
+    }
+
+    internal fun bindActivity(activity: Activity) {
+        boundActivityRef = WeakReference(activity)
+        PlatformVirtualKeyboard.delegate = androidVirtualKeyboardDelegate
+    }
+
+    internal fun unbindActivity(activity: Activity) {
+        if (boundActivityRef?.get() === activity) {
+            boundActivityRef = null
+            if (PlatformVirtualKeyboard.delegate === androidVirtualKeyboardDelegate) {
+                PlatformVirtualKeyboard.delegate = null
+            }
+        }
+    }
+
+    internal fun registerImeGate(controller: TvImeGateController) {
+        synchronized(imeGateStack) {
+            imeGateStack.removeAll { it === controller }
+            imeGateStack.add(controller)
+        }
+        if (PlatformVirtualKeyboard.delegate == null) {
+            PlatformVirtualKeyboard.delegate = androidVirtualKeyboardDelegate
+        }
+    }
+
+    internal fun unregisterImeGate(controller: TvImeGateController) {
+        synchronized(imeGateStack) {
+            imeGateStack.removeAll { it === controller }
+        }
+    }
 
     internal fun setImeEditingGateActive(active: Boolean) {
-        if (active) {
-            imeEditingGateCount.incrementAndGet()
-        } else {
-            imeEditingGateCount.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+        synchronized(keyRoutingLock) {
+            keyRoutingState.setImeEditingGateActive(active)
         }
     }
 
     internal fun registerFocusManager(focusManager: FocusManager?) {
         rootFocusManager = focusManager
+    }
+
+    internal fun markKeyConsumed(keyCode: Int) {
+        synchronized(keyRoutingLock) {
+            keyRoutingState.markKeyConsumed(keyCode)
+        }
+    }
+
+    internal fun consumeTrackedKeyUp(keyCode: Int): Boolean =
+        synchronized(keyRoutingLock) {
+            keyRoutingState.consumeTrackedKeyUp(keyCode)
+        }
+
+    internal fun resetStateForTest() {
+        synchronized(keyRoutingLock) {
+            keyRoutingState.reset()
+        }
+        synchronized(imeGateStack) {
+            imeGateStack.clear()
+        }
+        rootFocusManager = null
     }
 
     internal fun isAndroidTvDevice(context: Context): Boolean {
@@ -79,9 +187,14 @@ internal object AndroidTvNavigationBridge {
     }
 
     internal fun handleKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_UP && consumedKeyCode == event.keyCode) {
-            consumedKeyCode = null
-            return true
+        val preDecision = synchronized(keyRoutingLock) {
+            keyRoutingState.preDispatchDecision(
+                isActionUp = event.action == KeyEvent.ACTION_UP,
+                keyCode = event.keyCode,
+            )
+        }
+        if (preDecision != null) {
+            return preDecision
         }
         if (event.action != KeyEvent.ACTION_DOWN) {
             return false
@@ -90,9 +203,9 @@ internal object AndroidTvNavigationBridge {
         val isRepeat = event.repeatCount > 0
         val activeFocusManager = ComposePopupFocus.active ?: rootFocusManager
 
-        // Select / OK / Enter activates the spatially focused node (Home, Library, Catalog, Top Nav,
-        // Overlays). When no spatial node is focused, return false so Compose natively clicks the
-        // Compose-focused button/switch/chip or opens the TV soft keyboard on an OutlinedTextField.
+        // Select / OK / Enter: on Android TV, Compose owns focus across all screens so returning
+        // false lets Compose natively activate the focused card/button/switch or unlock the TV
+        // soft keyboard inside PlatformTvImeGate.
         when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_CENTER,
             KeyEvent.KEYCODE_ENTER,
@@ -101,8 +214,8 @@ internal object AndroidTvNavigationBridge {
             -> {
                 if (isRepeat) return false
                 ControllerManager.notifyNavigationInput()
-                if (ControllerManager.dispatchKeyboardSelect()) {
-                    consumedKeyCode = event.keyCode
+                if (!ControllerFocusEngine.deferNavigationToCompose && ControllerManager.dispatchKeyboardSelect()) {
+                    markKeyConsumed(event.keyCode)
                     return true
                 }
                 return false
@@ -133,11 +246,11 @@ internal object AndroidTvNavigationBridge {
                 else -> null
             }
             if (shortcutButton != null) {
-                if (shortcutButton == XboxButton.Menu) {
+                if (shortcutButton == XboxButton.Menu && !ControllerFocusEngine.deferNavigationToCompose) {
                     activeFocusManager?.clearFocus(force = true)
                 }
                 if (ControllerManager.dispatchKeyboardShortcut(shortcutButton)) {
-                    consumedKeyCode = event.keyCode
+                    markKeyConsumed(event.keyCode)
                     return true
                 }
             }
@@ -153,43 +266,27 @@ internal object AndroidTvNavigationBridge {
 
         ControllerManager.notifyNavigationInput()
 
-        val wasFocusedInNavBar =
-            ControllerFocusEngine.focusedNodeSnapshot.value?.zone == ControllerFocusZone.Navigation
-
-        // 1. Spatial focus engine owns Home shelves, Library toolbar/grid, Catalogs, Top Nav bar,
-        // and PosterZoomActionOverlay.
-        if (ControllerManager.dispatchKeyboardNavigation(direction)) {
-            consumedKeyCode = event.keyCode
+        if (!ControllerFocusEngine.deferNavigationToCompose &&
+            ControllerManager.dispatchKeyboardNavigation(direction)
+        ) {
+            markKeyConsumed(event.keyCode)
             return true
         }
 
-        // 2. Pressing Down from Top Navigation Bar on a Compose-driven tab (e.g., Settings or Search)
-        // hands focus smoothly from the Top Nav pill down into Compose content.
-        if (wasFocusedInNavBar && direction == ControllerDirection.Down && activeFocusManager != null) {
-            ControllerFocusEngine.clearFocus()
-            activeFocusManager.clearFocus(force = true)
-            if (!ContentEntry.request()) {
-                activeFocusManager.moveFocus(FocusDirection.Next)
-            }
-            consumedKeyCode = event.keyCode
-            return true
-        }
-
-        // 3. On Compose-driven screens (Details, Streams, Settings, Search, Media Servers):
-        // if nothing holds Compose focus yet, seed focus immediately so the very first D-pad press works.
+        // If nothing holds Compose focus yet (e.g. first D-pad press after launch or tab change),
+        // seed focus immediately into screen content so the very first remote press lands visibly.
         if (ComposePopupFocus.active == null && !FocusPresence.hasAnyFocus && activeFocusManager != null) {
             activeFocusManager.clearFocus(force = true)
             if (!ContentEntry.request()) {
                 activeFocusManager.moveFocus(FocusDirection.Next)
             }
-            consumedKeyCode = event.keyCode
+            markKeyConsumed(event.keyCode)
             return true
         }
 
-        // 4. Let Android Compose's own focused key handlers (sliders, text fields, custom
-        // onKeyEvent/onPreviewKeyEvent) run first via super.dispatchKeyEvent. If Compose does not
-        // consume the D-pad key, MainActivity calls handleUnhandledKeyEvent to drive FocusManager
-        // directional movement and page scrolling reliably even in touch mode.
+        // Let Compose's focused key handlers (sliders, text fields, onPreviewKeyEvent, native 2D
+        // FocusManager) run first via super.dispatchKeyEvent. If Compose does not consume the D-pad
+        // event (e.g. touch-mode TV boxes), MainActivity invokes handleUnhandledKeyEvent next.
         return false
     }
 
@@ -217,26 +314,36 @@ internal object AndroidTvNavigationBridge {
             ControllerDirection.Down -> FocusDirection.Down
         }
         if (activeFocusManager.moveFocus(composeDirection)) {
-            consumedKeyCode = event.keyCode
+            markKeyConsumed(event.keyCode)
             return true
         }
-        // Pressing Up at the very top of a Compose-driven root tab (Settings/Search) returns
-        // focus to the Top Navigation Bar so a 5-button CEC remote can switch tabs.
-        if (direction == ControllerDirection.Up &&
-            !ControllerFocusEngine.hasInteractiveContent &&
-            !ControllerFocusEngine.deferNavigationToCompose &&
-            ComposePopupFocus.active == null &&
-            ControllerManager.dispatchKeyboardShortcut(XboxButton.Menu)
+        // Pressing Down from the floating Top Navigation Bar enters active tab content even when
+        // the centered nav bar does not directly align above the first focusable item.
+        if (TopBarFocus.hasFocus &&
+            direction == ControllerDirection.Down &&
+            ComposePopupFocus.active == null
         ) {
             activeFocusManager.clearFocus(force = true)
-            consumedKeyCode = event.keyCode
+            if (ContentEntry.request() || activeFocusManager.moveFocus(FocusDirection.Next)) {
+                markKeyConsumed(event.keyCode)
+                return true
+            }
+        }
+        // Pressing Up at the very top of a root tab reaches the floating Top Navigation Bar so a
+        // 5-button TV/CEC remote can always switch tabs (including from Settings sidebar or chips).
+        if (!TopBarFocus.hasFocus &&
+            direction == ControllerDirection.Up &&
+            ComposePopupFocus.active == null &&
+            TopBarEntry.request()
+        ) {
+            markKeyConsumed(event.keyCode)
             return true
         }
         if (ComposePopupFocus.active == null &&
             (direction == ControllerDirection.Up || direction == ControllerDirection.Down) &&
             ControllerFocusEngine.scrollActivePage(down = direction == ControllerDirection.Down)
         ) {
-            consumedKeyCode = event.keyCode
+            markKeyConsumed(event.keyCode)
             return true
         }
         return false
@@ -269,6 +376,7 @@ actual fun PlatformKeyboardNavigationHost() {
         ControllerFocusEngine.routeGeneration.collect {
             delay(180)
             if (!ControllerManager.isNavigationActive.value) return@collect
+            if (ComposePopupFocus.active != null) return@collect
             if (ControllerFocusEngine.hasInteractiveContent && !ControllerFocusEngine.deferNavigationToCompose) {
                 if (ControllerFocusEngine.focusedNodeId.value == null) {
                     ControllerFocusEngine.ensureValidFocus()
@@ -287,8 +395,12 @@ actual fun PlatformKeyboardNavigationHost() {
 @Composable
 actual fun PlatformTvImeGate(content: @Composable () -> Unit) {
     val keyboardController = LocalSoftwareKeyboardController.current
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     var activeInputSessions by remember { mutableIntStateOf(0) }
     var imeUnlocked by remember { mutableStateOf(false) }
+    var sawImeVisibleDuringUnlock by remember { mutableStateOf(false) }
 
     val isEditing = activeInputSessions > 0 && imeUnlocked
     DisposableEffect(isEditing) {
@@ -300,20 +412,71 @@ actual fun PlatformTvImeGate(content: @Composable () -> Unit) {
         }
     }
 
-    val interceptor = remember(keyboardController) {
+    // When Android's system IME window closes after having been shown (e.g. system Back or Hide
+    // button on TV keyboard), reset imeUnlocked so D-pad navigation resumes immediately.
+    LaunchedEffect(imeUnlocked, isImeVisible) {
+        if (!imeUnlocked) {
+            sawImeVisibleDuringUnlock = false
+        } else if (isImeVisible) {
+            sawImeVisibleDuringUnlock = true
+        } else if (sawImeVisibleDuringUnlock) {
+            sawImeVisibleDuringUnlock = false
+            imeUnlocked = false
+        }
+    }
+
+    fun unlockAndShowIme() {
+        ControllerFocusEngine.clearFocus()
+        imeUnlocked = true
+        keyboardController?.show()
+        view.post {
+            keyboardController?.show()
+            showAndroidSoftInput(view)
+        }
+    }
+
+    fun lockAndHideIme() {
+        imeUnlocked = false
+        sawImeVisibleDuringUnlock = false
+        keyboardController?.hide()
+        hideAndroidSoftInput(view)
+    }
+
+    val gateController = remember(keyboardController, view) {
+        object : TvImeGateController {
+            override fun unlockAndShowIme() = unlockAndShowIme()
+            override fun lockAndHideIme() = lockAndHideIme()
+        }
+    }
+    DisposableEffect(gateController) {
+        AndroidTvNavigationBridge.registerImeGate(gateController)
+        onDispose { AndroidTvNavigationBridge.unregisterImeGate(gateController) }
+    }
+
+    val interceptor = remember(keyboardController, view) {
         PlatformTextInputInterceptor { request, nextHandler ->
             activeInputSessions += 1
             try {
                 if (ControllerManager.isNavigationActive.value && !imeUnlocked) {
                     keyboardController?.hide()
+                    hideAndroidSoftInput(view)
                     snapshotFlow { imeUnlocked || !ControllerManager.isNavigationActive.value }.first { it }
+                }
+                if (imeUnlocked) {
+                    ControllerFocusEngine.clearFocus()
+                    view.post {
+                        keyboardController?.show()
+                        showAndroidSoftInput(view)
+                    }
                 }
                 nextHandler.startInputMethod(request)
             } finally {
                 activeInputSessions = (activeInputSessions - 1).coerceAtLeast(0)
                 if (activeInputSessions == 0) {
                     imeUnlocked = false
+                    sawImeVisibleDuringUnlock = false
                     keyboardController?.hide()
+                    hideAndroidSoftInput(view)
                 }
             }
         }
@@ -337,7 +500,7 @@ actual fun PlatformTvImeGate(content: @Composable () -> Unit) {
                 when (keyEvent.key) {
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         if (activeInputSessions > 0 && !imeUnlocked) {
-                            imeUnlocked = true
+                            unlockAndShowIme()
                             true
                         } else {
                             false
@@ -345,8 +508,7 @@ actual fun PlatformTvImeGate(content: @Composable () -> Unit) {
                     }
                     Key.Escape, Key.Back -> {
                         if (imeUnlocked && activeInputSessions > 0) {
-                            imeUnlocked = false
-                            keyboardController?.hide()
+                            lockAndHideIme()
                             true
                         } else {
                             false

@@ -56,6 +56,7 @@ import androidx.navigation3.ui.NavDisplay
 import androidx.navigationevent.DirectNavigationEventInput
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import com.nuvio.app.core.ui.LocalPosterClickAnchor
+import com.nuvio.app.core.ui.TopBarEntry
 import com.nuvio.app.core.ui.LocalVerticalBarPadding
 import com.nuvio.app.core.ui.collectMappedAsState
 import com.nuvio.app.navigation.PosterNavigationState
@@ -1539,17 +1540,21 @@ internal fun MainAppContent(
                         }
                     },
                     onOpenNavigation = {
-                        ControllerFocusEngine.setNavigationZoneExpanded(true)
-                        val tabName = when (selectedTab) {
-                            AppScreenTab.Home -> "home"
-                            AppScreenTab.Search -> "search"
-                            AppScreenTab.Library -> "library"
-                            AppScreenTab.Settings -> "settings"
+                        if (!isDesktop) {
+                            TopBarEntry.request()
+                        } else {
+                            ControllerFocusEngine.setNavigationZoneExpanded(true)
+                            val tabName = when (selectedTab) {
+                                AppScreenTab.Home -> "home"
+                                AppScreenTab.Search -> "search"
+                                AppScreenTab.Library -> "library"
+                                AppScreenTab.Settings -> "settings"
+                            }
+                            // The navigation rail can be a sidebar or the floating top bar depending on
+                            // the Desktop Navigation setting; try the top bar first, then the sidebar.
+                            ControllerFocusEngine.requestFocus("top_nav_$tabName", triggerScroll = false) ||
+                                ControllerFocusEngine.requestFocus("sidebar_$tabName", triggerScroll = false)
                         }
-                        // The navigation rail can be a sidebar or the floating top bar depending on
-                        // the Desktop Navigation setting; try the top bar first, then the sidebar.
-                        ControllerFocusEngine.requestFocus("top_nav_$tabName", triggerScroll = false) ||
-                            ControllerFocusEngine.requestFocus("sidebar_$tabName", triggerScroll = false)
                     },
                 )
 

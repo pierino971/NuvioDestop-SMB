@@ -89,6 +89,15 @@ internal fun PlaybackVideoSettings(
                     if (!isDesktop) {
                         SettingsGroupDivider(isTablet = isTablet)
                         SettingsSwitchRow(
+                            title = stringResource(Res.string.settings_playback_auto_frame_rate),
+                            description = stringResource(Res.string.settings_playback_auto_frame_rate_description),
+                            checked = settings.autoFrameRateEnabled,
+                            enabled = decoderEnabled,
+                            isTablet = isTablet,
+                            onCheckedChange = PlayerSettingsRepository::setAutoFrameRateEnabled,
+                        )
+                        SettingsGroupDivider(isTablet = isTablet)
+                        SettingsSwitchRow(
                             title = stringResource(Res.string.settings_playback_map_dv7_to_hevc),
                             description = stringResource(Res.string.settings_playback_map_dv7_to_hevc_description),
                             checked = settings.mapDV7ToHevc,

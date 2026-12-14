@@ -26,6 +26,7 @@ internal object NuvioExoPlayerPerformanceHelper {
     private const val LOOPBACK_BUFFER_FOR_PLAYBACK_MS = 1_500
     private const val LOOPBACK_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_500
     private const val LOOPBACK_TARGET_BUFFER_MB = 32
+    private const val LOOPBACK_HEAP_TARGET_BUFFER_MB = 16
     private const val LOW_RAM_MIN_BUFFER_MS = 10_000
     private const val LOW_RAM_MAX_BUFFER_MS = 25_000
     private const val LOW_RAM_TARGET_BUFFER_MB = 32
@@ -80,7 +81,7 @@ internal object NuvioExoPlayerPerformanceHelper {
             totalMem <= 0L -> 200
             totalMem < 1.15 * gb -> 64
             totalMem < 1.45 * gb -> 64
-            totalMem < 2.3 * gb -> 96
+            totalMem < 2.3 * gb -> 64
             totalMem < 3.2 * gb -> 500
             totalMem < 4.8 * gb -> 1000
             totalMem < 6.8 * gb -> 1600
@@ -101,6 +102,7 @@ internal object NuvioExoPlayerPerformanceHelper {
         loopbackSource: Boolean,
         localFileSource: Boolean,
         lowRamDevice: Boolean,
+        nativeMemoryEnabled: Boolean = enabled,
     ): StockLoadControlProfile = when {
         loopbackSource -> StockLoadControlProfile(
             minBufferMs = LOOPBACK_MIN_BUFFER_MS,
@@ -109,7 +111,7 @@ internal object NuvioExoPlayerPerformanceHelper {
             bufferForPlaybackAfterRebufferMs = LOOPBACK_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
             backBufferMs = 0,
             retainBackBufferFromKeyframe = false,
-            targetBufferBytes = LOOPBACK_TARGET_BUFFER_MB * 1024 * 1024,
+            targetBufferBytes = (if (nativeMemoryEnabled) LOOPBACK_TARGET_BUFFER_MB else LOOPBACK_HEAP_TARGET_BUFFER_MB) * 1024 * 1024,
             prioritizeTimeOverSizeThresholds = false,
         )
         localFileSource -> StockLoadControlProfile(
@@ -228,11 +230,12 @@ internal object NuvioExoPlayerPerformanceHelper {
             loopbackSource = loopbackSource,
             localFileSource = localFileSource,
             lowRamDevice = lowRamDevice,
+            nativeMemoryEnabled = enabled,
         )
-        val targetMb = (profile.targetBufferBytes / (1024 * 1024)).coerceAtLeast(MIN_BUFFER_MB)
+        val rawTargetMb = profile.targetBufferBytes / (1024 * 1024)
         if (enabled) {
             return nativeLoadControl(
-                targetBufferMb = targetMb,
+                targetBufferMb = rawTargetMb.coerceAtLeast(MIN_BUFFER_MB),
                 minBufferMs = profile.minBufferMs,
                 maxBufferMs = profile.maxBufferMs,
                 bufferForPlaybackMs = profile.bufferForPlaybackMs,
@@ -242,7 +245,7 @@ internal object NuvioExoPlayerPerformanceHelper {
         }
         Log.i(
             TAG,
-            "${if (loopbackSource) "loopback" else "local file"} load control targetMb=$targetMb " +
+            "${if (loopbackSource) "loopback" else "local file"} load control targetMb=$rawTargetMb " +
                 "minMs=${profile.minBufferMs} maxMs=${profile.maxBufferMs}",
         )
         return DefaultLoadControl.Builder()

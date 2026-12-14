@@ -26,6 +26,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -59,13 +61,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.controller.ControllerFocusZone
+import com.nuvio.app.controller.PlatformVirtualKeyboard
 import com.nuvio.app.controller.controllerFocusable
 import com.nuvio.app.core.diagnostics.AppDiagnostics
 import com.nuvio.app.core.ui.ScreenActivityEffect
@@ -543,14 +552,16 @@ fun LibraryScreen(
                                         stringResource(Res.string.library_layout_show_horizontal)
                                     }
                                     IconButton(
-                                        modifier = Modifier.controllerFocusable(
-                                            id = "library_header_layout_toggle",
-                                            zone = ControllerFocusZone.Content,
-                                            groupKey = "library_header_actions",
-                                            cornerRadius = 20.dp,
-                                            selectLabel = layoutActionLabel,
-                                            onSelect = { LibraryDisplaySettingsRepository.setLayoutMode(targetLayout) },
-                                        ),
+                                        modifier = Modifier
+                                            .nuvioFocusBorder(CircleShape, borderWidth = 2.dp)
+                                            .controllerFocusable(
+                                                id = "library_header_layout_toggle",
+                                                zone = ControllerFocusZone.Content,
+                                                groupKey = "library_header_actions",
+                                                cornerRadius = 20.dp,
+                                                selectLabel = layoutActionLabel,
+                                                onSelect = { LibraryDisplaySettingsRepository.setLayoutMode(targetLayout) },
+                                            ),
                                         onClick = {
                                             LibraryDisplaySettingsRepository.setLayoutMode(targetLayout)
                                         },
@@ -1137,23 +1148,37 @@ private fun CloudLibrarySearchField(
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     OutlinedTextField(
         value = query,
         onValueChange = onQueryChange,
         modifier = modifier
             .fillMaxWidth()
+            .focusRequester(focusRequester)
             .nuvioFocusBorder(RoundedCornerShape(12.dp), borderWidth = 2.dp)
             .controllerFocusable(
                 id = "cloud_library_search",
                 zone = ControllerFocusZone.Content,
                 groupKey = "cloud_library_search",
+                isTextInput = true,
                 shape = RoundedCornerShape(12.dp),
                 cornerRadius = 12.dp,
                 selectLabel = stringResource(Res.string.cloud_library_search_label),
-                onSelect = {},
+                onSelect = {
+                    focusRequester.requestFocus()
+                    PlatformVirtualKeyboard.show()
+                },
             ),
         singleLine = true,
         shape = RoundedCornerShape(12.dp),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(
+            onSearch = {
+                PlatformVirtualKeyboard.hide()
+                focusManager.moveFocus(FocusDirection.Down)
+            },
+        ),
         placeholder = { Text(stringResource(Res.string.cloud_library_search_label)) },
         leadingIcon = {
             Icon(
@@ -1163,7 +1188,10 @@ private fun CloudLibrarySearchField(
         },
         trailingIcon = {
             if (query.isNotEmpty()) {
-                IconButton(onClick = { onQueryChange("") }) {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = Modifier.nuvioFocusBorder(CircleShape, borderWidth = 2.dp),
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(Res.string.compose_search_clear),
@@ -1299,6 +1327,7 @@ private fun LibrarySourceToolbar(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusProperties { canFocus = false }
                         .horizontalScroll(tabsScrollState),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1313,6 +1342,7 @@ private fun LibrarySourceToolbar(
                     Row(
                         modifier = Modifier
                             .weight(1f)
+                            .focusProperties { canFocus = false }
                             .horizontalScroll(actionsScrollState),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1332,6 +1362,7 @@ private fun LibrarySourceToolbar(
                     modifier = Modifier
                         .weight(1f)
                         .nuvioDesktopDragScroll(actionsScrollState)
+                        .focusProperties { canFocus = false }
                         .horizontalScroll(actionsScrollState),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1460,6 +1491,7 @@ private fun CloudLibraryToolbar(
                 modifier = Modifier
                     .weight(1f)
                     .nuvioDesktopDragScroll(filterScrollState)
+                    .focusProperties { canFocus = false }
                     .horizontalScroll(filterScrollState),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1619,7 +1651,10 @@ private fun CloudLibraryRow(
                     )
                 }
                 if (playableCount > 0) {
-                    IconButton(onClick = onClick) {
+                    IconButton(
+                        onClick = onClick,
+                        modifier = Modifier.nuvioFocusBorder(CircleShape, borderWidth = 2.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
                             contentDescription = stringResource(Res.string.action_play),
@@ -1964,6 +1999,7 @@ private fun LazyListScope.favoritesLibraryContent(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
                 .nuvioDesktopDragScroll(scrollState)
+                .focusProperties { canFocus = false }
                 .horizontalScroll(scrollState),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,

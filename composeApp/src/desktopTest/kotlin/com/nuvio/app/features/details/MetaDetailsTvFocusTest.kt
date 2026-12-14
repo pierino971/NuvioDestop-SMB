@@ -1,6 +1,8 @@
 package com.nuvio.app.features.details
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -28,6 +31,8 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.assertIsFocused
@@ -563,5 +568,179 @@ class MetaDetailsTvFocusTest {
         compose.waitForIdle()
         assertTrue(sliderValue > before, "Pressing DirectionRight on focused Slider should increment value (before=$before after=$sliderValue)")
         compose.onNodeWithTag("settings_slider").assertIsFocused()
+    }
+
+    @Test
+    fun nestedScrollableLazyColumnAndLazyRowMoveRightAndDownDirectlyWithoutContainerTrap() {
+        var focusManagerRef: FocusManager? = null
+
+        compose.setContent {
+            NuvioTheme {
+                Box(
+                    modifier = Modifier
+                        .size(960.dp, 540.dp)
+                        .nuvioTrackFocusPresence(),
+                ) {
+                    focusManagerRef = LocalFocusManager.current
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nuvioContentEntry(forScrollableContainer = true),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        items(2) { rowIdx ->
+                            LazyRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusProperties { canFocus = false },
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                items(3) { colIdx ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(140.dp, 180.dp)
+                                            .testTag("card_${rowIdx}_${colIdx}")
+                                            .clickable {},
+                                    ) {
+                                        Text("R${rowIdx}C${colIdx}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        compose.waitForIdle()
+
+        compose.runOnIdle {
+            assertTrue(ContentEntry.request(), "ContentEntry.request() should land directly on card_0_0")
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("card_0_0").assertIsFocused()
+
+        // Pressing Right moves directly to card_0_1 (no intermediate DOM container stop!)
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Right)) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("card_0_1").assertIsFocused()
+
+        // Pressing Down moves directly to row 1's card_1_1 (skips LazyRow FocusTargetNode!)
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Down)) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("card_1_1").assertIsFocused()
+
+        // Pressing Left moves directly to card_1_0
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Left)) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("card_1_0").assertIsFocused()
+    }
+
+    @Test
+    fun tabletSettingsSidebarAutoSelectsCategoryAndMovesDirectlyToLazyColumnItemsAndBack() {
+        var focusManagerRef: FocusManager? = null
+        var selectedCategory by mutableStateOf("Look")
+
+        compose.setContent {
+            NuvioTheme {
+                val categoryEntryRequester = remember { FocusRequester() }
+                val rightPaneRequester = remember { FocusRequester() }
+                Row(
+                    modifier = Modifier
+                        .size(960.dp, 540.dp)
+                        .nuvioTrackFocusPresence(),
+                ) {
+                    focusManagerRef = LocalFocusManager.current
+                    Column(
+                        modifier = Modifier
+                            .width(240.dp)
+                            .fillMaxSize()
+                            .focusProperties {
+                                onEnter = {
+                                    if (requestedFocusDirection == FocusDirection.Left) {
+                                        categoryEntryRequester.requestFocus()
+                                    }
+                                }
+                            }
+                            .focusGroup(),
+                    ) {
+                        listOf("Look", "Playback", "Addons").forEach { cat ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("sidebar_$cat")
+                                    .onFocusChanged {
+                                        if (it.isFocused && selectedCategory != cat) {
+                                            selectedCategory = cat
+                                        }
+                                    }
+                                    .focusProperties {
+                                        right = rightPaneRequester
+                                    }
+                                    .then(
+                                        if (cat == selectedCategory) {
+                                            Modifier.focusRequester(categoryEntryRequester)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .clickable { selectedCategory = cat },
+                            ) {
+                                Text(cat)
+                            }
+                        }
+                    }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nuvioContentEntry(entryRequester = rightPaneRequester, forScrollableContainer = true),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(4) { idx ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(56.dp)
+                                    .testTag("setting_${selectedCategory}_$idx")
+                                    .clickable {},
+                            ) {
+                                Text("$selectedCategory #$idx")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        compose.waitForIdle()
+
+        // Seed focus on first sidebar item ("Look")
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Next)) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("sidebar_Look").assertIsFocused()
+
+        // Move Down -> auto-selects "Playback" without needing OK click
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Down)) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("sidebar_Playback").assertIsFocused()
+        assertEquals("Playback", selectedCategory)
+
+        // Press Right -> lands directly on first Playback setting (NOT trapped on LazyColumn!)
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Right)) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("setting_Playback_0").assertIsFocused()
+
+        // Move down two settings inside Playback, then press Left -> returns cleanly to active sidebar item ("Playback")!
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Down)) }
+        compose.waitForIdle()
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Down)) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("setting_Playback_2").assertIsFocused()
+
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Left)) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("sidebar_Playback").assertIsFocused()
+        assertEquals("Playback", selectedCategory)
     }
 }

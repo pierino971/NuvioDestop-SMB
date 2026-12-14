@@ -93,6 +93,7 @@ import com.nuvio.app.core.ui.NuvioDesktopAnimation
 import com.nuvio.app.core.ui.NuvioAsyncImage as AsyncImage
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.platformTouchScroll
 import dev.chrisbanes.haze.HazeState
 import com.nuvio.app.isIos
@@ -451,6 +452,7 @@ private fun SidebarProfileSwitcherRow(
             .fillMaxWidth()
             .height(40.dp)
             .clip(tokens.shapes.compactCard)
+            .nuvioFocusBorder(tokens.shapes.compactCard, borderWidth = 2.dp)
             .background(
                 if (isActive) {
                     tokens.colors.overlaySelected
@@ -513,6 +515,7 @@ private fun SidebarAddProfileRow(
             .fillMaxWidth()
             .height(40.dp)
             .clip(tokens.shapes.compactCard)
+            .nuvioFocusBorder(tokens.shapes.compactCard, borderWidth = 2.dp)
             .clickable(onClick = onClick)
             .controllerFocusable(
                 id = "profile_switch_add",
@@ -639,6 +642,7 @@ private fun SidebarCompactPinEntry(
                 modifier = Modifier
                     .size(30.dp)
                     .clip(tokens.shapes.avatar)
+                    .nuvioFocusBorder(tokens.shapes.avatar, borderWidth = 2.dp)
                     .background(tokens.colors.surfaceCard)
                     .clickable(onClick = onCancel)
                     .controllerFocusable(
@@ -738,6 +742,7 @@ private fun SidebarCompactPinKeypad(
                                 modifier = Modifier
                                     .size(30.dp)
                                     .clip(tokens.shapes.avatar)
+                                    .nuvioFocusBorder(tokens.shapes.avatar, borderWidth = 2.dp)
                                     .background(tokens.colors.surface)
                                     .clickable(onClick = onBackspace)
                                     .controllerFocusable(
@@ -762,6 +767,7 @@ private fun SidebarCompactPinKeypad(
                                 modifier = Modifier
                                     .size(30.dp)
                                     .clip(tokens.shapes.avatar)
+                                    .nuvioFocusBorder(tokens.shapes.avatar, borderWidth = 2.dp)
                                     .background(tokens.colors.surface)
                                     .clickable { onDigit(key) }
                                     .controllerFocusable(

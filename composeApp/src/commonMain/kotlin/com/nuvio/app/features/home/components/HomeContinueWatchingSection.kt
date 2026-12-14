@@ -722,6 +722,7 @@ private fun ContinueWatchingCard(
                 onLongClick = onLongClick,
                 zoomImageUrl = imageUrl,
                 zoomCornerRadius = cardMetrics.cornerRadius,
+                focusId = "cw_card_${item.parentMetaType}_${item.parentMetaId}_${item.videoId}",
             )
             .width(cardMetrics.width)
             .aspectRatio(PosterLandscapeAspectRatio)
@@ -912,6 +913,7 @@ private fun ContinueWatchingWideCard(
                 onLongClick = onLongClick,
                 zoomImageUrl = artworkUrl,
                 zoomCornerRadius = cornerRadius,
+                focusId = "cw_wide_${item.parentMetaType}_${item.parentMetaId}_${item.videoId}",
             )
             .width(layout.wideCardWidth)
             .height(layout.wideCardHeight)
@@ -1062,6 +1064,7 @@ private fun ContinueWatchingPosterCard(
                     zoomImageUrl = imageUrl,
                     zoomCornerRadius = cornerRadius,
                     hoverScaleEnabled = false,
+                    focusId = "cw_poster_${item.parentMetaType}_${item.parentMetaId}_${item.videoId}",
                 ),
         ) {
             val shouldBlurArtwork = item.shouldBlurContinueWatchingArtwork(

@@ -13,10 +13,12 @@ class ControllerFocusEngineTvTest {
     fun tearDown() {
         ControllerFocusEngine.clearFocus()
         ControllerFocusEngine.deferNavigationToCompose = false
+        ControllerFocusEngine.nowEpochMsProvider = { kotlin.time.Clock.System.now().toEpochMilliseconds() }
         listOf(
             "top_nav_home",
             "top_nav_search",
             "top_nav_library",
+            "top_nav_settings",
             "row0_a",
             "row0_b",
             "row1_a",
@@ -33,6 +35,12 @@ class ControllerFocusEngineTvTest {
             "cloud_library_row_a",
             "cloud_library_row_b",
             "cloud_library_row_c",
+            "search_recent:1",
+            "search_recent:2",
+            "search_recent:3",
+            "smb_bookshelf_conn_1",
+            "smb_bookshelf_conn_2",
+            "smb_bookshelf_conn_3",
         ).forEach { ControllerFocusEngine.removeNode(it) }
     }
 
@@ -213,6 +221,87 @@ class ControllerFocusEngineTvTest {
         assertEquals("cloud_library_row_b", ControllerFocusEngine.focusedNodeId.value)
         assertTrue(ControllerFocusEngine.handleEvent(ControllerEvent.Navigate(ControllerDirection.Down)))
         assertEquals("cloud_library_row_c", ControllerFocusEngine.focusedNodeId.value)
+    }
+
+    @Test
+    fun focusingNavigationSetsManualSidebarOpenAndClampsRightEdge() {
+        ControllerManager.notifyNavigationInput()
+
+        ControllerFocusEngine.upsertNode(
+            node(id = "top_nav_home", zone = ControllerFocusZone.Navigation, groupKey = "top_nav", rect = Rect(100f, 20f, 220f, 64f), defaultFocus = true),
+        )
+        ControllerFocusEngine.upsertNode(
+            node(id = "top_nav_settings", zone = ControllerFocusZone.Navigation, groupKey = "top_nav", rect = Rect(460f, 20f, 580f, 64f)),
+        )
+        assertTrue(ControllerFocusEngine.requestFocus("top_nav_home", triggerScroll = false))
+        assertEquals("top_nav_home", ControllerFocusEngine.focusedNodeId.value)
+
+        // Upserting a default Content node while user explicitly focused Navigation must NOT yank
+        // focus back to Content item 0.
+        ControllerFocusEngine.upsertNode(
+            node(id = "row0_a", zone = ControllerFocusZone.Content, groupKey = "shelf_1", rect = Rect(80f, 160f, 240f, 380f), defaultFocus = true),
+        )
+        assertEquals("top_nav_home", ControllerFocusEngine.focusedNodeId.value)
+
+        // Move Right to the rightmost Top Nav pill, then press Right again -> must clamp in Navigation.
+        assertTrue(ControllerFocusEngine.handleEvent(ControllerEvent.Navigate(ControllerDirection.Right)))
+        assertEquals("top_nav_settings", ControllerFocusEngine.focusedNodeId.value)
+        assertTrue(ControllerFocusEngine.handleEvent(ControllerEvent.Navigate(ControllerDirection.Right)))
+        assertEquals("top_nav_settings", ControllerFocusEngine.focusedNodeId.value)
+    }
+
+    @Test
+    fun searchRecentAndSmbFolderPerRowGroupKeysNavigateSequentially() {
+        ControllerManager.notifyNavigationInput()
+
+        ControllerFocusEngine.upsertNode(
+            node(id = "search_recent:1", zone = ControllerFocusZone.Content, groupKey = "search_recent:1", rect = Rect(24f, 160f, 700f, 210f)),
+        )
+        ControllerFocusEngine.upsertNode(
+            node(id = "search_recent:2", zone = ControllerFocusZone.Content, groupKey = "search_recent:2", rect = Rect(24f, 220f, 700f, 270f)),
+        )
+        ControllerFocusEngine.upsertNode(
+            node(id = "search_recent:3", zone = ControllerFocusZone.Content, groupKey = "search_recent:3", rect = Rect(24f, 280f, 700f, 330f)),
+        )
+        assertTrue(ControllerFocusEngine.requestFocus("search_recent:1", triggerScroll = false))
+        assertTrue(ControllerFocusEngine.handleEvent(ControllerEvent.Navigate(ControllerDirection.Down)))
+        assertEquals("search_recent:2", ControllerFocusEngine.focusedNodeId.value)
+        assertTrue(ControllerFocusEngine.handleEvent(ControllerEvent.Navigate(ControllerDirection.Down)))
+        assertEquals("search_recent:3", ControllerFocusEngine.focusedNodeId.value)
+
+        ControllerFocusEngine.upsertNode(
+            node(id = "smb_bookshelf_conn_1", zone = ControllerFocusZone.Content, groupKey = "smb_bookshelf_conn_1", rect = Rect(24f, 400f, 700f, 470f)),
+        )
+        ControllerFocusEngine.upsertNode(
+            node(id = "smb_bookshelf_conn_2", zone = ControllerFocusZone.Content, groupKey = "smb_bookshelf_conn_2", rect = Rect(24f, 480f, 700f, 550f)),
+        )
+        assertTrue(ControllerFocusEngine.requestFocus("smb_bookshelf_conn_1", triggerScroll = false))
+        assertTrue(ControllerFocusEngine.handleEvent(ControllerEvent.Navigate(ControllerDirection.Down)))
+        assertEquals("smb_bookshelf_conn_2", ControllerFocusEngine.focusedNodeId.value)
+    }
+
+    @Test
+    fun ensureValidFocusTimesOutPendingRestoreEvenWithoutCoroutineScope() {
+        ControllerManager.notifyNavigationInput()
+        var nowMs = 10_000L
+        ControllerFocusEngine.nowEpochMsProvider = { nowMs }
+
+        ControllerFocusEngine.upsertNode(
+            node(id = "row0_a", zone = ControllerFocusZone.Content, groupKey = "shelf_1", rect = Rect(80f, 160f, 240f, 380f), defaultFocus = true),
+        )
+        ControllerFocusEngine.clearFocus()
+
+        // Request focus on a node that never mounts while scope is absent.
+        assertFalse(ControllerFocusEngine.focusNodeById("never_mounted_node", triggerScroll = false))
+        // Before timeout, ensureValidFocus waits for the pending node.
+        nowMs += 500L
+        assertFalse(ControllerFocusEngine.ensureValidFocus())
+
+        // Once PENDING_RESTORE_TIMEOUT_MS elapses, ensureValidFocus clears the dead pending ID and
+        // lands cleanly on valid content instead of staying deadlocked forever.
+        nowMs += ControllerFocusEngine.PENDING_RESTORE_TIMEOUT_MS
+        assertTrue(ControllerFocusEngine.ensureValidFocus())
+        assertEquals("row0_a", ControllerFocusEngine.focusedNodeId.value)
     }
 
     private fun node(

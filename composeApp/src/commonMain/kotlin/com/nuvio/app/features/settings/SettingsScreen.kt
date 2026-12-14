@@ -10,6 +10,7 @@ import com.nuvio.app.core.ui.FocusPresence
 import com.nuvio.app.core.ui.nuvioDesktopDragScroll
 import com.nuvio.app.isDesktop
 
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.Modifier
@@ -951,6 +953,7 @@ private fun TabletSettingsScreen(
 
     val saveableStateHolder = rememberSaveableStateHolder()
     val categoryEntryRequester = remember { FocusRequester() }
+    val rightPaneRequester = remember { FocusRequester() }
 
     Row(modifier = Modifier.fillMaxSize()) {
         Surface(
@@ -962,7 +965,15 @@ private fun TabletSettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = topOffset),
+                    .padding(top = topOffset)
+                    .focusProperties {
+                        onEnter = {
+                            if (requestedFocusDirection == FocusDirection.Left) {
+                                categoryEntryRequester.requestFocus()
+                            }
+                        }
+                    }
+                    .focusGroup(),
             ) {
                 Text(
                     text = stringResource(Res.string.compose_settings_page_root),
@@ -989,14 +1000,19 @@ private fun TabletSettingsScreen(
                             }
                         },
                         modifier = Modifier
+                            .onFocusChanged { focusState ->
+                                if (focusState.isFocused && page == SettingsPage.Root && selectedCategory != category.name) {
+                                    selectedCategory = category.name
+                                }
+                            }
                             .focusProperties {
-                                if (category == SettingsCategory.entries.first()) {
+                                if (isDesktop && category == SettingsCategory.entries.first()) {
                                     up = FocusRequester.Cancel
                                 }
                                 if (category == SettingsCategory.entries.last()) {
                                     down = FocusRequester.Cancel
                                 }
-                                right = ContentEntry.requester
+                                right = rightPaneRequester
                             }
                             .then(
                                 if (category == activeCategory) {
@@ -1060,11 +1076,12 @@ private fun TabletSettingsScreen(
             }
             val watchPartyRowClick = watchPartyRow(onWatchPartyClick)
             val scrollViewportModifier = com.nuvio.app.controller.RegisterControllerVerticalScroll(lazyListState = listState)
-            Box(modifier = Modifier.fillMaxSize().nuvioContentEntry()) {
+            Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
+                        .nuvioContentEntry(entryRequester = rightPaneRequester, forScrollableContainer = true)
                         .then(scrollViewportModifier)
                         .nestedScroll(rootSearchRevealConnection)
                         .nuvioDesktopDragScroll(listState, Orientation.Vertical),

@@ -12,8 +12,8 @@ import kotlin.math.roundToInt
 
 /**
  * Boosts 16-bit and float PCM by the amplification [gainDbProvider] returns, clipping at full
- * scale. It stays active for PCM even at 0 dB, where it only copies, so a new gain applies to the
- * next buffer without reconfiguring the audio sink. Encoded passthrough audio is left alone.
+ * scale. Reports [isActive] as `false` at 0 dB so Media3's audio processing pipeline bypasses
+ * per-buffer PCM copies during normal playback. Encoded passthrough audio is left alone.
  */
 internal class GainAudioProcessor(
     private val gainDbProvider: () -> Int,
@@ -21,6 +21,9 @@ internal class GainAudioProcessor(
 
     private var appliedDb = AUDIO_AMPLIFICATION_MIN_DB
     private var scale = 1f
+
+    override fun isActive(): Boolean =
+        isGainAudioProcessorActive(superActive = super.isActive(), gainDb = gainDbProvider())
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         return when (inputAudioFormat.encoding) {

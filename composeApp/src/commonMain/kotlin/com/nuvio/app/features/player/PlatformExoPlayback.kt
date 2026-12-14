@@ -15,3 +15,18 @@ internal expect fun exoNativeMemoryInfo(): ExoNativeMemoryInfo?
 internal expect fun playbackCacheUsableSpaceBytes(): Long
 
 internal expect fun defaultHdmiPassthroughEnabled(): Boolean
+
+internal expect fun defaultAutoFrameRateEnabled(): Boolean
+
+internal expect fun defaultExoNativeMemoryEnabled(): Boolean
+
+internal expect fun defaultMapDV7ToHevc(): Boolean
+
+internal expect fun defaultAndroidLibmpvYuv420pEnabled(): Boolean
+
+internal expect fun defaultDownmixEnabled(): Boolean
+
+internal expect fun isFfmpegAudioDecoderActive(
+    decoderPriority: Int,
+    hdmiPassthroughEnabled: Boolean,
+): Boolean

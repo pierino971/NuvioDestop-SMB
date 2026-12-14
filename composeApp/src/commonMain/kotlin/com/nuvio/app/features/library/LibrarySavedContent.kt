@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -77,6 +78,7 @@ internal fun LibrarySavedControls(
         Row(
             modifier = Modifier
                 .nuvioDesktopDragScroll(filterRowScrollState)
+                .focusProperties { canFocus = false }
                 .horizontalScroll(filterRowScrollState),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -274,6 +276,7 @@ private fun LibraryFilterRow(
             content = content,
             modifier = Modifier
                 .nuvioDesktopDragScroll(filterScrollState)
+                .focusProperties { canFocus = false }
                 .horizontalScroll(filterScrollState),
         ) { measurables, _ ->
             val count = measurables.size

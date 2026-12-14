@@ -34,6 +34,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -97,6 +99,7 @@ fun NuvioScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
+                .nuvioContentEntry(forScrollableContainer = true)
                 .then(scrollViewportModifier)
                 .nuvioDesktopDragScroll(listState, Orientation.Vertical),
             contentPadding = PaddingValues(
@@ -378,14 +381,20 @@ fun NuvioInputField(
     shape: Shape = MaterialTheme.nuvio.shapes.compactCard,
     textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
     trailingContent: (@Composable (() -> Unit))? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     val tokens = MaterialTheme.nuvio
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .nuvioFocusBorder(shape, borderWidth = 2.dp),
         singleLine = true,
         shape = shape,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
         placeholder = {
             Text(
                 text = placeholder,

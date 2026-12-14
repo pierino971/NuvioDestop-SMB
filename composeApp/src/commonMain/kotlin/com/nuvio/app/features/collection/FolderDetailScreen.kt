@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalRippleConfiguration
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import androidx.compose.material3.MaterialTheme
@@ -67,6 +68,8 @@ import com.nuvio.app.core.ui.NuvioPosterShape
 import com.nuvio.app.core.ui.NuvioScreenHeader
 import com.nuvio.app.core.ui.catalogPosterBaseWidthDp
 import com.nuvio.app.core.ui.desktopPageHorizontalPaddingForWidth
+import com.nuvio.app.core.ui.nuvioContentEntry
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.nuvioSafeBottomPadding
 import com.nuvio.app.core.ui.posterGridColumnCountForViewport
 import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
@@ -380,13 +383,15 @@ private fun TabbedGridContent(
                             onClick = { onTabSelected(index) },
                             // Category tabs are part of the spatial grid: Up from the top poster row
                             // reaches them, Down returns to the posters and A selects a category.
-                            modifier = Modifier.controllerFocusable(
-                                id = "folder_tab_$index",
-                                zone = ControllerFocusZone.Content,
-                                groupKey = "folder_tabs",
-                                selectLabel = "Select",
-                                onSelect = { onTabSelected(index) },
-                            ),
+                            modifier = Modifier
+                                .nuvioFocusBorder(RoundedCornerShape(10.dp), borderWidth = 2.dp)
+                                .controllerFocusable(
+                                    id = "folder_tab_$index",
+                                    zone = ControllerFocusZone.Content,
+                                    groupKey = "folder_tabs",
+                                    selectLabel = "Select",
+                                    onSelect = { onTabSelected(index) },
+                                ),
                             text = {
                                 Text(
                                     text = if (tab.isAllTab) {
@@ -435,6 +440,7 @@ private fun TabbedGridContent(
                             columns = gridCells,
                             state = gridState,
                             modifier = Modifier.fillMaxSize()
+                                .nuvioContentEntry(forScrollableContainer = true)
                                 .then(scrollViewportModifier)
                                 .nuvioDesktopDragScroll(gridState, Orientation.Vertical),
                             contentPadding = PaddingValues(
@@ -471,6 +477,7 @@ private fun TabbedGridContent(
                                         detailLine = item.releaseInfo,
                                         isWatched = isWatched,
                                         onClick = { onPosterClick(item) },
+                                        focusId = "folder_item_${keyedItem.lazyKey}",
                                     )
                                 }
                             }
@@ -536,6 +543,7 @@ private fun RowsContent(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
+                .nuvioContentEntry(forScrollableContainer = true)
                 .then(scrollViewportModifier)
                 .nuvioDesktopDragScroll(listState, Orientation.Vertical),
             contentPadding = PaddingValues(

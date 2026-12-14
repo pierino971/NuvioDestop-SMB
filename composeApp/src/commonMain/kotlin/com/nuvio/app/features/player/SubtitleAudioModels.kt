@@ -100,9 +100,16 @@ enum class AudioOutputChannels(
     }
 }
 
-/** The downmix setting only works through the app's FFmpeg audio decoder ("Prefer app decoders"). */
+/** Whether the app's FFmpeg audio decoder is active and can apply channel downmixing. */
+val PlayerSettingsUiState.isDownmixAvailable: Boolean
+    get() = isFfmpegAudioDecoderActive(
+        decoderPriority = decoderPriority,
+        hdmiPassthroughEnabled = hdmiPassthroughEnabled,
+    )
+
+/** The downmix setting applies whenever FFmpeg audio decoding is active. */
 val PlayerSettingsUiState.effectiveDownmixEnabled: Boolean
-    get() = downmixEnabled && decoderPriority == 2
+    get() = downmixEnabled && isDownmixAvailable
 
 /** Linear gain factor for an amplification of [db] decibels. */
 internal fun audioAmplificationGain(db: Int): Double =

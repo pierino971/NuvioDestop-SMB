@@ -200,6 +200,7 @@ private fun BrowseOnlyFolderCard(
 ) {
     val tokens = MaterialTheme.nuvio
     val shape = RoundedCornerShape(14.dp)
+    val folderFocusKey = "smb_bookshelf_${ref.connection.id}_${ref.library.id}"
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -207,9 +208,9 @@ private fun BrowseOnlyFolderCard(
             .clip(shape)
             .nuvioFocusBorder(shape, borderWidth = 2.dp)
             .controllerFocusable(
-                id = "smb_bookshelf_${ref.connection.id}_${ref.library.id}",
+                id = folderFocusKey,
                 zone = ControllerFocusZone.Content,
-                groupKey = "smb_bookshelf_folders",
+                groupKey = folderFocusKey,
                 shape = shape,
                 cornerRadius = 14.dp,
                 selectLabel = ref.library.name,

@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -639,6 +640,7 @@ private fun ActiveScrapersStatusBlock(
             modifier = Modifier
                 .fillMaxWidth()
                 .nuvioDesktopDragScroll(scrollState)
+                .focusProperties { canFocus = false }
                 .horizontalScroll(scrollState),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {

@@ -62,21 +62,22 @@ data class PlayerSettingsUiState(
     val streamAutoPlayFallbackStartupTimeoutSeconds: Int = DEFAULT_SOURCE_STARTUP_TIMEOUT_SECONDS,
     val androidLibmpvVideoOutput: AndroidLibmpvVideoOutput = AndroidLibmpvVideoOutput.GpuNext,
     val androidLibmpvHardwareDecodingEnabled: Boolean = true,
-    val androidLibmpvYuv420pEnabled: Boolean = false,
+    val androidLibmpvYuv420pEnabled: Boolean = defaultAndroidLibmpvYuv420pEnabled(),
     val androidExoChaptersEnabled: Boolean = isDesktop,
     val chapterTitleEnabled: Boolean = true,
     val rememberAudioDelayPerDevice: Boolean = true,
     val hdmiPassthroughEnabled: Boolean = defaultHdmiPassthroughEnabled(),
+    val autoFrameRateEnabled: Boolean = defaultAutoFrameRateEnabled(),
     val persistAudioAmplification: Boolean = false,
     val audioAmplificationDb: Int = 0,
-    val downmixEnabled: Boolean = false,
+    val downmixEnabled: Boolean = defaultDownmixEnabled(),
     val audioOutputChannels: AudioOutputChannels = AudioOutputChannels.default,
     val maintainOriginalAudioOnDownmix: Boolean = true,
     val centerMixLevelDb: Int = 0,
     val decoderPriority: Int = 1,
-    val mapDV7ToHevc: Boolean = false,
+    val mapDV7ToHevc: Boolean = defaultMapDV7ToHevc(),
     val tunnelingEnabled: Boolean = false,
-    val exoNativeMemoryEnabled: Boolean = false,
+    val exoNativeMemoryEnabled: Boolean = defaultExoNativeMemoryEnabled(),
     val bufferEngineEnabled: Boolean = false,
     val minBufferMs: Int = PlaybackBufferSettings.DEFAULT_MIN_BUFFER_MS,
     val maxBufferMs: Int = PlaybackBufferSettings.DEFAULT_MAX_BUFFER_MS,
@@ -181,21 +182,22 @@ object PlayerSettingsRepository {
     private var streamAutoPlayFallbackStartupTimeoutSeconds = DEFAULT_SOURCE_STARTUP_TIMEOUT_SECONDS
     private var androidLibmpvVideoOutput = AndroidLibmpvVideoOutput.GpuNext
     private var androidLibmpvHardwareDecodingEnabled = true
-    private var androidLibmpvYuv420pEnabled = false
+    private var androidLibmpvYuv420pEnabled = defaultAndroidLibmpvYuv420pEnabled()
     private var androidExoChaptersEnabled = isDesktop
     private var chapterTitleEnabled = true
     private var rememberAudioDelayPerDevice = true
     private var hdmiPassthroughEnabled = defaultHdmiPassthroughEnabled()
+    private var autoFrameRateEnabled = defaultAutoFrameRateEnabled()
     private var persistAudioAmplification = false
     private var audioAmplificationDb = 0
-    private var downmixEnabled = false
+    private var downmixEnabled = defaultDownmixEnabled()
     private var audioOutputChannels = AudioOutputChannels.default
     private var maintainOriginalAudioOnDownmix = true
     private var centerMixLevelDb = 0
     private var decoderPriority = 1
-    private var mapDV7ToHevc = false
+    private var mapDV7ToHevc = defaultMapDV7ToHevc()
     private var tunnelingEnabled = false
-    private var exoNativeMemoryEnabled = false
+    private var exoNativeMemoryEnabled = defaultExoNativeMemoryEnabled()
     private var bufferEngineEnabled = false
     private var minBufferMs = PlaybackBufferSettings.DEFAULT_MIN_BUFFER_MS
     private var maxBufferMs = PlaybackBufferSettings.DEFAULT_MAX_BUFFER_MS
@@ -287,21 +289,22 @@ object PlayerSettingsRepository {
         streamAutoPlayFallbackStartupTimeoutSeconds = DEFAULT_SOURCE_STARTUP_TIMEOUT_SECONDS
         androidLibmpvVideoOutput = AndroidLibmpvVideoOutput.GpuNext
         androidLibmpvHardwareDecodingEnabled = true
-        androidLibmpvYuv420pEnabled = false
+        androidLibmpvYuv420pEnabled = defaultAndroidLibmpvYuv420pEnabled()
         androidExoChaptersEnabled = isDesktop
         chapterTitleEnabled = true
         rememberAudioDelayPerDevice = true
         hdmiPassthroughEnabled = defaultHdmiPassthroughEnabled()
+        autoFrameRateEnabled = defaultAutoFrameRateEnabled()
         persistAudioAmplification = false
         audioAmplificationDb = 0
-        downmixEnabled = false
+        downmixEnabled = defaultDownmixEnabled()
         audioOutputChannels = AudioOutputChannels.default
         maintainOriginalAudioOnDownmix = true
         centerMixLevelDb = 0
         decoderPriority = 1
-        mapDV7ToHevc = false
+        mapDV7ToHevc = defaultMapDV7ToHevc()
         tunnelingEnabled = false
-        exoNativeMemoryEnabled = false
+        exoNativeMemoryEnabled = defaultExoNativeMemoryEnabled() && isExoNativeMemorySupported()
         bufferEngineEnabled = false
         minBufferMs = PlaybackBufferSettings.DEFAULT_MIN_BUFFER_MS
         maxBufferMs = PlaybackBufferSettings.DEFAULT_MAX_BUFFER_MS
@@ -312,7 +315,7 @@ object PlayerSettingsRepository {
         vodCacheEnabled = false
         vodCacheSizeMode = VodCacheSizeMode.AUTO
         vodCacheSizeMb = VodCacheSizing.DEFAULT_SIZE_MB
-        applyExoPlayerNativeMemory(false)
+        applyExoPlayerNativeMemory(exoNativeMemoryEnabled)
         streamAutoPlayMode = StreamAutoPlayMode.MANUAL
         streamAutoPlaySource = StreamAutoPlaySource.ALL_SOURCES
         streamAutoPlaySelectedAddons = emptySet()
@@ -436,23 +439,25 @@ object PlayerSettingsRepository {
             ?.let { runCatching { AndroidLibmpvVideoOutput.valueOf(it) }.getOrNull() }
             ?: AndroidLibmpvVideoOutput.GpuNext
         androidLibmpvHardwareDecodingEnabled = PlayerSettingsStorage.loadAndroidLibmpvHardwareDecodingEnabled() ?: true
-        androidLibmpvYuv420pEnabled = PlayerSettingsStorage.loadAndroidLibmpvYuv420pEnabled() ?: false
+        androidLibmpvYuv420pEnabled = PlayerSettingsStorage.loadAndroidLibmpvYuv420pEnabled()
+            ?: defaultAndroidLibmpvYuv420pEnabled()
         androidExoChaptersEnabled = PlayerSettingsStorage.loadAndroidExoChaptersEnabled() ?: isDesktop
         chapterTitleEnabled = PlayerSettingsStorage.loadChapterTitleEnabled() ?: true
         rememberAudioDelayPerDevice = PlayerSettingsStorage.loadRememberAudioDelayPerDevice() ?: true
         hdmiPassthroughEnabled = PlayerSettingsStorage.loadHdmiPassthroughEnabled() ?: defaultHdmiPassthroughEnabled()
+        autoFrameRateEnabled = PlayerSettingsStorage.loadAutoFrameRateEnabled() ?: defaultAutoFrameRateEnabled()
         persistAudioAmplification = PlayerSettingsStorage.loadPersistAudioAmplification() ?: false
         audioAmplificationDb = (PlayerSettingsStorage.loadAudioAmplificationDb() ?: 0)
             .coerceIn(AUDIO_AMPLIFICATION_MIN_DB, AUDIO_AMPLIFICATION_MAX_DB)
-        downmixEnabled = PlayerSettingsStorage.loadDownmixEnabled() ?: false
+        downmixEnabled = PlayerSettingsStorage.loadDownmixEnabled() ?: defaultDownmixEnabled()
         audioOutputChannels = AudioOutputChannels.fromSettingValue(PlayerSettingsStorage.loadAudioOutputChannels())
         maintainOriginalAudioOnDownmix = PlayerSettingsStorage.loadMaintainOriginalAudioOnDownmix() ?: true
         centerMixLevelDb = (PlayerSettingsStorage.loadCenterMixLevelDb() ?: 0)
             .coerceIn(CENTER_MIX_LEVEL_MIN_DB, CENTER_MIX_LEVEL_MAX_DB)
         decoderPriority = PlayerSettingsStorage.loadDecoderPriority() ?: 1
-        mapDV7ToHevc = PlayerSettingsStorage.loadMapDV7ToHevc() ?: false
+        mapDV7ToHevc = PlayerSettingsStorage.loadMapDV7ToHevc() ?: defaultMapDV7ToHevc()
         tunnelingEnabled = PlayerSettingsStorage.loadTunnelingEnabled() ?: false
-        exoNativeMemoryEnabled = (PlayerSettingsStorage.loadExoNativeMemoryEnabled() ?: false) &&
+        exoNativeMemoryEnabled = (PlayerSettingsStorage.loadExoNativeMemoryEnabled() ?: defaultExoNativeMemoryEnabled()) &&
             isExoNativeMemorySupported()
         vodCacheEnabled = PlayerSettingsStorage.loadVodCacheEnabled() ?: false
         vodCacheSizeMode = PlayerSettingsStorage.loadVodCacheSizeMode()
@@ -894,6 +899,14 @@ object PlayerSettingsRepository {
         hdmiPassthroughEnabled = enabled
         publish()
         PlayerSettingsStorage.saveHdmiPassthroughEnabled(enabled)
+    }
+
+    fun setAutoFrameRateEnabled(enabled: Boolean) {
+        ensureLoaded()
+        if (autoFrameRateEnabled == enabled) return
+        autoFrameRateEnabled = enabled
+        publish()
+        PlayerSettingsStorage.saveAutoFrameRateEnabled(enabled)
     }
 
     fun setAudioOutputChannels(channels: AudioOutputChannels) {
@@ -1483,6 +1496,7 @@ object PlayerSettingsRepository {
             chapterTitleEnabled = chapterTitleEnabled,
             rememberAudioDelayPerDevice = rememberAudioDelayPerDevice,
             hdmiPassthroughEnabled = hdmiPassthroughEnabled,
+            autoFrameRateEnabled = autoFrameRateEnabled,
             persistAudioAmplification = persistAudioAmplification,
             audioAmplificationDb = audioAmplificationDb,
             downmixEnabled = downmixEnabled,

@@ -642,7 +642,7 @@ internal fun AppGate(
                         ),
                     )
                     onDispose {
-                        ControllerFocusEngine.deferNavigationToCompose = false
+                        ControllerFocusEngine.deferNavigationToCompose = !isDesktop
                         ControllerManager.updateScreenContext(previousContext)
                     }
                 }

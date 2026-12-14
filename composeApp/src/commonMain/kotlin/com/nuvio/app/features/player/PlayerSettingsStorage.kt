@@ -95,6 +95,8 @@ internal expect object PlayerSettingsStorage {
     fun saveRememberAudioDelayPerDevice(enabled: Boolean)
     fun loadHdmiPassthroughEnabled(): Boolean?
     fun saveHdmiPassthroughEnabled(enabled: Boolean)
+    fun loadAutoFrameRateEnabled(): Boolean?
+    fun saveAutoFrameRateEnabled(enabled: Boolean)
     fun loadPersistAudioAmplification(): Boolean?
     fun savePersistAudioAmplification(enabled: Boolean)
     fun loadAudioAmplificationDb(): Int?

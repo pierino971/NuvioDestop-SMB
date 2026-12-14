@@ -1,6 +1,10 @@
 package com.nuvio.app.features.player
 
 import android.os.Build
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import com.nuvio.app.AndroidPlatformCapabilities
 
 internal actual fun applyExoPlayerNativeMemory(enabled: Boolean) {
     NuvioExoPlayerPerformanceHelper.enabled = enabled && isExoNativeMemorySupported()
@@ -44,10 +48,18 @@ internal fun isAmlogicDevice(
     board: String = Build.BOARD.orEmpty(),
     manufacturer: String = Build.MANUFACTURER.orEmpty(),
     brand: String = Build.BRAND.orEmpty(),
-): Boolean {
-    val combined = "$hardware $board $manufacturer $brand".lowercase()
-    return combined.contains("amlogic") || combined.contains("meson")
-}
+    model: String = Build.MODEL.orEmpty(),
+    device: String = Build.DEVICE.orEmpty(),
+    product: String = Build.PRODUCT.orEmpty(),
+): Boolean = isAmlogicHardwareIdentifier(
+    hardware = hardware,
+    board = board,
+    manufacturer = manufacturer,
+    brand = brand,
+    model = model,
+    device = device,
+    product = product,
+)
 
 internal actual fun defaultHdmiPassthroughEnabled(): Boolean =
     defaultHdmiPassthroughEnabledFor(
@@ -55,7 +67,50 @@ internal actual fun defaultHdmiPassthroughEnabled(): Boolean =
         isAmlogic = isAmlogicDevice(),
     )
 
-internal fun defaultHdmiPassthroughEnabledFor(
-    sdkInt: Int,
-    isAmlogic: Boolean,
-): Boolean = sdkInt > Build.VERSION_CODES.P && !isAmlogic
+internal actual fun defaultAutoFrameRateEnabled(): Boolean =
+    AndroidPlatformCapabilities.isTv
+
+internal actual fun defaultExoNativeMemoryEnabled(): Boolean =
+    defaultExoNativeMemoryEnabledFor(
+        sdkInt = Build.VERSION.SDK_INT,
+        isLowRam = AndroidPlatformCapabilities.isLowRam,
+    )
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private val hasHardwareDolbyVisionDecoderCached: Boolean by lazy {
+    runCatching {
+        MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false)
+            .any { it.hardwareAccelerated }
+    }.getOrDefault(false)
+}
+
+internal actual fun defaultMapDV7ToHevc(): Boolean =
+    !hasHardwareDolbyVisionDecoderCached
+
+internal actual fun defaultAndroidLibmpvYuv420pEnabled(): Boolean =
+    defaultAndroidLibmpvYuv420pEnabledFor(
+        sdkInt = Build.VERSION.SDK_INT,
+        isAmlogic = isAmlogicDevice(),
+    )
+
+internal fun isLegacyPcmAudioDevice(
+    sdkInt: Int = Build.VERSION.SDK_INT,
+    isAmlogic: Boolean = isAmlogicDevice(),
+): Boolean = isLegacyPcmAudioDeviceFor(sdkInt = sdkInt, isAmlogic = isAmlogic)
+
+internal actual fun defaultDownmixEnabled(): Boolean =
+    defaultDownmixEnabledFor(
+        sdkInt = Build.VERSION.SDK_INT,
+        isAmlogic = isAmlogicDevice(),
+        hdmiPassthroughEnabled = defaultHdmiPassthroughEnabled(),
+    )
+
+internal actual fun isFfmpegAudioDecoderActive(
+    decoderPriority: Int,
+    hdmiPassthroughEnabled: Boolean,
+): Boolean = isFfmpegAudioDecoderActiveFor(
+    decoderPriority = decoderPriority,
+    hdmiPassthroughEnabled = hdmiPassthroughEnabled,
+    sdkInt = Build.VERSION.SDK_INT,
+    isAmlogic = isAmlogicDevice(),
+)

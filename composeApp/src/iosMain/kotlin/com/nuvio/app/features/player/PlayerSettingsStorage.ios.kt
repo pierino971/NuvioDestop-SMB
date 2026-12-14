@@ -63,6 +63,7 @@ actual object PlayerSettingsStorage {
     private const val chapterTitleEnabledKey = "chapter_title_enabled"
     private const val rememberAudioDelayPerDeviceKey = "remember_audio_delay_per_device"
     private const val hdmiPassthroughEnabledKey = "hdmi_passthrough_enabled"
+    private const val autoFrameRateEnabledKey = "auto_frame_rate_enabled"
     private const val persistAudioAmplificationKey = "persist_audio_amplification"
     private const val audioAmplificationDbKey = "audio_amplification_db"
     private const val downmixEnabledKey = "downmix_enabled"
@@ -169,7 +170,6 @@ actual object PlayerSettingsStorage {
         androidExoChaptersEnabledKey,
         chapterTitleEnabledKey,
         rememberAudioDelayPerDeviceKey,
-        hdmiPassthroughEnabledKey,
         persistAudioAmplificationKey,
         audioAmplificationDbKey,
         downmixEnabledKey,
@@ -749,6 +749,12 @@ actual object PlayerSettingsStorage {
 
     actual fun saveHdmiPassthroughEnabled(enabled: Boolean) {
         saveBoolean(hdmiPassthroughEnabledKey, enabled)
+    }
+
+    actual fun loadAutoFrameRateEnabled(): Boolean? = loadBoolean(autoFrameRateEnabledKey)
+
+    actual fun saveAutoFrameRateEnabled(enabled: Boolean) {
+        saveBoolean(autoFrameRateEnabledKey, enabled)
     }
 
     actual fun loadPersistAudioAmplification(): Boolean? {
@@ -1385,7 +1391,6 @@ actual object PlayerSettingsStorage {
         loadAndroidExoChaptersEnabled()?.let { put(androidExoChaptersEnabledKey, encodeSyncBoolean(it)) }
         loadChapterTitleEnabled()?.let { put(chapterTitleEnabledKey, encodeSyncBoolean(it)) }
         loadRememberAudioDelayPerDevice()?.let { put(rememberAudioDelayPerDeviceKey, encodeSyncBoolean(it)) }
-        loadHdmiPassthroughEnabled()?.let { put(hdmiPassthroughEnabledKey, encodeSyncBoolean(it)) }
         loadPersistAudioAmplification()?.let { put(persistAudioAmplificationKey, encodeSyncBoolean(it)) }
         loadAudioAmplificationDb()?.let { put(audioAmplificationDbKey, encodeSyncInt(it)) }
         loadDownmixEnabled()?.let { put(downmixEnabledKey, encodeSyncBoolean(it)) }
@@ -1484,7 +1489,6 @@ actual object PlayerSettingsStorage {
         payload.decodeSyncBoolean(androidExoChaptersEnabledKey)?.let(::saveAndroidExoChaptersEnabled)
         payload.decodeSyncBoolean(chapterTitleEnabledKey)?.let(::saveChapterTitleEnabled)
         payload.decodeSyncBoolean(rememberAudioDelayPerDeviceKey)?.let(::saveRememberAudioDelayPerDevice)
-        payload.decodeSyncBoolean(hdmiPassthroughEnabledKey)?.let(::saveHdmiPassthroughEnabled)
         payload.decodeSyncBoolean(persistAudioAmplificationKey)?.let(::savePersistAudioAmplification)
         payload.decodeSyncInt(audioAmplificationDbKey)?.let(::saveAudioAmplificationDb)
         payload.decodeSyncBoolean(downmixEnabledKey)?.let(::saveDownmixEnabled)

@@ -36,6 +36,9 @@ internal abstract class MpvSurfaceView(context: Context, private val vo: String)
     @Volatile
     private var destroyJob: Job? = null
     private var surfaceAttached = false
+    @Volatile
+    internal var attachedSurface: Surface? = null
+        private set
 
     protected abstract fun initOptions()
     protected abstract fun observeProperties()
@@ -59,6 +62,7 @@ internal abstract class MpvSurfaceView(context: Context, private val vo: String)
     }
 
     private fun attach(surface: Surface) = executeMpv {
+        attachedSurface = surface
         mpv.attachSurface(surface)
         surfaceAttached = true
         mpv.setOptionString("force-window", "yes")
@@ -107,6 +111,7 @@ internal abstract class MpvSurfaceView(context: Context, private val vo: String)
     }
 
     private fun detachSurface() {
+        attachedSurface = null
         if (!surfaceAttached) return
         surfaceAttached = false
         runCatching {

@@ -66,6 +66,7 @@ import com.nuvio.app.core.ui.landscapePosterWidth
 import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
 import com.nuvio.app.core.ui.desktopPosterHoverScale
 import com.nuvio.app.core.ui.nuvioCardDepth
+import com.nuvio.app.core.ui.nuvioContentEntry
 import com.nuvio.app.core.ui.posterCardClickable
 import com.nuvio.app.core.ui.posterGridColumnCountForViewport
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
@@ -286,6 +287,7 @@ fun CatalogScreen(
                 columns = gridCells,
                 state = gridState,
                 modifier = Modifier.fillMaxSize()
+                    .nuvioContentEntry(forScrollableContainer = true)
                     .then(scrollViewportModifier)
                     .nuvioDesktopDragScroll(gridState, Orientation.Vertical),
                 contentPadding = PaddingValues(
@@ -351,6 +353,7 @@ fun CatalogScreen(
                                 isWatched = isWatched,
                                 onClick = itemOnClick,
                                 onLongClick = itemOnLongClick,
+                                focusId = "catalog_${keyedItem.lazyKey}",
                             )
                         } else {
                             CatalogPosterTile(
@@ -360,6 +363,7 @@ fun CatalogScreen(
                                 isWatched = isWatched,
                                 onClick = itemOnClick,
                                 onLongClick = itemOnLongClick,
+                                focusId = "catalog_${keyedItem.lazyKey}",
                             )
                         }
                     }
@@ -452,6 +456,7 @@ private fun CatalogPosterTile(
     isWatched: Boolean,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    focusId: String? = null,
 ) {
     HomePosterHoverPreview(
         item = item,
@@ -479,6 +484,7 @@ private fun CatalogPosterTile(
                         zoomImageUrl = item.poster,
                         zoomCornerRadius = cornerRadiusDp.dp,
                         hoverScaleEnabled = false,
+                        focusId = focusId,
                     )
                     .clip(RoundedCornerShape(cornerRadiusDp.dp))
                     .background(MaterialTheme.colorScheme.surface)

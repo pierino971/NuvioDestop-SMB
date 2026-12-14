@@ -567,6 +567,7 @@ private fun PosterZoomMenuRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .nuvioFocusBorder(RoundedCornerShape(12.dp), borderWidth = 2.dp)
             .clickable(enabled = enabled, onClick = onSelected)
             .controllerFocusable(
                 id = "poster_action_$index",

@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.max
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.LocalNuvioBottomNavigationOverlayPadding
 import com.nuvio.app.core.ui.LocalNuvioNavBarScrollState
+import com.nuvio.app.core.ui.LocalScreenActive
 import com.nuvio.app.core.ui.NuvioNavBarScrollState
 import com.nuvio.app.core.ui.NuvioClassicNavigationBar
 import com.nuvio.app.core.ui.DesktopNavigationBar
@@ -161,6 +163,7 @@ internal fun MainTabsDestination(
                             hazeState = navBarHazeState,
                             onPopupStateChanged = { isTopProfileSwitcherOpen = it },
                             avatarSize = if (isDesktop && screenWidth < 800.dp) 26 else if (isDesktop && screenWidth > 1600.dp) 30 else 28,
+                            modifier = if (!isDesktop) Modifier.focusProperties { canFocus = false } else Modifier,
                             popupBelowAnchor = isDesktop || isTabletLayout,
                         )
                     },
@@ -264,18 +267,20 @@ internal fun MainTabsDestination(
 
                 if (isTabletLayout && !useNativeBottomTabs && !isDesktop) {
                     val tabletNavBarScrollState = remember { NuvioNavBarScrollState().apply { collapse() } }
-                    FloatingNavigationBar(
-                        modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 416.dp),
-                        scrollState = tabletNavBarScrollState,
-                        hazeState = if (requiresNavBarHaze) navBarHazeState else null,
-                        contentPadding = PaddingValues(
-                            top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 10.dp,
-                            bottom = 8.dp,
-                        ),
-                        compactSize = true,
-                        items = floatingNavigationItems,
-                        glowEnabled = navBarGlowEnabled,
-                    )
+                    CompositionLocalProvider(LocalScreenActive provides rootRouteActive) {
+                        FloatingNavigationBar(
+                            modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 416.dp),
+                            scrollState = tabletNavBarScrollState,
+                            hazeState = if (requiresNavBarHaze) navBarHazeState else null,
+                            contentPadding = PaddingValues(
+                                top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 10.dp,
+                                bottom = 8.dp,
+                            ),
+                            compactSize = true,
+                            items = floatingNavigationItems,
+                            glowEnabled = navBarGlowEnabled,
+                        )
+                    }
                 }
 
                 if (useDesktopTopBar) {
@@ -302,13 +307,15 @@ internal fun MainTabsDestination(
                         NavBarStyle.COMPACT -> navBarScrollState.collapse()
                         else -> {}
                     }
-                    FloatingNavigationBar(
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                        scrollState = navBarScrollState,
-                        hazeState = if (requiresNavBarHaze) navBarHazeState else null,
-                        items = floatingNavigationItems,
-                        glowEnabled = navBarGlowEnabled,
-                    )
+                    CompositionLocalProvider(LocalScreenActive provides rootRouteActive) {
+                        FloatingNavigationBar(
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                            scrollState = navBarScrollState,
+                            hazeState = if (requiresNavBarHaze) navBarHazeState else null,
+                            items = floatingNavigationItems,
+                            glowEnabled = navBarGlowEnabled,
+                        )
+                    }
                 }
             }
         }

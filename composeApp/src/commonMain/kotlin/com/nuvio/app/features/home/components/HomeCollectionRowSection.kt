@@ -125,7 +125,11 @@ private fun CollectionFolderCard(
     Column(
         modifier = Modifier
             .nuvioFocusBorder(shapeCorner)
-            .posterCardClickable(onClick = onClick, onLongClick = null)
+            .posterCardClickable(
+                onClick = onClick,
+                onLongClick = null,
+                focusId = "collection_folder_${folder.id}",
+            )
             .then(modifier)
             .width(cardWidth),
         verticalArrangement = Arrangement.spacedBy(6.dp),

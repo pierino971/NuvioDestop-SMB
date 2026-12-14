@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import com.nuvio.app.core.ui.nuvioContentEntry
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -811,6 +812,7 @@ internal fun StreamList(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
+                .nuvioContentEntry(forScrollableContainer = true)
                 .nuvioDesktopDragScroll(listState, Orientation.Vertical),
             contentPadding = PaddingValues(
                 horizontal = 12.dp,

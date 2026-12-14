@@ -8,14 +8,19 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.Dp
 import com.nuvio.app.controller.ControllerFocusZone
 import com.nuvio.app.controller.controllerFocusable
+import com.nuvio.app.core.ui.LocalScreenActive
+import com.nuvio.app.core.ui.TopBarEntry
 import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.isDesktop
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
@@ -24,6 +29,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -108,6 +115,8 @@ internal fun JellyTabTargets(
     focusIdForIndex: ((Int) -> String)? = null,
 ) {
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val screenActive = LocalScreenActive.current
+    val composeOwnsTopNav = !isDesktop && screenActive
     Row(modifier.padding(horizontal = 4.dp).selectableGroup()) {
         items.forEachIndexed { index, item ->
             val visualIndex = visualNavIndex(index, items.size, isRtl)
@@ -115,12 +124,30 @@ internal fun JellyTabTargets(
                 motion.select(visualIndex)
                 item.onClick()
             }
+            val tabFocusRequester = remember { FocusRequester() }
+            DisposableEffect(tabFocusRequester, composeOwnsTopNav, item.selected) {
+                if (composeOwnsTopNav && item.selected) {
+                    TopBarEntry.register(tabFocusRequester)
+                }
+                onDispose {
+                    TopBarEntry.unregister(tabFocusRequester)
+                }
+            }
             Box(
                 modifier = Modifier.weight(1f).fillMaxHeight()
+                    .then(if (composeOwnsTopNav) Modifier.focusRequester(tabFocusRequester) else Modifier)
                     .nuvioFocusBorder(JellyTabFocusShape)
-                    // The top bar is driven by the spatial engine; keep it out of Compose's focus
-                    // search so Down from a content list cannot land on a nav pill.
-                    .focusProperties { canFocus = false }
+                    .focusProperties {
+                        // On desktop, the top bar is driven by the spatial engine; keep it out of
+                        // Compose's focus search so Down from a content list cannot land on a pill.
+                        // On Android TV, Compose owns Top Nav natively so Up/Left/Right/Down flow
+                        // directly between tabs and content.
+                        canFocus = composeOwnsTopNav
+                        if (composeOwnsTopNav) {
+                            if (visualIndex == 0) left = FocusRequester.Cancel
+                            if (visualIndex == items.lastIndex) right = FocusRequester.Cancel
+                        }
+                    }
                     .then(
                         if (focusIdForIndex != null) {
                             Modifier.controllerFocusable(

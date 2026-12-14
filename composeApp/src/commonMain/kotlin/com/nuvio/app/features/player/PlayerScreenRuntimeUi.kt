@@ -33,6 +33,7 @@ import com.nuvio.app.features.details.MetaDetailsRepository
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.p2p.P2pSettingsRepository
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -73,47 +74,20 @@ import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 
 private val playerControlsLog = Logger.withTag("PlayerControls")
+private val EmptyPlayerControlsState = PlayerControlsState()
+
+private data class P2pOverlayMetrics(
+    val initialLoadingMessage: String? = null,
+    val initialLoadingProgress: Float? = null,
+    val showRebufferStats: Boolean = false,
+    val rebufferMessage: String? = null,
+    val rebufferProgress: Float? = null,
+)
 
 @Composable
-internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
-    partyPanelWidth: Dp,
-    partyPanelInset: Dp,
-    dockPartyPanel: Boolean,
-) {
-    val runtime = this
-    val systemBackRegistration = args.onSystemBackHandlerChanged
-    DisposableEffect(runtime, systemBackRegistration) {
-        systemBackRegistration { runtime.requestBack() }
-        onDispose { systemBackRegistration(null) }
-    }
-    val isInPip = rememberIsInPictureInPicture()
-    val displayedPositionMs = scrubbingPositionMs ?: playbackSnapshot.positionMs
-    val seasonNumber = activeSeasonNumber
-    val episodeNumber = activeEpisodeNumber
-    val episodeTitle = activeEpisodeTitle
-    val isEpisode = seasonNumber != null && episodeNumber != null
-
-    LaunchedEffect(runtime.title, runtime.poster, seasonNumber, episodeNumber, episodeTitle, playbackSnapshot.isPlaying) {
-        val episodeLabel = if (isEpisode) {
-            val base = "S${seasonNumber}E${episodeNumber}"
-            if (!episodeTitle.isNullOrBlank()) "$base - $episodeTitle" else base
-        } else {
-            null
-        }
-        AppPresenceState.publish(
-            PresenceSnapshot.Player(
-                title = runtime.title,
-                episodeLabel = episodeLabel,
-                posterUrl = runtime.poster,
-                isPlaying = playbackSnapshot.isPlaying,
-                positionMs = playbackSnapshot.positionMs,
-                durationMs = playbackSnapshot.durationMs,
-            ),
-        )
-    }
-
-    val currentGestureFeedback = liveGestureFeedback ?: gestureFeedback
+private fun PlayerScreenRuntime.rememberP2pOverlayMetrics(): P2pOverlayMetrics {
     val isP2pPlaybackActive = activeTorrentInfoHash != null
+    if (!isP2pPlaybackActive) return P2pOverlayMetrics()
     val p2pConnecting = p2pStreamingState as? P2pStreamingState.Connecting
     val p2pStats = p2pStreamingState as? P2pStreamingState.Streaming
     val p2pPeerInfo = p2pStats?.let { stats ->
@@ -133,7 +107,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         )
     }
     val p2pInitialLoadingMessage = when {
-        !isP2pPlaybackActive || initialLoadCompleted -> null
+        initialLoadCompleted -> null
         p2pConnecting != null -> {
             if (p2pSettingsUiState.hideTorrentStats) {
                 p2pConnectingPhaseLabel(p2pConnecting.phase)
@@ -165,34 +139,95 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
     val bufferedAheadMs = (playbackSnapshot.bufferedPositionMs - playbackSnapshot.positionMs)
         .coerceAtLeast(0L)
     val p2pInitialLoadingProgress = when {
-        !isP2pPlaybackActive || initialLoadCompleted || p2pStats == null -> null
+        initialLoadCompleted || p2pStats == null -> null
         else -> p2pInitialLoadingProgress(
             bufferedAheadMs = bufferedAheadMs,
             downloadedBytes = p2pStats.downloadedBytes,
             deliveredBytes = p2pStats.deliveredBytes,
         )
     }
-    val showP2pRebufferStats = isP2pPlaybackActive &&
-        initialLoadCompleted &&
+    val showP2pRebufferStats = initialLoadCompleted &&
         playbackSnapshot.isLoading &&
         p2pStats != null &&
         !p2pSettingsUiState.hideTorrentStats
-    val p2pRebufferMessage = when {
-        !showP2pRebufferStats -> null
-        else -> {
-            val bufferedSeconds = ((playbackSnapshot.bufferedPositionMs - playbackSnapshot.positionMs) / 1000L)
-                .coerceAtLeast(0L)
-            "${bufferedSeconds}s buffered · ${p2pPeerInfo.orEmpty()} · ${p2pDownloadSpeed.orEmpty()}"
-        }
+    val p2pRebufferMessage = if (!showP2pRebufferStats) {
+        null
+    } else {
+        val bufferedSeconds = ((playbackSnapshot.bufferedPositionMs - playbackSnapshot.positionMs) / 1000L)
+            .coerceAtLeast(0L)
+        "${bufferedSeconds}s buffered · ${p2pPeerInfo.orEmpty()} · ${p2pDownloadSpeed.orEmpty()}"
     }
-    val p2pRebufferProgress = when {
-        !showP2pRebufferStats -> null
-        else -> {
-            val bufferedSeconds = ((playbackSnapshot.bufferedPositionMs - playbackSnapshot.positionMs) / 1000f)
-                .coerceAtLeast(0f)
-            (bufferedSeconds / 10f).coerceIn(0f, 1f)
-        }
+    val p2pRebufferProgress = if (!showP2pRebufferStats) {
+        null
+    } else {
+        val bufferedSeconds = ((playbackSnapshot.bufferedPositionMs - playbackSnapshot.positionMs) / 1000f)
+            .coerceAtLeast(0f)
+        (bufferedSeconds / 10f).coerceIn(0f, 1f)
     }
+    return P2pOverlayMetrics(
+        initialLoadingMessage = p2pInitialLoadingMessage,
+        initialLoadingProgress = p2pInitialLoadingProgress,
+        showRebufferStats = showP2pRebufferStats,
+        rebufferMessage = p2pRebufferMessage,
+        rebufferProgress = p2pRebufferProgress,
+    )
+}
+
+@Composable
+private fun PlayerScreenRuntime.BindPlayerPresenceEffect(
+    seasonNumber: Int?,
+    episodeNumber: Int?,
+    episodeTitle: String?,
+    isEpisode: Boolean,
+) {
+    val isPlaying by remember { derivedStateOf { playbackSnapshot.isPlaying } }
+    LaunchedEffect(title, poster, seasonNumber, episodeNumber, episodeTitle, isPlaying) {
+        val episodeLabel = if (isEpisode) {
+            val base = "S${seasonNumber}E${episodeNumber}"
+            if (!episodeTitle.isNullOrBlank()) "$base - $episodeTitle" else base
+        } else {
+            null
+        }
+        AppPresenceState.publish(
+            PresenceSnapshot.Player(
+                title = title,
+                episodeLabel = episodeLabel,
+                posterUrl = poster,
+                isPlaying = isPlaying,
+                positionMs = playbackSnapshot.positionMs,
+                durationMs = playbackSnapshot.durationMs,
+            ),
+        )
+    }
+}
+
+@Composable
+internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
+    partyPanelWidth: Dp,
+    partyPanelInset: Dp,
+    dockPartyPanel: Boolean,
+) {
+    val runtime = this
+    val systemBackRegistration = args.onSystemBackHandlerChanged
+    DisposableEffect(runtime, systemBackRegistration) {
+        systemBackRegistration { runtime.requestBack() }
+        onDispose { systemBackRegistration(null) }
+    }
+    val isInPip = rememberIsInPictureInPicture()
+    val seasonNumber = activeSeasonNumber
+    val episodeNumber = activeEpisodeNumber
+    val episodeTitle = activeEpisodeTitle
+    val isEpisode = seasonNumber != null && episodeNumber != null
+
+    BindPlayerPresenceEffect(
+        seasonNumber = seasonNumber,
+        episodeNumber = episodeNumber,
+        episodeTitle = episodeTitle,
+        isEpisode = isEpisode,
+    )
+
+    val currentGestureFeedback = liveGestureFeedback ?: gestureFeedback
+    val isP2pPlaybackActive = activeTorrentInfoHash != null
     val playerSurfaceSourceUrl = if (isP2pPlaybackActive) p2pResolvedSourceUrl else activeSourceUrl
     val initialPositionRequestKey = currentInitialPositionRequestKey()
     val currentPlayerSurfaceSource = playerSurfaceSourceUrl?.let { sourceUrl ->
@@ -216,354 +251,18 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         releaseInFlight = playerReleaseSurfaceRetention.inFlight,
         desktop = isDesktop,
     )
-    val openingOverlayWanted = playerSettingsUiState.showLoadingOverlay &&
-        !initialLoadCompleted &&
-        errorMessage == null
-    val episodeText = if (seasonNumber != null && episodeNumber != null && !episodeTitle.isNullOrBlank()) {
-        stringResource(
-            Res.string.compose_player_episode_title_format,
-            seasonNumber,
-            episodeNumber,
-            episodeTitle.orEmpty(),
+    val playerControlsState = if (isDesktop) {
+        buildDesktopPlayerControlsState(
+            seasonNumber = seasonNumber,
+            episodeNumber = episodeNumber,
+            episodeTitle = episodeTitle,
+            castUiAvailable = castUiAvailable,
+            isCastingHere = isCastingHere,
+            castDeviceName = castState.connectedDevice?.name.orEmpty(),
         )
     } else {
-        ""
+        EmptyPlayerControlsState
     }
-    val allFilterLabel = stringResource(Res.string.collections_tab_all)
-    val playingLabel = stringResource(Res.string.compose_player_playing)
-    val sourceFilters = buildPlayerControlFilters(
-        allLabel = allFilterLabel,
-        selectedFilter = null,
-    )
-    val sourceItems = buildPlayerControlSourceItems()
-    val episodeItems = buildPlayerControlEpisodeItems()
-    val episodeSeasons = buildPlayerControlSeasonItems(episodeItems)
-    val episodeStreamFilters = buildPlayerControlEpisodeStreamFilters(
-        allLabel = allFilterLabel,
-        selectedFilter = null,
-    )
-    val episodeStreamItems = buildPlayerControlEpisodeStreamItems()
-    val playerControlAddonSubtitles = buildPlayerControlAddonSubtitleItems()
-    val playerControlSubtitleSelection = buildPlayerControlSubtitleSelection()
-    val playerControlAutoSyncCues = buildPlayerControlSubtitleCueItems()
-    val themeColors = MaterialTheme.nuvio.colors
-    val selectedEpisodeLabel = episodeStreamsPanelState.selectedEpisode?.let { selected ->
-        val selectedCode = selected.playerControlsEpisodeCode()
-        buildString {
-            append(selectedCode)
-            if (selected.title.isNotBlank()) {
-                if (isNotEmpty()) append(" • ")
-                append(selected.title)
-            }
-        }
-    }.orEmpty()
-    val nativeSkipInterval = activeSkipInterval.takeIf {
-        initialLoadCompleted && !pausedOverlayVisible && !skipIntervalDismissed
-    }
-    val nativeSkipAction = nativeSkipInterval?.internalSkipAction(skipIntervals, playbackSnapshot.durationMs)
-    val nextEpisodeForControls = nextEpisodeInfo.takeIf { 
-        isSeries && (showNextEpisodeCard || nextEpisodeAutoPlaySearching || nextEpisodeAutoPlayCountdown != null) 
-    }
-    val nextEpisodeStatus = when {
-        nextEpisodeForControls == null -> ""
-        !nextEpisodeForControls.hasAired && !nextEpisodeForControls.unairedMessage.isNullOrBlank() ->
-            nextEpisodeForControls.unairedMessage.orEmpty()
-        nextEpisodeAutoPlaySearching -> stringResource(Res.string.player_next_episode_finding_source)
-        !nextEpisodeAutoPlaySourceName.isNullOrBlank() && nextEpisodeAutoPlayCountdown != null ->
-            stringResource(
-                Res.string.player_next_episode_playing_via_countdown,
-                nextEpisodeAutoPlaySourceName.orEmpty(),
-                nextEpisodeAutoPlayCountdown ?: 0,
-            )
-        else -> ""
-    }
-    val partyControls = if (isDesktop) rememberPartyControlsState() else PlayerControlPartyState()
-    val playerBadges = if (isDesktop) rememberPlayerBadges() else emptyList()
-    val installedSubtitleFonts = remember(showSubtitleModal, subtitleFontsRevision) { if (isDesktop) SubtitleFonts.installed() else emptyList() }
-    if (isDesktop) {
-        val importSubtitleFont = rememberSubtitleFontImporter { result ->
-            subtitleFontImportFailed = result.isFailure
-            result.getOrNull()?.let {
-                subtitleFontsRevision++
-                updateActiveSubtitleStyle { style -> style.copy(appearance = style.appearance.copy(fontId = it.id)) }
-            }
-        }
-        LaunchedEffect(subtitleFontImportToken) {
-            if (subtitleFontImportToken > 0) importSubtitleFont()
-        }
-    }
-    val subtitleFontItems = BuiltInSubtitleFonts.map {
-        PlayerControlSubtitleFont(it, subtitleFontLabel(it, installedSubtitleFonts))
-    } + installedSubtitleFonts.map { PlayerControlSubtitleFont(it.id, it.name) }
-    val streamInfoSections = if (isDesktop) {
-        rememberStreamInfoSections(
-            addonName = activeProviderName,
-            addonLogo = activeAddonLogo,
-            streamName = activeStreamTitle,
-            streamDescription = activeStreamSubtitle,
-            playbackEngine = playerController?.playbackEngine,
-            serverPlayback = serverPlaybackSummary(),
-            mediaInfo = streamMediaInfo,
-            audioTrack = audioTracks.firstOrNull { it.index == selectedAudioIndex },
-            subtitleTrack = subtitleTracks.firstOrNull { it.index == selectedSubtitleIndex }.takeIf { !useCustomSubtitles },
-            addonSubtitle = selectedAddonSubtitle.takeIf { useCustomSubtitles },
-        )
-    } else emptyList()
-    val controlChapters = chapters.mapIndexed { index, chapter ->
-        PlayerControlChapter(
-            startMs = chapter.startMs,
-            title = chapter.title ?: stringResource(Res.string.compose_player_chapter_number, index + 1),
-        )
-    }
-    val playerControlsState = PlayerControlsState(
-        chapters = controlChapters,
-        chapterTitleEnabled = playerSettingsUiState.chapterTitleEnabled,
-        chaptersLabel = stringResource(Res.string.compose_player_chapters),
-        chaptersPanelTitle = stringResource(Res.string.compose_player_panel_chapters, chapters.size),
-        chapterRemainingTemplate = stringResource(Res.string.compose_player_chapter_remaining, "{time}"),
-        autoSyncedLabel = stringResource(Res.string.autosync_label_synced),
-        streamInfoLabel = stringResource(Res.string.cd_stream_info),
-        streamInfoSections = streamInfoSections,
-        title = title,
-        episodeText = episodeText,
-        streamTitle = activeStreamTitle,
-        providerName = activeProviderName,
-        pauseOverlayEnabled = playerSettingsUiState.pauseOverlayEnabled,
-        pauseOverlayWatchingLabel = stringResource(Res.string.compose_player_youre_watching),
-        pauseOverlayLogo = logo,
-        pauseOverlayEpisodeInfo = if (seasonNumber != null && episodeNumber != null) {
-            stringResource(Res.string.compose_player_episode_code_full, seasonNumber, episodeNumber)
-        } else {
-            activeProviderName
-        },
-        pauseOverlayEpisodeTitle = activeEpisodeTitle.orEmpty(),
-        pauseOverlayDescription = (activePauseDescription ?: activeStreamSubtitle).orEmpty(),
-        resizeModeLabel = stringResource(resizeMode.labelRes),
-        playbackSpeedLabel = formatPlaybackSpeedLabel(playbackSnapshot.playbackSpeed),
-        holdToSpeedEnabled = playerSettingsUiState.holdToSpeedEnabled && !partyControls.synced,
-        holdToSpeedValue = playerSettingsUiState.holdToSpeedValue,
-        subtitlesLabel = stringResource(Res.string.compose_player_subs),
-        audioLabel = stringResource(Res.string.compose_player_audio),
-        sourcesLabel = stringResource(Res.string.compose_player_sources),
-        episodesLabel = stringResource(Res.string.compose_player_episodes),
-        externalPlayerLabel = stringResource(Res.string.streams_open_external_player),
-        playLabel = stringResource(Res.string.detail_btn_play),
-        pauseLabel = stringResource(Res.string.compose_action_pause),
-        closeLabel = stringResource(Res.string.compose_player_close),
-        mutedLabel = stringResource(Res.string.compose_player_muted),
-        volumeLevelLabelFormat = stringResource(Res.string.compose_player_volume_level, "%s"),
-        lockLabel = stringResource(Res.string.compose_player_lock_controls),
-        unlockLabel = stringResource(Res.string.compose_player_unlock_controls),
-        submitIntroLabel = stringResource(Res.string.submit_intro_action),
-        videoSettingsLabel = stringResource(Res.string.player_action_video_settings),
-        tapToUnlockLabel = stringResource(Res.string.compose_player_tap_to_unlock),
-        pipLabel = stringResource(Res.string.compose_player_picture_in_picture),
-        pipPlaceholderTitle = stringResource(Res.string.compose_player_pip_placeholder_title),
-        pipRestoreLabel = stringResource(Res.string.compose_player_pip_restore),
-        pipWindowTitle = brandedStringResource(Res.string.compose_player_pip_window_title),
-        playbackErrorTitle = stringResource(Res.string.compose_player_playback_error),
-        playbackErrorMessage = errorMessage.orEmpty(),
-        playbackErrorActionLabel = stringResource(Res.string.compose_player_go_back),
-        sourcesPanelTitle = stringResource(Res.string.compose_player_panel_sources),
-        episodesPanelTitle = stringResource(Res.string.compose_player_panel_episodes),
-        streamsPanelTitle = stringResource(Res.string.compose_player_panel_streams),
-        allFilterLabel = allFilterLabel,
-        reloadLabel = stringResource(Res.string.compose_action_reload),
-        backLabel = stringResource(Res.string.action_back),
-        panelCloseLabel = stringResource(Res.string.action_close),
-        cancelLabel = stringResource(Res.string.action_cancel),
-        playingLabel = playingLabel,
-        noStreamsLabel = stringResource(Res.string.compose_player_no_streams_found),
-        noEpisodesLabel = stringResource(Res.string.compose_player_no_episodes_available),
-        submitIntroPanelTitle = stringResource(Res.string.submit_intro_title),
-        submitIntroSegmentTypeLabel = stringResource(Res.string.submit_intro_segment_type_label),
-        submitIntroSegmentIntroLabel = stringResource(Res.string.submit_intro_segment_intro),
-        submitIntroSegmentRecapLabel = stringResource(Res.string.submit_intro_segment_recap),
-        submitIntroSegmentOutroLabel = stringResource(Res.string.submit_intro_segment_outro),
-        submitIntroStartTimeLabel = stringResource(Res.string.submit_intro_start_time_label),
-        submitIntroEndTimeLabel = stringResource(Res.string.submit_intro_end_time_label),
-        submitIntroCaptureLabel = stringResource(Res.string.submit_intro_capture_button),
-        submitIntroSubmitLabel = stringResource(Res.string.submit_intro_button_submit),
-        p2pConsentTitle = stringResource(Res.string.p2p_consent_title),
-        p2pConsentBody = brandedStringResource(Res.string.p2p_consent_body),
-        p2pConsentEnableLabel = stringResource(Res.string.p2p_consent_enable),
-        p2pConsentCancelLabel = stringResource(Res.string.p2p_consent_cancel),
-        speedPanelTitle = stringResource(Res.string.compose_player_playback_speed),
-        audioTracksPanelTitle = stringResource(Res.string.compose_player_audio_tracks),
-        noAudioTracksLabel = stringResource(Res.string.compose_player_no_audio_tracks_available),
-        audioDelayLabel = stringResource(Res.string.compose_player_audio_delay),
-        subtitlesPanelTitle = stringResource(Res.string.compose_player_subtitles),
-        subtitleLanguagesLabel = stringResource(Res.string.compose_player_languages),
-        subtitleBuiltInTabLabel = stringResource(Res.string.compose_player_built_in),
-        subtitleAddonsTabLabel = stringResource(Res.string.addon_title),
-        subtitleStyleTabLabel = stringResource(Res.string.compose_player_style),
-        customSubtitleStyleLabel = stringResource(Res.string.subtitle_customize_ass),
-        forcedLabel = stringResource(Res.string.settings_playback_option_forced),
-        noneLabel = stringResource(Res.string.compose_player_none),
-        fetchSubtitlesLabel = stringResource(Res.string.compose_player_fetch_subtitles),
-        subtitleDelayLabel = stringResource(Res.string.compose_player_subtitle_delay),
-        resetLabel = stringResource(Res.string.compose_player_reset),
-        autoSyncLabel = stringResource(Res.string.compose_player_auto_sync),
-        reloadSmallLabel = stringResource(Res.string.compose_player_reload),
-        captureLineLabel = stringResource(Res.string.compose_player_capture_line),
-        selectAddonSubtitleFirstLabel = stringResource(Res.string.compose_player_select_addon_subtitle_first),
-        loadingSubtitleLinesLabel = stringResource(Res.string.compose_player_loading_lines),
-        fontSizeLabel = stringResource(Res.string.compose_player_font_size),
-        outlineLabel = stringResource(Res.string.compose_player_outline),
-        boldLabel = stringResource(Res.string.compose_player_bold),
-        bottomOffsetLabel = stringResource(Res.string.compose_player_bottom_offset),
-        colorLabel = stringResource(Res.string.compose_player_color),
-        textOpacityLabel = stringResource(Res.string.compose_player_text_opacity),
-        outlineColorLabel = stringResource(Res.string.compose_player_outline_color),
-        fontLabel = stringResource(Res.string.subtitle_font),
-        backgroundColorLabel = stringResource(Res.string.settings_playback_subtitle_background_color),
-        backgroundOpacityLabel = stringResource(Res.string.subtitle_background_opacity),
-        fontImportLabel = stringResource(Res.string.subtitle_font_import),
-        fontImportHint = stringResource(Res.string.subtitle_font_import_hint),
-        fontImportError = stringResource(Res.string.subtitle_font_import_error),
-        doneLabel = stringResource(Res.string.action_done),
-        fontRemoveLabel = stringResource(Res.string.subtitle_font_remove, "{name}"),
-        subtitleFontImportFailed = subtitleFontImportFailed,
-        shadowLabel = stringResource(Res.string.subtitle_shadow),
-        shadowOpacityLabel = stringResource(Res.string.subtitle_shadow_opacity),
-        shadowSizeLabel = stringResource(Res.string.subtitle_shadow_size),
-        subtitleFonts = if (isDesktop) subtitleFontItems else emptyList(),
-        noSubtitleLinesFoundLabel = stringResource(Res.string.compose_player_no_subtitle_lines_found),
-        resetDefaultsLabel = stringResource(Res.string.subtitle_reset_appearance),
-        onLabel = stringResource(Res.string.compose_action_on),
-        offLabel = stringResource(Res.string.compose_action_off),
-        themeAccentColor = themeColors.accent.toCssColorString(),
-        themeAccentGradientColors = MaterialTheme.themePalette.accentGradient
-            .takeIf { it.size > 1 }
-            .orEmpty()
-            .map { it.toCssColorString() },
-        themeAccentStrongColor = themeColors.accentStrong.toCssColorString(),
-        themeOnAccentColor = themeColors.onAccent.toCssColorString(),
-        themeFocusColor = themeColors.focusRing.toCssColorString(),
-        themeSelectedSurfaceColor = themeColors.accent.copy(alpha = 0.24f).toCssColorString(),
-        themeSelectedSurfaceHoverColor = themeColors.accent.copy(alpha = 0.34f).toCssColorString(),
-        themeSelectedRingColor = themeColors.accent.copy(alpha = 0.35f).toCssColorString(),
-        themeTimelineFillColor = themeColors.playerTimelineFill.toCssColorString(),
-        themeTimelineTrackColor = themeColors.playerTimelineTrack.toCssColorString(),
-        themeBufferingColor = themeColors.playerBuffering.toCssColorString(),
-        themeBufferingTrackColor = themeColors.playerBuffering.copy(alpha = 0.35f).toCssColorString(),
-        themeControlForegroundColor = themeColors.playerControlsForeground.toCssColorString(),
-        themeSurfaceElevatedColor = themeColors.surfaceElevated.toCssColorString(),
-        themeSurfaceCardColor = themeColors.surfaceCard.toCssColorString(),
-        themeSurfacePopoverColor = themeColors.surfacePopover.toCssColorString(),
-        themeTextPrimaryColor = themeColors.textPrimary.toCssColorString(),
-        themeTextSecondaryColor = themeColors.textSecondary.toCssColorString(),
-        themeTextMutedColor = themeColors.textMuted.toCssColorString(),
-        themeBorderDefaultColor = themeColors.borderDefault.toCssColorString(),
-        themeDangerColor = themeColors.danger.toCssColorString(),
-        isPlaying = playbackSnapshot.isPlaying,
-        isLoading = playbackSnapshot.isLoading,
-        isLocked = playerControlsLocked,
-        lockedOverlayVisible = lockedOverlayVisible,
-        controlsVisible = controlsVisible && !playerControlsLocked,
-        parentalWarnings = parentalWarnings,
-        showParentalGuide = showParentalGuide,
-        showSubmitIntro = isSeries &&
-            playerSettingsUiState.introSubmitEnabled &&
-            playerSettingsUiState.introDbApiKey.isNotBlank() &&
-            !activeSubmitIntroImdbId().isNullOrBlank(),
-        showVideoSettings = isIos,
-        showSources = activeVideoId != null,
-        showEpisodes = isSeries,
-        showExternalPlayer = args.onOpenInExternalPlayer != null,
-        durationMs = playbackSnapshot.durationMs,
-        positionMs = displayedPositionMs,
-        bufferedPositionMs = playbackSnapshot.bufferedPositionMs.coerceAtLeast(0L),
-        sourceIsLoading = sourceStreamsState.isAnyLoading,
-        sourceFilters = sourceFilters,
-        sourceItems = sourceItems,
-        episodeItems = episodeItems,
-        episodeSeasons = episodeSeasons,
-        episodeStreamsVisible = episodeStreamsPanelState.showStreams,
-        episodeStreamsIsLoading = episodeStreamsRepoState.isAnyLoading,
-        selectedEpisodeLabel = selectedEpisodeLabel,
-        episodeStreamFilters = episodeStreamFilters,
-        episodeStreamItems = episodeStreamItems,
-        blurUnwatchedEpisodes = metaScreenSettingsUiState.blurUnwatchedEpisodes,
-        submitIntroSegmentType = submitIntroSegmentType,
-        submitIntroContentKey = activeSubmitIntroContentKey(),
-        submitIntroStartTime = submitIntroStartTimeStr,
-        submitIntroEndTime = submitIntroEndTimeStr,
-        isSubmitIntroSubmitting = isSubmitIntroSubmitting,
-        submitIntroStatusMessage = submitIntroStatusMessage.orEmpty(),
-        showP2pConsent = playerControlsPendingP2pSwitch != null,
-        subtitleActiveTab = activeSubtitleTab.name,
-        subtitleLanguageItems = playerControlSubtitleSelection.languages,
-        subtitleOptionItems = playerControlSubtitleSelection.options,
-        selectedSubtitleLanguageKey = playerControlSubtitleSelection.selectedLanguageKey,
-        selectedSubtitleOptionId = playerControlSubtitleSelection.selectedOptionId,
-        addonSubtitleItems = playerControlAddonSubtitles,
-        isLoadingAddonSubtitles = isLoadingAddonSubtitles,
-        selectedAddonSubtitleId = selectedAddonSubtitleId.orEmpty(),
-        useCustomSubtitles = useCustomSubtitles,
-        showCustomSubtitleStyleToggle = isAssSubtitleStyleActive && playerController?.supportsAssStyleCustomization == true,
-        customSubtitleStylingEnabled = activeSubtitleStyle.appearance.customizeAss,
-        subtitleStyle = activeSubtitleStyle,
-        subtitleDelayMs = subtitleDelayMs,
-        audioDelayMs = audioDelayMs,
-        hasSelectedAddonSubtitle = selectedAddonSubtitle != null,
-        subtitleAutoSyncCapturedPositionMs = subtitleAutoSyncState.capturedPositionMs ?: -1L,
-        subtitleAutoSyncCues = playerControlAutoSyncCues,
-        subtitleAutoSyncIsLoading = subtitleAutoSyncState.isLoading,
-        subtitleAutoSyncErrorMessage = subtitleAutoSyncState.errorMessage.orEmpty(),
-        closeModalsToken = playerControlsCloseModalsToken,
-        submitIntroSuccessToken = playerControlsSubmitIntroSuccessToken,
-        notificationMessage = playerNotificationMessage,
-        notificationToken = playerNotificationToken,
-        party = partyControls,
-        cast = PlayerControlCastState(
-            available = castUiAvailable,
-            active = isCastingHere,
-            deviceName = castState.connectedDevice?.name.orEmpty(),
-            label = stringResource(Res.string.cast_action),
-        ),
-        badges = playerBadges,
-        showOpeningOverlay = openingOverlayWanted,
-        openingArtwork = background ?: poster,
-        openingLogo = logo,
-        openingTitle = title,
-        openingMessage = if (playerSettingsUiState.showPlayerLoadingStatus) {
-            p2pInitialLoadingMessage ?: playerLoadingStatusMessage(
-                showStatus = true,
-                controllerReady = playerController != null,
-                snapshot = playbackSnapshot,
-            )
-        } else null,
-        openingProgress = p2pInitialLoadingProgress,
-        skipPromptVisible = nativeSkipInterval != null && !playerControlsLocked,
-        skipPromptLabel = if (nativeSkipAction?.skipsToPostCredits == true) {
-            stringResource(Res.string.player_skip_to_post_credits)
-        } else {
-            skipPromptLabel(nativeSkipInterval?.type)
-        },
-        skipPromptStartMs = ((nativeSkipInterval?.startTime ?: 0.0) * 1000).toLong().coerceAtLeast(0L),
-        skipPromptEndMs = nativeSkipAction?.targetMs?.coerceAtLeast(0L) ?: 0L,
-        skipPromptDismissed = skipIntervalDismissed,
-        nextEpisodeVisible = nextEpisodeForControls != null && !playerControlsLocked,
-        nextEpisodeHeaderLabel = stringResource(Res.string.player_next_episode),
-        nextEpisodeTitle = nextEpisodeForControls?.let {
-            stringResource(
-                Res.string.compose_player_episode_title_format,
-                it.season,
-                it.episode,
-                it.title,
-            )
-        }.orEmpty(),
-        nextEpisodeThumbnail = nextEpisodeForControls?.thumbnail.orEmpty(),
-        nextEpisodeThumbnailBlurred = metaScreenSettingsUiState.blurUnwatchedEpisodes && nextEpisodeInfo?.isWatched == false,
-        nextEpisodeStatus = nextEpisodeStatus,
-        nextEpisodeActionLabel = if (nextEpisodeForControls?.hasAired == true) {
-            stringResource(Res.string.detail_btn_play)
-        } else {
-            stringResource(Res.string.player_next_episode_unaired)
-        },
-        nextEpisodePlayable = nextEpisodeInfo?.hasAired == true,
-    )
     val gestureCallbacks = rememberSurfaceGestureCallbacks()
     val fold = LocalFold.current?.takeIf { !isInPip }
     val videoModifier = if (fold != null) Modifier.fillMaxWidth().height(fold.top) else Modifier.fillMaxSize()
@@ -734,7 +433,6 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         } else {
             if (!isDesktop) {
                 RenderPlayerControls(
-                    displayedPositionMs = displayedPositionMs,
                     isEpisode = isEpisode,
                     folded = fold != null,
                     modifier = panelModifier,
@@ -743,13 +441,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
             Box(modifier = videoModifier) {
                 RenderPlaybackOverlays(
                     runtime = runtime,
-                    displayedPositionMs = displayedPositionMs,
                     currentGestureFeedback = currentGestureFeedback,
-                    p2pInitialLoadingMessage = p2pInitialLoadingMessage,
-                    p2pInitialLoadingProgress = p2pInitialLoadingProgress,
-                    showP2pRebufferStats = showP2pRebufferStats,
-                    p2pRebufferMessage = p2pRebufferMessage,
-                    p2pRebufferProgress = p2pRebufferProgress,
                     suppressOpeningOverlay = isDesktop && playerSurfaceSourceUrl != null,
                     folded = fold != null,
                 )
@@ -765,8 +457,365 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                 panelVisible = showPartyPanel && !isInPip,
             )
         }
-        RenderPlayerModals(displayedPositionMs = displayedPositionMs)
+        RenderPlayerModals()
     }
+}
+
+@Composable
+private fun PlayerScreenRuntime.buildDesktopPlayerControlsState(
+    seasonNumber: Int?,
+    episodeNumber: Int?,
+    episodeTitle: String?,
+    castUiAvailable: Boolean,
+    isCastingHere: Boolean,
+    castDeviceName: String,
+): PlayerControlsState {
+    val displayedPositionMs = scrubbingPositionMs ?: playbackSnapshot.positionMs
+    val p2pMetrics = rememberP2pOverlayMetrics()
+    val openingOverlayWanted = playerSettingsUiState.showLoadingOverlay &&
+        !initialLoadCompleted &&
+        errorMessage == null
+    val episodeText = if (seasonNumber != null && episodeNumber != null && !episodeTitle.isNullOrBlank()) {
+        stringResource(
+            Res.string.compose_player_episode_title_format,
+            seasonNumber,
+            episodeNumber,
+            episodeTitle.orEmpty(),
+        )
+    } else {
+        ""
+    }
+    val allFilterLabel = stringResource(Res.string.collections_tab_all)
+    val playingLabel = stringResource(Res.string.compose_player_playing)
+    val sourceFilters = buildPlayerControlFilters(
+        allLabel = allFilterLabel,
+        selectedFilter = null,
+    )
+    val sourceItems = buildPlayerControlSourceItems()
+    val episodeItems = buildPlayerControlEpisodeItems()
+    val episodeSeasons = buildPlayerControlSeasonItems(episodeItems)
+    val episodeStreamFilters = buildPlayerControlEpisodeStreamFilters(
+        allLabel = allFilterLabel,
+        selectedFilter = null,
+    )
+    val episodeStreamItems = buildPlayerControlEpisodeStreamItems()
+    val playerControlAddonSubtitles = buildPlayerControlAddonSubtitleItems()
+    val playerControlSubtitleSelection = buildPlayerControlSubtitleSelection()
+    val playerControlAutoSyncCues = buildPlayerControlSubtitleCueItems()
+    val themeColors = MaterialTheme.nuvio.colors
+    val selectedEpisodeLabel = episodeStreamsPanelState.selectedEpisode?.let { selected ->
+        val selectedCode = selected.playerControlsEpisodeCode()
+        buildString {
+            append(selectedCode)
+            if (selected.title.isNotBlank()) {
+                if (isNotEmpty()) append(" • ")
+                append(selected.title)
+            }
+        }
+    }.orEmpty()
+    val nativeSkipInterval = activeSkipInterval.takeIf {
+        initialLoadCompleted && !pausedOverlayVisible && !skipIntervalDismissed
+    }
+    val nativeSkipAction = nativeSkipInterval?.internalSkipAction(skipIntervals, playbackSnapshot.durationMs)
+    val nextEpisodeForControls = nextEpisodeInfo.takeIf {
+        isSeries && (showNextEpisodeCard || nextEpisodeAutoPlaySearching || nextEpisodeAutoPlayCountdown != null)
+    }
+    val nextEpisodeStatus = when {
+        nextEpisodeForControls == null -> ""
+        !nextEpisodeForControls.hasAired && !nextEpisodeForControls.unairedMessage.isNullOrBlank() ->
+            nextEpisodeForControls.unairedMessage.orEmpty()
+        nextEpisodeAutoPlaySearching -> stringResource(Res.string.player_next_episode_finding_source)
+        !nextEpisodeAutoPlaySourceName.isNullOrBlank() && nextEpisodeAutoPlayCountdown != null ->
+            stringResource(
+                Res.string.player_next_episode_playing_via_countdown,
+                nextEpisodeAutoPlaySourceName.orEmpty(),
+                nextEpisodeAutoPlayCountdown ?: 0,
+            )
+        else -> ""
+    }
+    val partyControls = rememberPartyControlsState()
+    val playerBadges = rememberPlayerBadges()
+    val installedSubtitleFonts = remember(showSubtitleModal, subtitleFontsRevision) { SubtitleFonts.installed() }
+    val importSubtitleFont = rememberSubtitleFontImporter { result ->
+        subtitleFontImportFailed = result.isFailure
+        result.getOrNull()?.let {
+            subtitleFontsRevision++
+            updateActiveSubtitleStyle { style -> style.copy(appearance = style.appearance.copy(fontId = it.id)) }
+        }
+    }
+    LaunchedEffect(subtitleFontImportToken) {
+        if (subtitleFontImportToken > 0) importSubtitleFont()
+    }
+    val subtitleFontItems = BuiltInSubtitleFonts.map {
+        PlayerControlSubtitleFont(it, subtitleFontLabel(it, installedSubtitleFonts))
+    } + installedSubtitleFonts.map { PlayerControlSubtitleFont(it.id, it.name) }
+    val streamInfoSections = rememberStreamInfoSections(
+        addonName = activeProviderName,
+        addonLogo = activeAddonLogo,
+        streamName = activeStreamTitle,
+        streamDescription = activeStreamSubtitle,
+        playbackEngine = playerController?.playbackEngine,
+        serverPlayback = serverPlaybackSummary(),
+        mediaInfo = streamMediaInfo,
+        audioTrack = audioTracks.firstOrNull { it.index == selectedAudioIndex },
+        subtitleTrack = subtitleTracks.firstOrNull { it.index == selectedSubtitleIndex }.takeIf { !useCustomSubtitles },
+        addonSubtitle = selectedAddonSubtitle.takeIf { useCustomSubtitles },
+    )
+    val controlChapters = chapters.mapIndexed { index, chapter ->
+        PlayerControlChapter(
+            startMs = chapter.startMs,
+            title = chapter.title ?: stringResource(Res.string.compose_player_chapter_number, index + 1),
+        )
+    }
+    return PlayerControlsState(
+        chapters = controlChapters,
+        chapterTitleEnabled = playerSettingsUiState.chapterTitleEnabled,
+        chaptersLabel = stringResource(Res.string.compose_player_chapters),
+        chaptersPanelTitle = stringResource(Res.string.compose_player_panel_chapters, chapters.size),
+        chapterRemainingTemplate = stringResource(Res.string.compose_player_chapter_remaining, "{time}"),
+        autoSyncedLabel = stringResource(Res.string.autosync_label_synced),
+        streamInfoLabel = stringResource(Res.string.cd_stream_info),
+        streamInfoSections = streamInfoSections,
+        title = title,
+        episodeText = episodeText,
+        streamTitle = activeStreamTitle,
+        providerName = activeProviderName,
+        pauseOverlayEnabled = playerSettingsUiState.pauseOverlayEnabled,
+        pauseOverlayWatchingLabel = stringResource(Res.string.compose_player_youre_watching),
+        pauseOverlayLogo = logo,
+        pauseOverlayEpisodeInfo = if (seasonNumber != null && episodeNumber != null) {
+            stringResource(Res.string.compose_player_episode_code_full, seasonNumber, episodeNumber)
+        } else {
+            activeProviderName
+        },
+        pauseOverlayEpisodeTitle = activeEpisodeTitle.orEmpty(),
+        pauseOverlayDescription = (activePauseDescription ?: activeStreamSubtitle).orEmpty(),
+        resizeModeLabel = stringResource(resizeMode.labelRes),
+        playbackSpeedLabel = formatPlaybackSpeedLabel(playbackSnapshot.playbackSpeed),
+        holdToSpeedEnabled = playerSettingsUiState.holdToSpeedEnabled && !partyControls.synced,
+        holdToSpeedValue = playerSettingsUiState.holdToSpeedValue,
+        subtitlesLabel = stringResource(Res.string.compose_player_subs),
+        audioLabel = stringResource(Res.string.compose_player_audio),
+        sourcesLabel = stringResource(Res.string.compose_player_sources),
+        episodesLabel = stringResource(Res.string.compose_player_episodes),
+        externalPlayerLabel = stringResource(Res.string.streams_open_external_player),
+        playLabel = stringResource(Res.string.detail_btn_play),
+        pauseLabel = stringResource(Res.string.compose_action_pause),
+        closeLabel = stringResource(Res.string.compose_player_close),
+        mutedLabel = stringResource(Res.string.compose_player_muted),
+        volumeLevelLabelFormat = stringResource(Res.string.compose_player_volume_level, "%s"),
+        lockLabel = stringResource(Res.string.compose_player_lock_controls),
+        unlockLabel = stringResource(Res.string.compose_player_unlock_controls),
+        submitIntroLabel = stringResource(Res.string.submit_intro_action),
+        videoSettingsLabel = stringResource(Res.string.player_action_video_settings),
+        tapToUnlockLabel = stringResource(Res.string.compose_player_tap_to_unlock),
+        pipLabel = stringResource(Res.string.compose_player_picture_in_picture),
+        pipPlaceholderTitle = stringResource(Res.string.compose_player_pip_placeholder_title),
+        pipRestoreLabel = stringResource(Res.string.compose_player_pip_restore),
+        pipWindowTitle = brandedStringResource(Res.string.compose_player_pip_window_title),
+        playbackErrorTitle = stringResource(Res.string.compose_player_playback_error),
+        playbackErrorMessage = errorMessage.orEmpty(),
+        playbackErrorActionLabel = stringResource(Res.string.compose_player_go_back),
+        sourcesPanelTitle = stringResource(Res.string.compose_player_panel_sources),
+        episodesPanelTitle = stringResource(Res.string.compose_player_panel_episodes),
+        streamsPanelTitle = stringResource(Res.string.compose_player_panel_streams),
+        allFilterLabel = allFilterLabel,
+        reloadLabel = stringResource(Res.string.compose_action_reload),
+        backLabel = stringResource(Res.string.action_back),
+        panelCloseLabel = stringResource(Res.string.action_close),
+        cancelLabel = stringResource(Res.string.action_cancel),
+        playingLabel = playingLabel,
+        noStreamsLabel = stringResource(Res.string.compose_player_no_streams_found),
+        noEpisodesLabel = stringResource(Res.string.compose_player_no_episodes_available),
+        submitIntroPanelTitle = stringResource(Res.string.submit_intro_title),
+        submitIntroSegmentTypeLabel = stringResource(Res.string.submit_intro_segment_type_label),
+        submitIntroSegmentIntroLabel = stringResource(Res.string.submit_intro_segment_intro),
+        submitIntroSegmentRecapLabel = stringResource(Res.string.submit_intro_segment_recap),
+        submitIntroSegmentOutroLabel = stringResource(Res.string.submit_intro_segment_outro),
+        submitIntroStartTimeLabel = stringResource(Res.string.submit_intro_start_time_label),
+        submitIntroEndTimeLabel = stringResource(Res.string.submit_intro_end_time_label),
+        submitIntroCaptureLabel = stringResource(Res.string.submit_intro_capture_button),
+        submitIntroSubmitLabel = stringResource(Res.string.submit_intro_button_submit),
+        p2pConsentTitle = stringResource(Res.string.p2p_consent_title),
+        p2pConsentBody = brandedStringResource(Res.string.p2p_consent_body),
+        p2pConsentEnableLabel = stringResource(Res.string.p2p_consent_enable),
+        p2pConsentCancelLabel = stringResource(Res.string.p2p_consent_cancel),
+        speedPanelTitle = stringResource(Res.string.compose_player_playback_speed),
+        audioTracksPanelTitle = stringResource(Res.string.compose_player_audio_tracks),
+        noAudioTracksLabel = stringResource(Res.string.compose_player_no_audio_tracks_available),
+        audioDelayLabel = stringResource(Res.string.compose_player_audio_delay),
+        subtitlesPanelTitle = stringResource(Res.string.compose_player_subtitles),
+        subtitleLanguagesLabel = stringResource(Res.string.compose_player_languages),
+        subtitleBuiltInTabLabel = stringResource(Res.string.compose_player_built_in),
+        subtitleAddonsTabLabel = stringResource(Res.string.addon_title),
+        subtitleStyleTabLabel = stringResource(Res.string.compose_player_style),
+        customSubtitleStyleLabel = stringResource(Res.string.subtitle_customize_ass),
+        forcedLabel = stringResource(Res.string.settings_playback_option_forced),
+        noneLabel = stringResource(Res.string.compose_player_none),
+        fetchSubtitlesLabel = stringResource(Res.string.compose_player_fetch_subtitles),
+        subtitleDelayLabel = stringResource(Res.string.compose_player_subtitle_delay),
+        resetLabel = stringResource(Res.string.compose_player_reset),
+        autoSyncLabel = stringResource(Res.string.compose_player_auto_sync),
+        reloadSmallLabel = stringResource(Res.string.compose_player_reload),
+        captureLineLabel = stringResource(Res.string.compose_player_capture_line),
+        selectAddonSubtitleFirstLabel = stringResource(Res.string.compose_player_select_addon_subtitle_first),
+        loadingSubtitleLinesLabel = stringResource(Res.string.compose_player_loading_lines),
+        fontSizeLabel = stringResource(Res.string.compose_player_font_size),
+        outlineLabel = stringResource(Res.string.compose_player_outline),
+        boldLabel = stringResource(Res.string.compose_player_bold),
+        bottomOffsetLabel = stringResource(Res.string.compose_player_bottom_offset),
+        colorLabel = stringResource(Res.string.compose_player_color),
+        textOpacityLabel = stringResource(Res.string.compose_player_text_opacity),
+        outlineColorLabel = stringResource(Res.string.compose_player_outline_color),
+        fontLabel = stringResource(Res.string.subtitle_font),
+        backgroundColorLabel = stringResource(Res.string.settings_playback_subtitle_background_color),
+        backgroundOpacityLabel = stringResource(Res.string.subtitle_background_opacity),
+        fontImportLabel = stringResource(Res.string.subtitle_font_import),
+        fontImportHint = stringResource(Res.string.subtitle_font_import_hint),
+        fontImportError = stringResource(Res.string.subtitle_font_import_error),
+        doneLabel = stringResource(Res.string.action_done),
+        fontRemoveLabel = stringResource(Res.string.subtitle_font_remove, "{name}"),
+        subtitleFontImportFailed = subtitleFontImportFailed,
+        shadowLabel = stringResource(Res.string.subtitle_shadow),
+        shadowOpacityLabel = stringResource(Res.string.subtitle_shadow_opacity),
+        shadowSizeLabel = stringResource(Res.string.subtitle_shadow_size),
+        subtitleFonts = subtitleFontItems,
+        noSubtitleLinesFoundLabel = stringResource(Res.string.compose_player_no_subtitle_lines_found),
+        resetDefaultsLabel = stringResource(Res.string.subtitle_reset_appearance),
+        onLabel = stringResource(Res.string.compose_action_on),
+        offLabel = stringResource(Res.string.compose_action_off),
+        themeAccentColor = themeColors.accent.toCssColorString(),
+        themeAccentGradientColors = MaterialTheme.themePalette.accentGradient
+            .takeIf { it.size > 1 }
+            .orEmpty()
+            .map { it.toCssColorString() },
+        themeAccentStrongColor = themeColors.accentStrong.toCssColorString(),
+        themeOnAccentColor = themeColors.onAccent.toCssColorString(),
+        themeFocusColor = themeColors.focusRing.toCssColorString(),
+        themeSelectedSurfaceColor = themeColors.accent.copy(alpha = 0.24f).toCssColorString(),
+        themeSelectedSurfaceHoverColor = themeColors.accent.copy(alpha = 0.34f).toCssColorString(),
+        themeSelectedRingColor = themeColors.accent.copy(alpha = 0.35f).toCssColorString(),
+        themeTimelineFillColor = themeColors.playerTimelineFill.toCssColorString(),
+        themeTimelineTrackColor = themeColors.playerTimelineTrack.toCssColorString(),
+        themeBufferingColor = themeColors.playerBuffering.toCssColorString(),
+        themeBufferingTrackColor = themeColors.playerBuffering.copy(alpha = 0.35f).toCssColorString(),
+        themeControlForegroundColor = themeColors.playerControlsForeground.toCssColorString(),
+        themeSurfaceElevatedColor = themeColors.surfaceElevated.toCssColorString(),
+        themeSurfaceCardColor = themeColors.surfaceCard.toCssColorString(),
+        themeSurfacePopoverColor = themeColors.surfacePopover.toCssColorString(),
+        themeTextPrimaryColor = themeColors.textPrimary.toCssColorString(),
+        themeTextSecondaryColor = themeColors.textSecondary.toCssColorString(),
+        themeTextMutedColor = themeColors.textMuted.toCssColorString(),
+        themeBorderDefaultColor = themeColors.borderDefault.toCssColorString(),
+        themeDangerColor = themeColors.danger.toCssColorString(),
+        isPlaying = playbackSnapshot.isPlaying,
+        isLoading = playbackSnapshot.isLoading,
+        isLocked = playerControlsLocked,
+        lockedOverlayVisible = lockedOverlayVisible,
+        controlsVisible = controlsVisible && !playerControlsLocked,
+        parentalWarnings = parentalWarnings,
+        showParentalGuide = showParentalGuide,
+        showSubmitIntro = isSeries &&
+            playerSettingsUiState.introSubmitEnabled &&
+            playerSettingsUiState.introDbApiKey.isNotBlank() &&
+            !activeSubmitIntroImdbId().isNullOrBlank(),
+        showVideoSettings = isIos,
+        showSources = activeVideoId != null,
+        showEpisodes = isSeries,
+        showExternalPlayer = args.onOpenInExternalPlayer != null,
+        durationMs = playbackSnapshot.durationMs,
+        positionMs = displayedPositionMs,
+        bufferedPositionMs = playbackSnapshot.bufferedPositionMs.coerceAtLeast(0L),
+        sourceIsLoading = sourceStreamsState.isAnyLoading,
+        sourceFilters = sourceFilters,
+        sourceItems = sourceItems,
+        episodeItems = episodeItems,
+        episodeSeasons = episodeSeasons,
+        episodeStreamsVisible = episodeStreamsPanelState.showStreams,
+        episodeStreamsIsLoading = episodeStreamsRepoState.isAnyLoading,
+        selectedEpisodeLabel = selectedEpisodeLabel,
+        episodeStreamFilters = episodeStreamFilters,
+        episodeStreamItems = episodeStreamItems,
+        blurUnwatchedEpisodes = metaScreenSettingsUiState.blurUnwatchedEpisodes,
+        submitIntroSegmentType = submitIntroSegmentType,
+        submitIntroContentKey = activeSubmitIntroContentKey(),
+        submitIntroStartTime = submitIntroStartTimeStr,
+        submitIntroEndTime = submitIntroEndTimeStr,
+        isSubmitIntroSubmitting = isSubmitIntroSubmitting,
+        submitIntroStatusMessage = submitIntroStatusMessage.orEmpty(),
+        showP2pConsent = playerControlsPendingP2pSwitch != null,
+        subtitleActiveTab = activeSubtitleTab.name,
+        subtitleLanguageItems = playerControlSubtitleSelection.languages,
+        subtitleOptionItems = playerControlSubtitleSelection.options,
+        selectedSubtitleLanguageKey = playerControlSubtitleSelection.selectedLanguageKey,
+        selectedSubtitleOptionId = playerControlSubtitleSelection.selectedOptionId,
+        addonSubtitleItems = playerControlAddonSubtitles,
+        isLoadingAddonSubtitles = isLoadingAddonSubtitles,
+        selectedAddonSubtitleId = selectedAddonSubtitleId.orEmpty(),
+        useCustomSubtitles = useCustomSubtitles,
+        showCustomSubtitleStyleToggle = isAssSubtitleStyleActive && playerController?.supportsAssStyleCustomization == true,
+        customSubtitleStylingEnabled = activeSubtitleStyle.appearance.customizeAss,
+        subtitleStyle = activeSubtitleStyle,
+        subtitleDelayMs = subtitleDelayMs,
+        audioDelayMs = audioDelayMs,
+        hasSelectedAddonSubtitle = selectedAddonSubtitle != null,
+        subtitleAutoSyncCapturedPositionMs = subtitleAutoSyncState.capturedPositionMs ?: -1L,
+        subtitleAutoSyncCues = playerControlAutoSyncCues,
+        subtitleAutoSyncIsLoading = subtitleAutoSyncState.isLoading,
+        subtitleAutoSyncErrorMessage = subtitleAutoSyncState.errorMessage.orEmpty(),
+        closeModalsToken = playerControlsCloseModalsToken,
+        submitIntroSuccessToken = playerControlsSubmitIntroSuccessToken,
+        notificationMessage = playerNotificationMessage,
+        notificationToken = playerNotificationToken,
+        party = partyControls,
+        cast = PlayerControlCastState(
+            available = castUiAvailable,
+            active = isCastingHere,
+            deviceName = castDeviceName,
+            label = stringResource(Res.string.cast_action),
+        ),
+        badges = playerBadges,
+        showOpeningOverlay = openingOverlayWanted,
+        openingArtwork = background ?: poster,
+        openingLogo = logo,
+        openingTitle = title,
+        openingMessage = if (playerSettingsUiState.showPlayerLoadingStatus) {
+            p2pMetrics.initialLoadingMessage ?: playerLoadingStatusMessage(
+                showStatus = true,
+                controllerReady = playerController != null,
+                snapshot = playbackSnapshot,
+            )
+        } else null,
+        openingProgress = p2pMetrics.initialLoadingProgress,
+        skipPromptVisible = nativeSkipInterval != null && !playerControlsLocked,
+        skipPromptLabel = if (nativeSkipAction?.skipsToPostCredits == true) {
+            stringResource(Res.string.player_skip_to_post_credits)
+        } else {
+            skipPromptLabel(nativeSkipInterval?.type)
+        },
+        skipPromptStartMs = ((nativeSkipInterval?.startTime ?: 0.0) * 1000).toLong().coerceAtLeast(0L),
+        skipPromptEndMs = nativeSkipAction?.targetMs?.coerceAtLeast(0L) ?: 0L,
+        skipPromptDismissed = skipIntervalDismissed,
+        nextEpisodeVisible = nextEpisodeForControls != null && !playerControlsLocked,
+        nextEpisodeHeaderLabel = stringResource(Res.string.player_next_episode),
+        nextEpisodeTitle = nextEpisodeForControls?.let {
+            stringResource(
+                Res.string.compose_player_episode_title_format,
+                it.season,
+                it.episode,
+                it.title,
+            )
+        }.orEmpty(),
+        nextEpisodeThumbnail = nextEpisodeForControls?.thumbnail.orEmpty(),
+        nextEpisodeThumbnailBlurred = metaScreenSettingsUiState.blurUnwatchedEpisodes && nextEpisodeInfo?.isWatched == false,
+        nextEpisodeStatus = nextEpisodeStatus,
+        nextEpisodeActionLabel = if (nextEpisodeForControls?.hasAired == true) {
+            stringResource(Res.string.detail_btn_play)
+        } else {
+            stringResource(Res.string.player_next_episode_unaired)
+        },
+        nextEpisodePlayable = nextEpisodeInfo?.hasAired == true,
+    )
 }
 
 @Composable
@@ -794,7 +843,6 @@ private fun PlayerScreenRuntime.currentInitialPositionRequestKey(): String? {
 
 @Composable
 private fun PlayerScreenRuntime.RenderPlayerControls(
-    displayedPositionMs: Long,
     isEpisode: Boolean,
     folded: Boolean,
     modifier: Modifier,
@@ -817,6 +865,7 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
         enter = fadeIn(),
         exit = fadeOut(),
     ) {
+        val displayedPositionMs = scrubbingPositionMs ?: playbackSnapshot.positionMs
         PlayerControlsShell(
             title = title,
             streamTitle = activeStreamTitle,
@@ -1999,52 +2048,63 @@ private fun MetaVideo.playerControlsEpisodeCode(): String =
 @Composable
 private fun BoxScope.RenderPlaybackOverlays(
     runtime: PlayerScreenRuntime,
-    displayedPositionMs: Long,
     currentGestureFeedback: GestureFeedbackState?,
-    p2pInitialLoadingMessage: String?,
-    p2pInitialLoadingProgress: Float?,
-    showP2pRebufferStats: Boolean,
-    p2pRebufferMessage: String?,
-    p2pRebufferProgress: Float?,
     suppressOpeningOverlay: Boolean,
     folded: Boolean,
 ) {
     runtime.run {
+        val p2pMetrics = rememberP2pOverlayMetrics()
+        val showOpeningOverlay = playerSettingsUiState.showLoadingOverlay &&
+            !initialLoadCompleted &&
+            errorMessage == null &&
+            !suppressOpeningOverlay
+        val needsPositionSnapshot = (lockedOverlayVisible && !folded) ||
+            showOpeningOverlay ||
+            currentGestureFeedback != null ||
+            renderedGestureFeedback != null ||
+            activeSkipInterval != null ||
+            p2pMetrics.showRebufferStats ||
+            p2pMetrics.initialLoadingMessage != null ||
+            p2pMetrics.initialLoadingProgress != null ||
+            errorMessage != null
+        val snapshotForOverlay = if (needsPositionSnapshot) playbackSnapshot else PlayerPlaybackSnapshot()
+        val displayedPositionMs = if (needsPositionSnapshot) {
+            scrubbingPositionMs ?: snapshotForOverlay.positionMs
+        } else {
+            0L
+        }
         PlayerPlaybackOverlays(
             playerControlsLocked = playerControlsLocked,
             useLegacyLayout = isDesktop || playerSettingsUiState.useLegacyPlayerLayout,
             lockedOverlayVisible = lockedOverlayVisible && !folded,
             showRemainingTime = showRemainingTime,
-            playbackSnapshot = playbackSnapshot,
+            playbackSnapshot = snapshotForOverlay,
             displayedPositionMs = displayedPositionMs,
             metrics = metrics,
             horizontalSafePadding = horizontalSafePadding,
             onUnlock = { unlockPlayerControls() },
-            showOpeningOverlay = playerSettingsUiState.showLoadingOverlay &&
-                !initialLoadCompleted &&
-                errorMessage == null &&
-                !suppressOpeningOverlay,
+            showOpeningOverlay = showOpeningOverlay,
             backdropArtwork = background ?: poster,
             logo = logo,
             title = title,
             onBackWithProgress = { requestBack() },
-            openingLoadingMessage = if (playerSettingsUiState.showPlayerLoadingStatus) {
-                p2pInitialLoadingMessage ?: playerLoadingStatusMessage(
+            openingLoadingMessage = if (showOpeningOverlay && playerSettingsUiState.showPlayerLoadingStatus) {
+                p2pMetrics.initialLoadingMessage ?: playerLoadingStatusMessage(
                     showStatus = true,
                     controllerReady = playerController != null,
-                    snapshot = playbackSnapshot,
+                    snapshot = snapshotForOverlay,
                 )
             } else null,
-            p2pInitialLoadingProgress = p2pInitialLoadingProgress,
-            showP2pRebufferStats = showP2pRebufferStats,
-            p2pRebufferMessage = p2pRebufferMessage,
-            p2pRebufferProgress = p2pRebufferProgress,
+            p2pInitialLoadingProgress = p2pMetrics.initialLoadingProgress,
+            showP2pRebufferStats = p2pMetrics.showRebufferStats,
+            p2pRebufferMessage = p2pMetrics.rebufferMessage,
+            p2pRebufferProgress = p2pMetrics.rebufferProgress,
             currentGestureFeedback = currentGestureFeedback,
             renderedGestureFeedback = renderedGestureFeedback,
             initialLoadCompleted = initialLoadCompleted,
             pausedOverlayVisible = pausedOverlayVisible,
             activeSkipInterval = activeSkipInterval.takeUnless { isDesktop },
-            skipsToPostCredits = activeSkipInterval?.internalSkipAction(skipIntervals, playbackSnapshot.durationMs)?.skipsToPostCredits == true,
+            skipsToPostCredits = activeSkipInterval?.internalSkipAction(skipIntervals, snapshotForOverlay.durationMs)?.skipsToPostCredits == true,
             skipIntervalDismissed = skipIntervalDismissed,
             controlsVisible = controlsVisible,
             onSkipInterval = { interval -> skipInterval(interval) },
@@ -2073,12 +2133,17 @@ private fun BoxScope.RenderPlaybackOverlays(
 }
 
 @Composable
-private fun PlayerScreenRuntime.RenderPlayerModals(displayedPositionMs: Long) {
+private fun PlayerScreenRuntime.RenderPlayerModals() {
+    val needsModalPosition = (showChaptersPanel && chapters.isNotEmpty()) ||
+        showSubmitIntroModal ||
+        showCastPickerModal
+    val displayedPositionMs = if (needsModalPosition) scrubbingPositionMs ?: playbackSnapshot.positionMs else 0L
+    val modalDurationMs = if (needsModalPosition) playbackSnapshot.durationMs else 0L
     PlayerChaptersPanel(
         visible = showChaptersPanel && chapters.isNotEmpty(),
         chapters = chapters,
         positionMs = displayedPositionMs,
-        durationMs = playbackSnapshot.durationMs,
+        durationMs = modalDurationMs,
         onChapterSelected = { selectChapter(it) },
         onDismiss = {
             showChaptersPanel = false
@@ -2331,7 +2396,7 @@ private fun PlayerScreenRuntime.RenderPlayerModals(displayedPositionMs: Long) {
                 posterUrl = poster ?: background,
                 sourceHeaders = activeSourceHeaders,
                 startPositionMs = displayedPositionMs,
-                durationMs = playbackSnapshot.durationMs,
+                durationMs = modalDurationMs,
                 subtitles = visibleAddonSubtitles.map { sub ->
                     CastSubtitleTrack(
                         id = sub.selectionKey,

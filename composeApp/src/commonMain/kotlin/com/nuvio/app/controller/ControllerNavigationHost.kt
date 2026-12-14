@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.nuvio.app.AppScreenTab
+import com.nuvio.app.isDesktop
 import com.nuvio.app.navigation.AppRoute
 import com.nuvio.app.navigation.CatalogRoute
 import com.nuvio.app.navigation.DetailRoute
@@ -53,12 +54,18 @@ fun ControllerNavigationHost(
     LaunchedEffect(currentRoute, selectedTab) {
         ControllerFocusEngine.isHomeTabActive =
             currentRoute is TabsRoute && selectedTab == AppScreenTab.Home
-        val deferToCompose = when (currentRoute) {
-            // Screens instrumented with controllerFocusable are driven by the spatial engine.
-            is TabsRoute, is CatalogRoute, is FolderDetailRoute, is EntityBrowseRoute -> false
-            // Details, streams, player and settings leaves rely on Compose focus instead.
-            null -> false
-            else -> true
+        val deferToCompose = if (!isDesktop) {
+            // Android / Android TV uses Compose's native 2D FocusManager across all screens so
+            // D-pad movement is uniform and poster cards skip ControllerFocusEngine allocations.
+            true
+        } else {
+            when (currentRoute) {
+                // Screens instrumented with controllerFocusable are driven by the spatial engine.
+                is TabsRoute, is CatalogRoute, is FolderDetailRoute, is EntityBrowseRoute -> false
+                // Details, streams, player and settings leaves rely on Compose focus instead.
+                null -> false
+                else -> true
+            }
         }
         ControllerFocusEngine.deferNavigationToCompose = deferToCompose
         ControllerFocusEngine.onRouteOrTabChanged("$routeIdentity:$selectedTab")

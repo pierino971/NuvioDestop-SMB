@@ -6,18 +6,24 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackGroup
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.DecoderInputBuffer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.FormatHolder
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.SampleStream
 import androidx.media3.exoplayer.trackselection.FixedTrackSelection
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -122,18 +128,27 @@ class AndroidAvSyncAndLowRamTest {
 
     @Test
     fun loadControlProfilesCapLoopbackAndLowRamDevices() {
-        val loopback = NuvioExoPlayerPerformanceHelper.resolveStockLoadControlProfile(
+        val loopbackHeap = NuvioExoPlayerPerformanceHelper.resolveStockLoadControlProfile(
             loopbackSource = true,
             localFileSource = false,
             lowRamDevice = false,
+            nativeMemoryEnabled = false,
         )
-        assertEquals(5_000, loopback.minBufferMs)
-        assertEquals(15_000, loopback.maxBufferMs)
-        assertEquals(1_500, loopback.bufferForPlaybackMs)
-        assertEquals(2_500, loopback.bufferForPlaybackAfterRebufferMs)
-        assertEquals(0, loopback.backBufferMs)
-        assertEquals(32 * 1024 * 1024, loopback.targetBufferBytes)
-        assertFalse(loopback.prioritizeTimeOverSizeThresholds)
+        assertEquals(5_000, loopbackHeap.minBufferMs)
+        assertEquals(15_000, loopbackHeap.maxBufferMs)
+        assertEquals(1_500, loopbackHeap.bufferForPlaybackMs)
+        assertEquals(2_500, loopbackHeap.bufferForPlaybackAfterRebufferMs)
+        assertEquals(0, loopbackHeap.backBufferMs)
+        assertEquals(16 * 1024 * 1024, loopbackHeap.targetBufferBytes)
+        assertFalse(loopbackHeap.prioritizeTimeOverSizeThresholds)
+
+        val loopbackNative = NuvioExoPlayerPerformanceHelper.resolveStockLoadControlProfile(
+            loopbackSource = true,
+            localFileSource = false,
+            lowRamDevice = false,
+            nativeMemoryEnabled = true,
+        )
+        assertEquals(32 * 1024 * 1024, loopbackNative.targetBufferBytes)
 
         val lowRam = NuvioExoPlayerPerformanceHelper.resolveStockLoadControlProfile(
             loopbackSource = false,
@@ -152,7 +167,7 @@ class AndroidAvSyncAndLowRamTest {
         assertFalse(NuvioExoPlayerPerformanceHelper.isLowRam(4L * gb, isAndroidLowRam = false))
 
         assertEquals(64, NuvioExoPlayerPerformanceHelper.safeNativeMemoryLimitMbForRam(1L * gb))
-        assertEquals(96, NuvioExoPlayerPerformanceHelper.safeNativeMemoryLimitMbForRam(2L * gb))
+        assertEquals(64, NuvioExoPlayerPerformanceHelper.safeNativeMemoryLimitMbForRam(2L * gb))
         assertEquals(1000, NuvioExoPlayerPerformanceHelper.safeNativeMemoryLimitMbForRam(4L * gb))
 
         // 256 MB heap must drop to 50 MB floor instead of forcing 100 MB
@@ -243,5 +258,209 @@ class AndroidAvSyncAndLowRamTest {
         val normalCache = resolveLibmpvCacheLimits(totalRamBytes = 4L * gb, isAndroidLowRam = false, sdkInt = Build.VERSION_CODES.TIRAMISU)
         assertEquals(64 * 1024 * 1024, normalCache.maxBytes)
         assertEquals(64 * 1024 * 1024, normalCache.maxBackBytes)
+    }
+
+    @Test
+    fun autoFrameRateSelectsExactAndIntegerMultipleModesAtActiveResolution() {
+        val mode1080p60 = DisplayModeCandidate(modeId = 1, physicalWidth = 1920, physicalHeight = 1080, refreshRateHz = 60.0f)
+        val mode1080p5994 = DisplayModeCandidate(modeId = 2, physicalWidth = 1920, physicalHeight = 1080, refreshRateHz = 59.94f)
+        val mode1080p50 = DisplayModeCandidate(modeId = 3, physicalWidth = 1920, physicalHeight = 1080, refreshRateHz = 50.0f)
+        val mode1080p24 = DisplayModeCandidate(modeId = 4, physicalWidth = 1920, physicalHeight = 1080, refreshRateHz = 24.0f)
+        val mode1080p23976 = DisplayModeCandidate(modeId = 5, physicalWidth = 1920, physicalHeight = 1080, refreshRateHz = 23.976f)
+        val mode4k23976 = DisplayModeCandidate(modeId = 6, physicalWidth = 3840, physicalHeight = 2160, refreshRateHz = 23.976f)
+
+        val allModes = listOf(mode1080p60, mode1080p5994, mode1080p50, mode1080p24, mode1080p23976, mode4k23976)
+
+        // Exact 23.976 Hz wins over 24.0 Hz when both exist at active 1080p resolution.
+        assertEquals(mode1080p23976, selectBestDisplayMode(23.976f, mode1080p60, allModes))
+        // Falls back to 24.0 Hz when 23.976 Hz is absent (never picks 4K mode for a 1080p active display).
+        assertEquals(
+            mode1080p24,
+            selectBestDisplayMode(23.976f, mode1080p60, listOf(mode1080p60, mode1080p24, mode4k23976)),
+        )
+        // Integer multiple matching: 25 fps -> 50 Hz, 29.97 fps -> 59.94 Hz, 30 fps -> 60 Hz.
+        assertEquals(mode1080p50, selectBestDisplayMode(25.0f, mode1080p60, allModes))
+        assertEquals(mode1080p5994, selectBestDisplayMode(29.97f, mode1080p60, allModes))
+        assertEquals(mode1080p60, selectBestDisplayMode(30.0f, mode1080p50, allModes))
+
+        // 2x multiple when 24 Hz is absent but 48 Hz exists.
+        val mode1080p48 = DisplayModeCandidate(modeId = 7, physicalWidth = 1920, physicalHeight = 1080, refreshRateHz = 48.0f)
+        assertEquals(mode1080p48, selectBestDisplayMode(24.0f, mode1080p60, listOf(mode1080p60, mode1080p48)))
+
+        // Invalid or out-of-range frame rates return null cleanly.
+        assertNull(selectBestDisplayMode(Float.NaN, mode1080p60, allModes))
+        assertNull(selectBestDisplayMode(0f, mode1080p60, allModes))
+        assertNull(selectBestDisplayMode(-24f, mode1080p60, allModes))
+        assertNull(selectBestDisplayMode(240f, mode1080p60, allModes))
+        assertNull(selectBestDisplayMode(23.976f, mode1080p60, emptyList()))
+    }
+
+    @Test
+    fun dolbyVisionFallbackSelectorMapsToHevcWhenNoHardwareDvDecoderExists() {
+        val hevcHw = MediaCodecInfo.newInstance(
+            "OMX.amlogic.hevc.decoder.awesome",
+            MimeTypes.VIDEO_H265,
+            MimeTypes.VIDEO_H265,
+            null,
+            true,
+            false,
+            true,
+            false,
+            false,
+        )
+        val dvSw = MediaCodecInfo.newInstance(
+            "c2.android.dv.software",
+            MimeTypes.VIDEO_DOLBY_VISION,
+            MimeTypes.VIDEO_DOLBY_VISION,
+            null,
+            false,
+            true,
+            false,
+            false,
+            false,
+        )
+        val dvHw = MediaCodecInfo.newInstance(
+            "OMX.qcom.video.decoder.dv",
+            MimeTypes.VIDEO_DOLBY_VISION,
+            MimeTypes.VIDEO_DOLBY_VISION,
+            null,
+            true,
+            false,
+            true,
+            false,
+            false,
+        )
+
+        // Empty DV list -> falls back to HEVC decoders.
+        val emptyDvSelector = DolbyVisionFallbackMediaCodecSelector(
+            delegate = MediaCodecSelector { _, _, _ -> emptyList() },
+            mapDvToHevc = true,
+            hevcFallbackProvider = { _, _ -> listOf(hevcHw) },
+        )
+        assertEquals(listOf(hevcHw), emptyDvSelector.getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false))
+
+        // Software-only DV list -> falls back to HEVC hardware decoder.
+        val swDvSelector = DolbyVisionFallbackMediaCodecSelector(
+            delegate = MediaCodecSelector { _, _, _ -> listOf(dvSw) },
+            mapDvToHevc = true,
+            hevcFallbackProvider = { _, _ -> listOf(hevcHw) },
+        )
+        assertEquals(listOf(hevcHw), swDvSelector.getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false))
+
+        // Hardware DV decoder present -> preserves hardware DV decoder.
+        val hwDvSelector = DolbyVisionFallbackMediaCodecSelector(
+            delegate = MediaCodecSelector { _, _, _ -> listOf(dvHw) },
+            mapDvToHevc = true,
+            hevcFallbackProvider = { _, _ -> listOf(hevcHw) },
+        )
+        assertEquals(listOf(dvHw), hwDvSelector.getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false))
+
+        // Disabled fallback -> returns delegate list untouched.
+        val disabledSelector = DolbyVisionFallbackMediaCodecSelector(
+            delegate = MediaCodecSelector { _, _, _ -> listOf(dvSw) },
+            mapDvToHevc = false,
+            hevcFallbackProvider = { _, _ -> listOf(hevcHw) },
+        )
+        assertEquals(listOf(dvSw), disabledSelector.getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false))
+
+        // Non-DV mime types pass through unchanged.
+        assertEquals(emptyList(), emptyDvSelector.getDecoderInfos(MimeTypes.VIDEO_H264, false, false))
+    }
+
+    @Test
+    fun expandedAmlogicDetectionRecognizesTx3MiniAndFamilyIdentifiers() {
+        assertTrue(isAmlogicDevice(hardware = "amlogic", board = "", manufacturer = "", brand = "", model = "", device = "", product = ""))
+        assertTrue(isAmlogicDevice(hardware = "", board = "meson-gxl", manufacturer = "", brand = "", model = "", device = "", product = ""))
+        assertTrue(isAmlogicDevice(hardware = "", board = "p281", manufacturer = "", brand = "", model = "", device = "", product = ""))
+        assertTrue(isAmlogicDevice(hardware = "", board = "", manufacturer = "", brand = "", model = "TX3 Mini", device = "", product = ""))
+        assertTrue(isAmlogicDevice(hardware = "", board = "", manufacturer = "Tanix", brand = "", model = "", device = "", product = ""))
+        assertTrue(isAmlogicDevice(hardware = "", board = "", manufacturer = "", brand = "", model = "", device = "s905w", product = ""))
+        assertTrue(isAmlogicDevice(hardware = "", board = "", manufacturer = "", brand = "", model = "", device = "", product = "gxl_p281"))
+        assertFalse(
+            isAmlogicDevice(
+                hardware = "qcom",
+                board = "kalama",
+                manufacturer = "Google",
+                brand = "google",
+                model = "Pixel 8",
+                device = "shiba",
+                product = "shiba",
+            ),
+        )
+    }
+
+    @Test
+    fun gainAudioProcessorBypassesAtZeroDbAndActivatesForNonZeroGain() {
+        var gainDb = 0
+        val processor = GainAudioProcessor { gainDb }
+        val pcm16 = AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT)
+
+        processor.configure(pcm16)
+        processor.flush()
+        assertFalse(processor.isActive(), "GainAudioProcessor must be inactive (zero-copy bypass) at 0 dB")
+
+        gainDb = 6
+        processor.flush()
+        assertTrue(processor.isActive(), "GainAudioProcessor must activate when gainDb != 0")
+
+        val input = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
+        input.putShort(1000)
+        input.putShort(-1000)
+        input.flip()
+        processor.queueInput(input)
+        val out = processor.output.order(ByteOrder.nativeOrder())
+        assertEquals(4, out.remaining())
+        assertTrue(out.short > 1500, "Positive PCM sample should be amplified at +6 dB")
+        assertTrue(out.short < -1500, "Negative PCM sample should be amplified at +6 dB")
+
+        // Encoded passthrough audio remains inactive even at +6 dB.
+        val encoded = AudioProcessor.AudioFormat(48_000, 6, C.ENCODING_AC3)
+        processor.configure(encoded)
+        processor.flush()
+        assertFalse(processor.isActive())
+    }
+
+    @Test
+    fun legacyAndroidAndAmlogicAudioVideoDefaultsMatchTx3MiniHardening() {
+        // Stereo downmix defaults ON for API <= 28 or Amlogic when HDMI passthrough is off.
+        assertTrue(defaultDownmixEnabledFor(sdkInt = Build.VERSION_CODES.P, isAmlogic = false, hdmiPassthroughEnabled = false))
+        assertTrue(defaultDownmixEnabledFor(sdkInt = Build.VERSION_CODES.R, isAmlogic = true, hdmiPassthroughEnabled = false))
+        assertFalse(defaultDownmixEnabledFor(sdkInt = Build.VERSION_CODES.R, isAmlogic = false, hdmiPassthroughEnabled = false))
+        assertFalse(defaultDownmixEnabledFor(sdkInt = Build.VERSION_CODES.P, isAmlogic = true, hdmiPassthroughEnabled = true))
+
+        // FFmpeg audio decoder is active & unlocked for Downmix on legacy/Amlogic PCM devices even at decoderPriority=1.
+        assertTrue(isFfmpegAudioDecoderActiveFor(decoderPriority = 1, hdmiPassthroughEnabled = false, sdkInt = Build.VERSION_CODES.P, isAmlogic = false))
+        assertTrue(isFfmpegAudioDecoderActiveFor(decoderPriority = 1, hdmiPassthroughEnabled = false, sdkInt = Build.VERSION_CODES.R, isAmlogic = true))
+        assertFalse(isFfmpegAudioDecoderActiveFor(decoderPriority = 1, hdmiPassthroughEnabled = false, sdkInt = Build.VERSION_CODES.R, isAmlogic = false))
+        assertTrue(isFfmpegAudioDecoderActiveFor(decoderPriority = 2, hdmiPassthroughEnabled = true, sdkInt = Build.VERSION_CODES.R, isAmlogic = false))
+
+        // Legacy/Amlogic passthrough-off promotes audio extension renderer to EXTENSION_RENDERER_MODE_PREFER.
+        assertEquals(
+            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER,
+            resolveAudioExtensionRendererMode(
+                preferAppAudioDecoder = false,
+                hdmiPassthroughEnabled = false,
+                requestedExtensionRendererMode = DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF,
+                preferFfmpegForLegacyPcm = true,
+            ),
+        )
+
+        // Broadened OMX.amlogic.* audio exclusion catches non-standard vendor names while leaving video decoders alone.
+        assertTrue(shouldExcludeAudioDecoder("OMX.amlogic.ac3.decoder", MimeTypes.AUDIO_AC3, hdmiPassthroughEnabled = false))
+        assertFalse(shouldExcludeAudioDecoder("OMX.amlogic.avc.decoder.awesome", MimeTypes.VIDEO_H264, hdmiPassthroughEnabled = false))
+
+        // Native memory defaults ON for low-RAM API 26+.
+        assertTrue(defaultExoNativeMemoryEnabledFor(sdkInt = Build.VERSION_CODES.P, isLowRam = true))
+        assertFalse(defaultExoNativeMemoryEnabledFor(sdkInt = Build.VERSION_CODES.N_MR1, isLowRam = true))
+        assertFalse(defaultExoNativeMemoryEnabledFor(sdkInt = Build.VERSION_CODES.P, isLowRam = false))
+
+        // Legacy GLES color options, libmpv yuv420p default, and libass OVERLAY on API <= 28 / GLES 2.0.
+        assertTrue(defaultAndroidLibmpvYuv420pEnabledFor(sdkInt = Build.VERSION_CODES.P, isAmlogic = false))
+        assertTrue(defaultAndroidLibmpvYuv420pEnabledFor(sdkInt = Build.VERSION_CODES.R, isAmlogic = true))
+        assertFalse(defaultAndroidLibmpvYuv420pEnabledFor(sdkInt = Build.VERSION_CODES.R, isAmlogic = false))
+        assertTrue(shouldApplyLegacyGlesColorOptions(sdkInt = Build.VERSION_CODES.P, isAmlogic = false))
+        assertEquals("OVERLAY", resolveEffectiveLibassRenderMode("ASS", tunnelingEnabled = false, sdkInt = Build.VERSION_CODES.P, glEsVersion = 0x30000))
+        assertEquals("OVERLAY", resolveEffectiveLibassRenderMode("ASS", tunnelingEnabled = false, sdkInt = Build.VERSION_CODES.TIRAMISU, glEsVersion = 0x20000))
+        assertEquals("ASS", resolveEffectiveLibassRenderMode("ASS", tunnelingEnabled = false, sdkInt = Build.VERSION_CODES.TIRAMISU, glEsVersion = 0x30000))
     }
 }

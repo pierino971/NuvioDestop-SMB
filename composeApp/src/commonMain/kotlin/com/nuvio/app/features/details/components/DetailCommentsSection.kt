@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +84,7 @@ fun DetailCommentsSection(
                 LazyRow(
                     state = loadingListState,
                     modifier = Modifier
+                        .focusProperties { canFocus = false }
                         .nuvioHorizontalScrollBleed(horizontalScrollPadding)
                         .fillMaxWidth()
                         .nuvioDesktopDragScroll(loadingListState),
@@ -126,6 +128,7 @@ fun DetailCommentsSection(
                 LazyRow(
                     state = listState,
                     modifier = Modifier
+                        .focusProperties { canFocus = false }
                         .nuvioHorizontalScrollBleed(horizontalScrollPadding)
                         .fillMaxWidth()
                         .nuvioDesktopDragScroll(listState),

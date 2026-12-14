@@ -12,7 +12,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -34,10 +37,13 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.Dp
@@ -45,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.controller.ControllerFocusZone
 import com.nuvio.app.controller.ControllerManager
+import com.nuvio.app.controller.PlatformVirtualKeyboard
 import com.nuvio.app.controller.controllerFocusable
 import com.nuvio.app.isDesktop
 import com.nuvio.app.core.network.NetworkCondition
@@ -55,6 +62,7 @@ import com.nuvio.app.core.ui.NuvioScreen
 import com.nuvio.app.core.ui.NuvioNetworkOfflineCard
 import com.nuvio.app.core.ui.NuvioScreenHeader
 import com.nuvio.app.core.ui.nuvioConsumePointerEvents
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
 import com.nuvio.app.core.ui.withDuplicateSafeLazyKeys
 import com.nuvio.app.core.ui.ScreenActivityEffect
@@ -107,6 +115,7 @@ fun SearchScreen(
     scrollToTopRequests: Flow<Unit> = emptyFlow(),
 ) {
     val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     var isSearchFocused by remember { mutableStateOf(false) }
 
     ScreenActivityEffect(listState) { screenActive ->
@@ -124,6 +133,9 @@ fun SearchScreen(
             handledFocusRequests = searchFocusRequestCount
             if (fresh || !ControllerManager.isNavigationActive.value) {
                 focusRequester.requestFocus()
+                if (fresh) {
+                    PlatformVirtualKeyboard.show()
+                }
             }
         }
     }
@@ -301,6 +313,23 @@ fun SearchScreen(
                             placeholder = stringResource(Res.string.compose_search_placeholder),
                             textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content),
                             shape = RoundedCornerShape(NuvioTokens.Radius.xl),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    val normalized = query.trim()
+                                    if (normalized.isNotBlank()) {
+                                        lastRequestedQuery = normalized
+                                        SearchHistoryRepository.recordSearch(normalized)
+                                        SearchRepository.search(
+                                            query = normalized,
+                                            addons = addonsUiState.addons,
+                                            forceRefresh = true,
+                                        )
+                                    }
+                                    PlatformVirtualKeyboard.hide()
+                                    focusManager.moveFocus(FocusDirection.Down)
+                                },
+                            ),
                             modifier = Modifier
                                 .focusRequester(focusRequester)
                                 .controllerFocusable(
@@ -309,7 +338,10 @@ fun SearchScreen(
                                     groupKey = "search_header",
                                     isTextInput = true,
                                     selectLabel = "Search",
-                                    onSelect = { focusRequester.requestFocus() },
+                                    onSelect = {
+                                        focusRequester.requestFocus()
+                                        PlatformVirtualKeyboard.show()
+                                    },
                                 )
                                 .onFocusChanged {
                                     isSearchFocused = it.isFocused
@@ -317,7 +349,10 @@ fun SearchScreen(
                                 },
                             trailingContent = if (query.isNotBlank()) {
                                 {
-                                    IconButton(onClick = { query = "" }) {
+                                    IconButton(
+                                        onClick = { query = "" },
+                                        modifier = Modifier.nuvioFocusBorder(CircleShape, borderWidth = 2.dp),
+                                    ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Close,
                                             contentDescription = stringResource(Res.string.compose_search_clear),
@@ -539,13 +574,15 @@ internal fun SearchRecentRow(
     onRemovePress: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val rowKey = "search_recent:${query.hashCode()}"
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .nuvioFocusBorder(RoundedCornerShape(16.dp), borderWidth = 2.dp)
             .controllerFocusable(
-                id = "search_recent:${query.hashCode()}",
+                id = rowKey,
                 zone = ControllerFocusZone.Content,
-                groupKey = "search_recent",
+                groupKey = rowKey,
                 cornerRadius = 16.dp,
                 selectLabel = query,
                 onSelect = onSearchPress,
@@ -568,7 +605,10 @@ internal fun SearchRecentRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        IconButton(onClick = onRemovePress) {
+        IconButton(
+            onClick = onRemovePress,
+            modifier = Modifier.nuvioFocusBorder(CircleShape, borderWidth = 2.dp),
+        ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = stringResource(Res.string.compose_search_remove_recent_search),

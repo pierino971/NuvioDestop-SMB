@@ -1,5 +1,6 @@
 package com.nuvio.app.features.library
 
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.Icon
@@ -15,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.controller.ControllerFocusZone
 import com.nuvio.app.controller.controllerFocusable
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.features.mdblist.mdbListMessageResource
 import com.nuvio.app.features.tracking.TrackingProviderId
 import com.nuvio.app.features.profiles.ProfileRepository
@@ -40,14 +42,16 @@ internal fun LibraryListManagementButton() {
     val manager = provider.listManager ?: return
     val createLabel = stringResource(Res.string.library_create_list)
     IconButton(
-        modifier = Modifier.controllerFocusable(
-            id = "library_header_create_list",
-            zone = ControllerFocusZone.Content,
-            groupKey = "library_header_actions",
-            cornerRadius = 20.dp,
-            selectLabel = createLabel,
-            onSelect = controller::create,
-        ),
+        modifier = Modifier
+            .nuvioFocusBorder(CircleShape, borderWidth = 2.dp)
+            .controllerFocusable(
+                id = "library_header_create_list",
+                zone = ControllerFocusZone.Content,
+                groupKey = "library_header_actions",
+                cornerRadius = 20.dp,
+                selectLabel = createLabel,
+                onSelect = controller::create,
+            ),
         onClick = controller::create,
     ) {
         Icon(

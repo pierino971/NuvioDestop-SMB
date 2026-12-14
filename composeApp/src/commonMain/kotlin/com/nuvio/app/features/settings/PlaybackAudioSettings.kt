@@ -15,6 +15,7 @@ import com.nuvio.app.features.player.AvailableLanguageOptions
 import com.nuvio.app.features.player.IosAudioOutputMode
 import com.nuvio.app.features.player.PlayerSettingsRepository
 import com.nuvio.app.features.player.effectiveDownmixEnabled
+import com.nuvio.app.features.player.isDownmixAvailable
 import com.nuvio.app.features.player.languageLabelForCode
 import com.nuvio.app.isDesktop
 import com.nuvio.app.isIos
@@ -84,10 +85,11 @@ internal fun PlaybackAudioSettings(
         }
 
         if (!isIos && !isDesktop) {
-            // The downmix runs in the app's FFmpeg decoder, which ExoPlayer only prefers with that decoder priority.
+            // Downmix runs in the app's FFmpeg audio decoder (active when Prefer app decoders is
+            // selected or when legacy/Amlogic PCM mode prefers FFmpeg ahead of vendor decoders).
             val downmixAvailable = !settings.externalPlayerEnabled &&
                 settings.androidPlaybackEngine != AndroidPlaybackEngine.Libmpv &&
-                settings.decoderPriority == 2
+                settings.isDownmixAvailable
             SettingsSection(
                 title = stringResource(Res.string.settings_playback_downmix_section),
                 isTablet = isTablet,

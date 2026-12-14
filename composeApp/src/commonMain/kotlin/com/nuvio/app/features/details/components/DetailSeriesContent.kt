@@ -51,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -519,6 +520,7 @@ private fun SeasonTextChipScrollRow(
     LazyRow(
         state = seasonListState,
         modifier = Modifier
+            .focusProperties { canFocus = false }
             .nuvioHorizontalScrollBleed(horizontalScrollPadding)
             .fillMaxWidth()
             .nuvioDesktopDragScroll(seasonListState)
@@ -598,6 +600,7 @@ private fun SeasonPosterScrollRow(
     LazyRow(
         state = seasonListState,
         modifier = Modifier
+            .focusProperties { canFocus = false }
             .nuvioHorizontalScrollBleed(horizontalScrollPadding)
             .fillMaxWidth()
             .nuvioDesktopDragScroll(seasonListState)
@@ -752,6 +755,7 @@ private fun EpisodeHorizontalRow(
     LazyRow(
         state = listState,
         modifier = Modifier
+            .focusProperties { canFocus = false }
             .nuvioHorizontalScrollBleed(horizontalScrollPadding)
             .fillMaxWidth()
             .nuvioDesktopDragScroll(listState),

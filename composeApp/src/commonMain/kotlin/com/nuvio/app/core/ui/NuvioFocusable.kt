@@ -293,3 +293,21 @@ internal object RailEntry {
         return runCatching { target.requestFocus() }.isSuccess
     }
 }
+
+/** Focus target of the active item in the floating top navigation bar, used by Menu/Up on TV. */
+internal object TopBarEntry {
+    private var requester: FocusRequester? = null
+
+    fun register(value: FocusRequester) {
+        requester = value
+    }
+
+    fun unregister(value: FocusRequester) {
+        if (requester === value) requester = null
+    }
+
+    fun request(): Boolean {
+        val target = requester ?: return false
+        return runCatching { target.requestFocus() }.isSuccess
+    }
+}
