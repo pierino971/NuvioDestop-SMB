@@ -117,10 +117,12 @@ fun SearchScreen(
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     var isSearchFocused by remember { mutableStateOf(false) }
+    var isRecentSectionFocused by remember { mutableStateOf(false) }
 
     ScreenActivityEffect(listState) { screenActive ->
         if (!screenActive) {
             isSearchFocused = false
+            isRecentSectionFocused = false
             focusRequester.freeFocus()
             listState.stopScroll()
         }
@@ -371,13 +373,14 @@ fun SearchScreen(
         }
 
         if (query.isBlank()) {
-            if (isSearchFocused && recentSearches.isNotEmpty()) {
-                if (isDesktop) focusRequester.captureFocus()
+            if ((isSearchFocused || isRecentSectionFocused) && recentSearches.isNotEmpty()) {
+                if (isDesktop && isSearchFocused) focusRequester.captureFocus()
                 item(key = "recent_searches") {
                     SearchRecentSection(
                         recentSearches = recentSearches,
                         onSearchPress = { recentQuery -> query = recentQuery },
                         onRemoveSearch = SearchHistoryRepository::removeSearch,
+                        modifier = Modifier.onFocusChanged { isRecentSectionFocused = it.hasFocus },
                     )
                 }
             }

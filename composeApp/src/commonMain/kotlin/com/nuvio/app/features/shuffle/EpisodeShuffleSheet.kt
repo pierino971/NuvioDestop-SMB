@@ -33,6 +33,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -108,7 +109,7 @@ internal fun EpisodeShuffleSheet(
         fullHeight = true,
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            modifier = Modifier.fillMaxWidth().focusProperties { canFocus = false }.verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp).padding(bottom = nuvioSafeBottomPadding(20.dp)),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {

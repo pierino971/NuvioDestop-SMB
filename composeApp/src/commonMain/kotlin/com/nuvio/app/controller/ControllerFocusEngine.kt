@@ -2250,11 +2250,12 @@ object ControllerFocusEngine {
                     }
                 }
             }
-            // Left/Up/Right at the rail or top-bar edge stay in the navigation zone instead of
-            // leaking to Compose's focus search, which would select an unrelated focusable.
+            // Left/Up (and Right on top-bar) stay in the navigation zone instead of leaking to
+            // Compose's focus search; Right on a left sidebar falls through so Compose-driven
+            // screens like Settings can still receive focus when contentNodes is empty.
             if (direction == ControllerDirection.Left ||
                 direction == ControllerDirection.Up ||
-                direction == ControllerDirection.Right
+                (isTopBar && direction == ControllerDirection.Right)
             ) {
                 return true
             }

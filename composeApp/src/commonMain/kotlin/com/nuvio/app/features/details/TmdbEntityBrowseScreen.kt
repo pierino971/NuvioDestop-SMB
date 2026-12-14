@@ -40,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -250,6 +251,7 @@ private fun EntityBrowseContent(
                             .fillMaxSize()
                             .then(scrollViewportModifier)
                             .nuvioDesktopDragScroll(scrollState, Orientation.Vertical)
+                            .focusProperties { canFocus = false }
                             .verticalScroll(scrollState)
                             .windowInsetsPadding(WindowInsets.statusBars)
                             .padding(top = 56.dp),
@@ -342,6 +344,7 @@ private fun WideEntityBrowseContent(
                         .fillMaxSize()
                         .then(scrollViewportModifier)
                         .nuvioDesktopDragScroll(scrollState, Orientation.Vertical)
+                        .focusProperties { canFocus = false }
                         .verticalScroll(scrollState)
                         .padding(start = 40.dp, bottom = 40.dp),
                     verticalArrangement = Arrangement.spacedBy(34.dp),
@@ -382,6 +385,7 @@ private fun EntityIdentitySidebar(
             modifier = Modifier
                 .fillMaxSize()
                 .nuvioDesktopDragScroll(scrollState, Orientation.Vertical)
+                .focusProperties { canFocus = false }
                 .verticalScroll(scrollState)
                 .padding(
                     start = 40.dp,
@@ -660,6 +664,7 @@ private fun EntityBrowseSkeleton() {
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .focusProperties { canFocus = false }
             .verticalScroll(rememberScrollState())
             .windowInsetsPadding(WindowInsets.statusBars)
             .padding(top = 56.dp),

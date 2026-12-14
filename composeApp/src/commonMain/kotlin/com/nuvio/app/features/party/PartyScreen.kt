@@ -45,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -219,6 +220,7 @@ private fun PartyRoom(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .focusProperties { canFocus = false }
                         .verticalScroll(rememberScrollState())
                         .padding(bottom = nuvioSafeBottomPadding(tokens.spacing.screenBottom)),
                 ) {

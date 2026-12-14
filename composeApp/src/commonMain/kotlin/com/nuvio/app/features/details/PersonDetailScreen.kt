@@ -46,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -325,6 +326,7 @@ private fun PersonDetailContent(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .nuvioDesktopDragScroll(scrollState, Orientation.Vertical)
+                                .focusProperties { canFocus = false }
                                 .verticalScroll(scrollState)
                                 .windowInsetsPadding(WindowInsets.statusBars)
                                 .padding(top = 48.dp),
@@ -444,6 +446,7 @@ private fun WidePersonDetailContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .nuvioDesktopDragScroll(contentScrollState, Orientation.Vertical)
+                    .focusProperties { canFocus = false }
                     .verticalScroll(contentScrollState)
                     .padding(start = 40.dp, bottom = 40.dp),
                 verticalArrangement = Arrangement.spacedBy(34.dp),
@@ -540,6 +543,7 @@ private fun PersonIdentitySidebar(
             modifier = Modifier
                 .fillMaxSize()
                 .nuvioDesktopDragScroll(scrollState, Orientation.Vertical)
+                .focusProperties { canFocus = false }
                 .verticalScroll(scrollState)
                 .padding(
                     start = 40.dp,
@@ -907,6 +911,7 @@ private fun PersonDetailSkeleton(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .focusProperties { canFocus = false }
                         .verticalScroll(rememberScrollState())
                         .windowInsetsPadding(WindowInsets.statusBars)
                         .padding(top = 48.dp),
@@ -1034,6 +1039,7 @@ private fun WidePersonDetailSkeleton(
             modifier = Modifier
                 .width(PERSON_DETAIL_WIDE_SIDEBAR_WIDTH)
                 .fillMaxHeight()
+                .focusProperties { canFocus = false }
                 .verticalScroll(rememberScrollState())
                 .padding(start = 40.dp, end = 36.dp, top = 40.dp, bottom = 42.dp),
             verticalArrangement = Arrangement.spacedBy(22.dp),
@@ -1122,6 +1128,7 @@ private fun WidePersonDetailSkeleton(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
+                .focusProperties { canFocus = false }
                 .verticalScroll(rememberScrollState())
                 .padding(start = 40.dp, bottom = 40.dp),
             verticalArrangement = Arrangement.spacedBy(34.dp),

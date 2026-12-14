@@ -29,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
@@ -123,7 +124,8 @@ fun AudioTrackModal(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f, fill = false)
-                                .heightIn(max = railMaxHeight),
+                                .heightIn(max = railMaxHeight)
+                                .focusProperties { canFocus = false },
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             contentPadding = PaddingValues(vertical = 8.dp),
                         ) {
@@ -163,6 +165,7 @@ fun AudioTrackModal(
                         modifier = Modifier
                             .width(columnWidth)
                             .heightIn(max = panelMaxHeight)
+                            .focusProperties { canFocus = false }
                             .verticalScroll(rememberScrollState()),
                     ) {
                         adjustments()
@@ -175,6 +178,7 @@ fun AudioTrackModal(
                         .width(railWidth)
                         .heightIn(max = panelMaxHeight)
                         .align(Alignment.BottomStart)
+                        .focusProperties { canFocus = false }
                         .verticalScroll(rememberScrollState()),
                 ) {
                     AudioTracksHeader()

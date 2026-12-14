@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
@@ -177,7 +178,7 @@ private fun SubtitleToggleControl(title: String, checked: Boolean, onCheckedChan
 private fun SubtitleColorControl(title: String, color: Color, onColorSelected: (Color) -> Unit) {
     SubtitleStyleSection(title) {
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            Modifier.fillMaxWidth().focusProperties { canFocus = false }.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SubtitleColorSwatches.forEach { swatch ->

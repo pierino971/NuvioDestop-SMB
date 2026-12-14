@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,7 +82,9 @@ internal fun PlayerChaptersPanel(
             LazyColumn(
                 state = listState,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxHeight(),
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .focusProperties { canFocus = false },
             ) {
                 itemsIndexed(chapters, key = { _, chapter -> chapter.startMs }) { index, chapter ->
                     val endMs = chapters.getOrNull(index + 1)?.startMs ?: durationMs

@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -116,7 +117,7 @@ fun LibraryListManagementDialog(
                 )
                 LibraryListDialogMode.DELETE -> Text(
                     text = stringResource(Res.string.library_list_delete_message, state.name),
-                    modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    modifier = Modifier.weight(1f, fill = false).focusProperties { canFocus = false }.verticalScroll(rememberScrollState()),
                     style = MaterialTheme.typography.bodyLarge,
                     color = tokens.colors.textMuted,
                 )

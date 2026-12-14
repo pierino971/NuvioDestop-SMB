@@ -748,6 +748,11 @@ private fun ExoPlayerSurface(
         val surface = (playerViewRef?.videoSurfaceView as? SurfaceView)?.holder?.surface
         frameRateMatcher?.applyFrameRate(fps, surface)
     }
+    LaunchedEffect(frameRateMatcher, exoPlayer) {
+        if (frameRateMatcher != null) {
+            applyExoVideoFrameRate(exoPlayer.videoFormat?.frameRate)
+        }
+    }
     val isInPip = rememberIsInPictureInPicture()
     // Player size outside PiP, so PiP subtitles keep the full-screen size relative to the video.
     var playerSizeOutsidePip by remember { mutableStateOf(IntSize.Zero) }
@@ -1554,6 +1559,12 @@ private fun LibmpvPlayerSurface(
         preferredSubtitleLanguage = preferredSubtitleLanguage,
     )
     var playerViewRef by remember { mutableStateOf<NuvioLibmpvView?>(null) }
+    LaunchedEffect(frameRateMatcher, playerViewRef) {
+        val matcher = frameRateMatcher ?: return@LaunchedEffect
+        val view = playerViewRef ?: return@LaunchedEffect
+        val fps = view.readVideoFrameRate() ?: return@LaunchedEffect
+        matcher.applyFrameRate(fps, view.attachedSurface)
+    }
     val nowPlayingController = remember(context, playerViewRef) {
         playerViewRef?.let { view ->
             AndroidPlayerNowPlayingController(

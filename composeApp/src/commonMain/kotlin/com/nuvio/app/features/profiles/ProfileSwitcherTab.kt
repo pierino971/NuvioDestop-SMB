@@ -51,6 +51,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
@@ -928,7 +929,7 @@ fun NativeProfileSwitcherPopup(
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                modifier = Modifier.focusProperties { canFocus = false }.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(tokens.spacing.cardPadding),
                                 verticalAlignment = Alignment.Top,
                             ) {

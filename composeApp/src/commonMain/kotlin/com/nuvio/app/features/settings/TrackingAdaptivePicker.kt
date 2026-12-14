@@ -23,6 +23,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import com.nuvio.app.core.ui.DialogButton
 import com.nuvio.app.core.ui.DialogButtons
 import androidx.compose.ui.text.font.FontWeight
@@ -197,6 +198,7 @@ private fun <T> TrackingPickerContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 520.dp)
+                .focusProperties { canFocus = false }
                 .verticalScroll(rememberScrollState()),
         ) {
             options.forEachIndexed { index, option ->

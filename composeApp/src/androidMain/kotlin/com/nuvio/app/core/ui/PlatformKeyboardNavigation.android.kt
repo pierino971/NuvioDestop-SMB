@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
@@ -45,6 +47,7 @@ import com.nuvio.app.controller.PlatformVirtualKeyboard
 import com.nuvio.app.controller.XboxButton
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 
 internal interface TvImeGateController {
@@ -52,14 +55,19 @@ internal interface TvImeGateController {
     fun lockAndHideIme()
 }
 
-private fun showAndroidSoftInput(view: View?) {
+private fun showAndroidSoftInput(view: View?, allowRetry: Boolean = true) {
     if (view == null) return
     val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
     val target = view.findFocus() ?: view
     if (!target.hasFocus()) {
         target.requestFocus()
     }
-    imm.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)
+    // Use explicit flag `0` (NOT SHOW_IMPLICIT): on Android TV boxes with a 2.4 GHz USB remote
+    // dongle or CEC remote, Android reports a hardware keyboard and silently ignores SHOW_IMPLICIT.
+    val shown = imm.showSoftInput(target, 0)
+    if (!shown && allowRetry) {
+        view.postDelayed({ showAndroidSoftInput(view, allowRetry = false) }, 60L)
+    }
 }
 
 private fun hideAndroidSoftInput(view: View?) {
@@ -329,19 +337,19 @@ internal object AndroidTvNavigationBridge {
                 return true
             }
         }
-        // Pressing Up at the very top of a root tab reaches the floating Top Navigation Bar so a
-        // 5-button TV/CEC remote can always switch tabs (including from Settings sidebar or chips).
-        if (!TopBarFocus.hasFocus &&
-            direction == ControllerDirection.Up &&
-            ComposePopupFocus.active == null &&
-            TopBarEntry.request()
+        if (ComposePopupFocus.active == null &&
+            (direction == ControllerDirection.Up || direction == ControllerDirection.Down) &&
+            ControllerFocusEngine.scrollActivePage(down = direction == ControllerDirection.Down)
         ) {
             markKeyConsumed(event.keyCode)
             return true
         }
-        if (ComposePopupFocus.active == null &&
-            (direction == ControllerDirection.Up || direction == ControllerDirection.Down) &&
-            ControllerFocusEngine.scrollActivePage(down = direction == ControllerDirection.Down)
+        // Pressing Up at the very top of a root tab (after the page cannot scroll further up)
+        // reaches the floating Top Navigation Bar so a 5-button TV/CEC remote can always switch tabs.
+        if (!TopBarFocus.hasFocus &&
+            direction == ControllerDirection.Up &&
+            ComposePopupFocus.active == null &&
+            TopBarEntry.request()
         ) {
             markKeyConsumed(event.keyCode)
             return true
@@ -373,17 +381,21 @@ actual fun PlatformKeyboardNavigationHost() {
     // Re-seed focus after route/tab transitions while navigating with a TV remote / D-pad.
     // Never interferes with touch-only phone/tablet users (isNavigationActive stays false).
     LaunchedEffect(focusManager) {
-        ControllerFocusEngine.routeGeneration.collect {
+        ControllerFocusEngine.routeGeneration.collectLatest {
             delay(180)
-            if (!ControllerManager.isNavigationActive.value) return@collect
-            if (ComposePopupFocus.active != null) return@collect
+            if (!ControllerManager.isNavigationActive.value) return@collectLatest
+            if (ComposePopupFocus.active != null) return@collectLatest
             if (ControllerFocusEngine.hasInteractiveContent && !ControllerFocusEngine.deferNavigationToCompose) {
                 if (ControllerFocusEngine.focusedNodeId.value == null) {
                     ControllerFocusEngine.ensureValidFocus()
                 }
             } else if (!FocusPresence.hasAnyFocus) {
                 focusManager.clearFocus(force = true)
-                if (!ContentEntry.request()) {
+                repeat(4) {
+                    if (ContentEntry.request()) return@collectLatest
+                    withFrameNanos { }
+                }
+                if (!FocusPresence.hasAnyFocus) {
                     focusManager.moveFocus(FocusDirection.Next)
                 }
             }
@@ -401,6 +413,17 @@ actual fun PlatformTvImeGate(content: @Composable () -> Unit) {
     var activeInputSessions by remember { mutableIntStateOf(0) }
     var imeUnlocked by remember { mutableStateOf(false) }
     var sawImeVisibleDuringUnlock by remember { mutableStateOf(false) }
+    val consumedKeyDownKeys = remember { mutableSetOf<Key>() }
+    val isNavigationActive by ControllerManager.isNavigationActive.collectAsState()
+
+    // Prevent an earlier touch/air-mouse tap on a non-text area from leaving imeUnlocked stuck
+    // true when the user resumes D-pad remote navigation.
+    LaunchedEffect(isNavigationActive, activeInputSessions) {
+        if (isNavigationActive && activeInputSessions == 0 && imeUnlocked) {
+            imeUnlocked = false
+            sawImeVisibleDuringUnlock = false
+        }
+    }
 
     val isEditing = activeInputSessions > 0 && imeUnlocked
     DisposableEffect(isEditing) {
@@ -496,10 +519,14 @@ actual fun PlatformTvImeGate(content: @Composable () -> Unit) {
                 }
             }
             .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type == KeyEventType.KeyUp) {
+                    return@onPreviewKeyEvent consumedKeyDownKeys.remove(keyEvent.key)
+                }
                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (keyEvent.key) {
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         if (activeInputSessions > 0 && !imeUnlocked) {
+                            consumedKeyDownKeys.add(keyEvent.key)
                             unlockAndShowIme()
                             true
                         } else {
@@ -508,6 +535,7 @@ actual fun PlatformTvImeGate(content: @Composable () -> Unit) {
                     }
                     Key.Escape, Key.Back -> {
                         if (imeUnlocked && activeInputSessions > 0) {
+                            consumedKeyDownKeys.add(keyEvent.key)
                             lockAndHideIme()
                             true
                         } else {

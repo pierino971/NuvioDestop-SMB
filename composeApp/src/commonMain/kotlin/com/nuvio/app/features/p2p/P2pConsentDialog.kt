@@ -7,6 +7,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.DialogButton
 import com.nuvio.app.core.ui.DialogButtonStyle
@@ -36,6 +37,7 @@ fun P2pConsentDialog(
             color = MaterialTheme.nuvio.colors.textSecondary,
             modifier = Modifier
                 .heightIn(max = 360.dp)
+                .focusProperties { canFocus = false }
                 .verticalScroll(rememberScrollState()),
         )
         DialogButtons {

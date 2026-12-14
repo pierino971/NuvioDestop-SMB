@@ -46,6 +46,7 @@ import nuvio.composeapp.generated.resources.shuffle_save_failed
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -264,7 +265,8 @@ private fun MetaSectionReorderableList(
     LazyColumn(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(max = if (isTablet) 820.dp else 640.dp),
+            .heightIn(max = if (isTablet) 820.dp else 640.dp)
+            .focusProperties { canFocus = false },
         state = lazyListState,
     ) {
         itemsIndexed(items, key = { _, item -> item.key.name }) { index, item ->

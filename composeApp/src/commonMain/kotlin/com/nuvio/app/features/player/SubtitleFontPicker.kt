@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.DialogButton
 import com.nuvio.app.core.ui.DialogButtons
@@ -50,7 +51,7 @@ internal fun SubtitleFontPicker(selectedId: String, onSelect: (String) -> Unit, 
     }
     DialogSurface(onDismissRequest = onDismiss, title = stringResource(Res.string.subtitle_font)) {
         Column(
-            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            Modifier.weight(1f, fill = false).focusProperties { canFocus = false }.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             BuiltInSubtitleFonts.forEach { id ->

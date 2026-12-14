@@ -136,18 +136,21 @@ private fun PlayerScreenRuntime.rememberP2pOverlayMetrics(): P2pOverlayMetrics {
             nuvio.composeapp.generated.resources.Res.string.player_torrent_starting_engine,
         )
     }
-    val bufferedAheadMs = (playbackSnapshot.bufferedPositionMs - playbackSnapshot.positionMs)
-        .coerceAtLeast(0L)
+    val isLoading by remember { derivedStateOf { playbackSnapshot.isLoading } }
     val p2pInitialLoadingProgress = when {
         initialLoadCompleted || p2pStats == null -> null
-        else -> p2pInitialLoadingProgress(
-            bufferedAheadMs = bufferedAheadMs,
-            downloadedBytes = p2pStats.downloadedBytes,
-            deliveredBytes = p2pStats.deliveredBytes,
-        )
+        else -> {
+            val bufferedAheadMs = (playbackSnapshot.bufferedPositionMs - playbackSnapshot.positionMs)
+                .coerceAtLeast(0L)
+            p2pInitialLoadingProgress(
+                bufferedAheadMs = bufferedAheadMs,
+                downloadedBytes = p2pStats.downloadedBytes,
+                deliveredBytes = p2pStats.deliveredBytes,
+            )
+        }
     }
     val showP2pRebufferStats = initialLoadCompleted &&
-        playbackSnapshot.isLoading &&
+        isLoading &&
         p2pStats != null &&
         !p2pSettingsUiState.hideTorrentStats
     val p2pRebufferMessage = if (!showP2pRebufferStats) {

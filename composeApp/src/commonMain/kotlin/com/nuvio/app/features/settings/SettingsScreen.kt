@@ -7,6 +7,7 @@ import com.nuvio.app.controller.ControllerFocusEngine
 import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.core.ui.FocusPresence
+import com.nuvio.app.core.ui.TopBarEntry
 import com.nuvio.app.core.ui.nuvioDesktopDragScroll
 import com.nuvio.app.isDesktop
 
@@ -1006,8 +1007,8 @@ private fun TabletSettingsScreen(
                                 }
                             }
                             .focusProperties {
-                                if (isDesktop && category == SettingsCategory.entries.first()) {
-                                    up = FocusRequester.Cancel
+                                if (category == SettingsCategory.entries.first()) {
+                                    up = if (isDesktop) FocusRequester.Cancel else TopBarEntry.requesterOrDefault
                                 }
                                 if (category == SettingsCategory.entries.last()) {
                                     down = FocusRequester.Cancel

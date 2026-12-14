@@ -52,6 +52,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -173,7 +174,7 @@ fun ProfileSelectionScreen(
                         if (isTabletLayout) {
                             Modifier
                         } else {
-                            Modifier.verticalScroll(rememberScrollState())
+                            Modifier.focusProperties { canFocus = false }.verticalScroll(rememberScrollState())
                         },
                     )
                     .padding(horizontal = 24.dp),
@@ -218,6 +219,7 @@ fun ProfileSelectionScreen(
                     ) {
                         Row(
                             modifier = Modifier
+                                .focusProperties { canFocus = false }
                                 .horizontalScroll(rememberScrollState())
                                 .padding(horizontal = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(20.dp),

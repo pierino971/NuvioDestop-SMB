@@ -56,6 +56,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -436,6 +437,7 @@ private fun AuthMobileLayout(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .focusProperties { canFocus = false }
             .verticalScroll(rememberScrollState())
             .padding(
                 start = 30.dp,

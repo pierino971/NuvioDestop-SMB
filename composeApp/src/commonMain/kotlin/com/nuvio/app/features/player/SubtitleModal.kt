@@ -41,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
@@ -194,7 +195,9 @@ fun SubtitleModal(
                     ) {
                         LazyColumn(
                             state = languageListState,
-                            modifier = Modifier.heightIn(max = railMaxHeight),
+                            modifier = Modifier
+                                .heightIn(max = railMaxHeight)
+                                .focusProperties { canFocus = false },
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             contentPadding = PaddingValues(vertical = 8.dp),
                         ) {
@@ -256,7 +259,9 @@ fun SubtitleModal(
                             else -> {
                                 LazyColumn(
                                     state = optionsListState,
-                                    modifier = Modifier.heightIn(max = railMaxHeight),
+                                    modifier = Modifier
+                                        .heightIn(max = railMaxHeight)
+                                        .focusProperties { canFocus = false },
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                     contentPadding = PaddingValues(vertical = 8.dp),
                                 ) {
@@ -296,6 +301,7 @@ fun SubtitleModal(
                             Column(
                                 modifier = Modifier
                                     .heightIn(max = railMaxHeight)
+                                    .focusProperties { canFocus = false }
                                     .verticalScroll(rememberScrollState()),
                             ) {
                                 SubtitleStylePanel(

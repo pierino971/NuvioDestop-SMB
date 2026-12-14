@@ -15,6 +15,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -47,7 +48,7 @@ internal fun NavigationBarSettingsSheet(
         scope.launch { dismissNuvioBottomSheet(sheetState, onDismiss) }
     }
     NuvioModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState) {
-        LazyColumn(Modifier.fillMaxWidth()) {
+        LazyColumn(Modifier.fillMaxWidth().focusProperties { canFocus = false }) {
             item {
                 Text(
                     text = stringResource(Res.string.settings_appearance_nav_bar_style),

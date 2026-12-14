@@ -23,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.DialogButton
@@ -63,7 +64,7 @@ internal fun UpdateChannelSettingsRow(isTablet: Boolean) {
             title = stringResource(Res.string.updates_channel_title),
         ) {
             Column(
-                modifier = Modifier.selectableGroup().verticalScroll(rememberScrollState()),
+                modifier = Modifier.selectableGroup().focusProperties { canFocus = false }.verticalScroll(rememberScrollState()),
             ) {
                 UpdateChannel.entries.filter { it != UpdateChannel.ALL_RELEASES }.forEach { option ->
                     Row(

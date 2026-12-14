@@ -91,7 +91,7 @@ import com.nuvio.app.features.watchprogress.WatchProgressStorage
 
 open class MainActivity : AppCompatActivity() {
     private var pipRemoteActionReceiver: PipRemoteActionReceiver? = null
-    private var consumedPlayerKeyCode: Int? = null
+    private val consumedPlayerKeyCodes = mutableSetOf<Int>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -277,8 +277,7 @@ open class MainActivity : AppCompatActivity() {
     }
 
     private fun handleAndroidTvPlayerKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_UP && consumedPlayerKeyCode == event.keyCode) {
-            consumedPlayerKeyCode = null
+        if (event.action == KeyEvent.ACTION_UP && consumedPlayerKeyCodes.remove(event.keyCode)) {
             return true
         }
         if (event.action != KeyEvent.ACTION_DOWN || !PlayerControllerBridge.isPlayerActive) {
@@ -317,7 +316,7 @@ open class MainActivity : AppCompatActivity() {
             else -> null
         }
         if (alwaysHandledCommand != null && PlayerControllerBridge.dispatch(alwaysHandledCommand)) {
-            consumedPlayerKeyCode = event.keyCode
+            consumedPlayerKeyCodes.add(event.keyCode)
             return true
         }
 
@@ -350,7 +349,7 @@ open class MainActivity : AppCompatActivity() {
             else -> null
         }
         if (hiddenControlsCommand != null && PlayerControllerBridge.dispatch(hiddenControlsCommand)) {
-            consumedPlayerKeyCode = event.keyCode
+            consumedPlayerKeyCodes.add(event.keyCode)
             return true
         }
         return false

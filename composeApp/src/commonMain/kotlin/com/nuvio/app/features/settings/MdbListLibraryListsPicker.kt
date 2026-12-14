@@ -26,6 +26,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.DialogButton
@@ -194,6 +195,7 @@ private fun MdbListLibraryListsContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 520.dp)
+                    .focusProperties { canFocus = false }
                     .verticalScroll(rememberScrollState()),
             ) {
                 options.forEachIndexed { index, option ->

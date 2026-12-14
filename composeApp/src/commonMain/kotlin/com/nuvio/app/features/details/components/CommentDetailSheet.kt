@@ -33,6 +33,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -171,6 +172,7 @@ fun CommentDetailSheet(
                     .fillMaxWidth()
                     .weight(1f, fill = false)
                     .nuvioDesktopDragScroll(scrollState, Orientation.Vertical)
+                    .focusProperties { canFocus = false }
                     .verticalScroll(scrollState),
             ) {
                 Text(

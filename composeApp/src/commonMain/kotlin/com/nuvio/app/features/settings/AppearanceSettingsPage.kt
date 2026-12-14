@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
@@ -212,6 +213,7 @@ private fun AppearanceLanguageBottomSheet(
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
+                .focusProperties { canFocus = false }
                 .padding(bottom = 16.dp),
         ) {
             item {

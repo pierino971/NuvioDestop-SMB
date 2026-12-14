@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -50,8 +51,10 @@ import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.core.ui.ContentEntry
 import com.nuvio.app.core.ui.FocusPresence
 import com.nuvio.app.core.ui.NuvioBackButton
+import com.nuvio.app.core.ui.NuvioInputField
 import com.nuvio.app.core.ui.NuvioTheme
 import com.nuvio.app.core.ui.Slider
+import com.nuvio.app.core.ui.TopBarEntry
 import com.nuvio.app.core.ui.nuvioContentEntry
 import com.nuvio.app.core.ui.nuvioTrackFocusPresence
 import com.nuvio.app.features.details.components.DetailActionButtons
@@ -742,5 +745,162 @@ class MetaDetailsTvFocusTest {
         compose.waitForIdle()
         compose.onNodeWithTag("sidebar_Playback").assertIsFocused()
         assertEquals("Playback", selectedCategory)
+    }
+
+    @Test
+    fun searchRecentSectionRemainsMountedWhenMovingDownFromSearchInput() {
+        var focusManagerRef: FocusManager? = null
+        var query by mutableStateOf("")
+
+        compose.setContent {
+            NuvioTheme {
+                var isSearchFocused by remember { mutableStateOf(false) }
+                var isRecentFocused by remember { mutableStateOf(false) }
+                Box(
+                    modifier = Modifier
+                        .size(960.dp, 540.dp)
+                        .nuvioTrackFocusPresence(),
+                ) {
+                    focusManagerRef = LocalFocusManager.current
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nuvioContentEntry(forScrollableContainer = true),
+                    ) {
+                        item(key = "input") {
+                            NuvioInputField(
+                                value = query,
+                                onValueChange = { query = it },
+                                placeholder = "Search",
+                                modifier = Modifier
+                                    .testTag("search_input")
+                                    .onFocusChanged { isSearchFocused = it.isFocused },
+                            )
+                        }
+                        if (query.isBlank() && (isSearchFocused || isRecentFocused)) {
+                            item(key = "recent") {
+                                Column(
+                                    modifier = Modifier.onFocusChanged { isRecentFocused = it.hasFocus },
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("recent_0")
+                                            .clickable { query = "Interstellar" },
+                                    ) {
+                                        Text("Interstellar")
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("recent_1")
+                                            .clickable { query = "Dune" },
+                                    ) {
+                                        Text("Dune")
+                                    }
+                                }
+                            }
+                        }
+                        item(key = "discover") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(120.dp)
+                                    .testTag("discover_card")
+                                    .clickable {},
+                            ) {
+                                Text("Discover")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        compose.waitForIdle()
+        compose.runOnIdle { assertTrue(ContentEntry.request()) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("search_input").assertIsFocused()
+
+        // Pressing Down into Recent Searches MUST keep recent rows mounted and focus recent_0.
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Down)) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("recent_0").assertIsFocused()
+
+        // Pressing Down again reaches recent_1.
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Down)) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("recent_1").assertIsFocused()
+
+        // Pressing Down past recent searches reaches Discover card cleanly.
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Down)) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("discover_card").assertIsFocused()
+    }
+
+    @Test
+    fun settingsSidebarFirstItemPressingUpReachesTopBarEntry() {
+        var focusManagerRef: FocusManager? = null
+
+        compose.setContent {
+            NuvioTheme {
+                val topBarRequester = remember { FocusRequester() }
+                DisposableEffect(topBarRequester) {
+                    TopBarEntry.register(topBarRequester)
+                    onDispose { TopBarEntry.unregister(topBarRequester) }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(960.dp, 540.dp)
+                        .nuvioTrackFocusPresence(),
+                ) {
+                    focusManagerRef = LocalFocusManager.current
+                    // Top bar centered far to the right of the left sidebar (just like Android TV).
+                    Box(
+                        modifier = Modifier
+                            .padding(start = 420.dp, top = 12.dp)
+                            .size(120.dp, 40.dp)
+                            .focusRequester(topBarRequester)
+                            .testTag("top_nav_settings")
+                            .clickable {},
+                    ) {
+                        Text("Settings Tab")
+                    }
+                    Column(
+                        modifier = Modifier
+                            .padding(top = 96.dp)
+                            .width(240.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("sidebar_first")
+                                .focusProperties { up = TopBarEntry.requesterOrDefault }
+                                .clickable {},
+                        ) {
+                            Text("Look")
+                        }
+                    }
+                }
+            }
+        }
+
+        compose.waitForIdle()
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Next)) }
+        compose.waitForIdle()
+        // Move focus onto sidebar_first explicitly
+        compose.runOnIdle {
+            focusManagerRef!!.moveFocus(FocusDirection.Down)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("sidebar_first").assertIsFocused()
+
+        // Pressing Up from sidebar_first jumps straight to the centered Top Nav pill.
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Up)) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("top_nav_settings").assertIsFocused()
     }
 }

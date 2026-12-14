@@ -40,6 +40,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
@@ -1013,7 +1014,8 @@ private fun <T> DebridSingleChoiceDialog(
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 420.dp),
+                .heightIn(max = 420.dp)
+                .focusProperties { canFocus = false },
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(options) { option ->
@@ -1048,7 +1050,8 @@ private fun <T> DebridMultiChoiceDialog(
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 420.dp),
+                .heightIn(max = 420.dp)
+                .focusProperties { canFocus = false },
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(values) { option ->

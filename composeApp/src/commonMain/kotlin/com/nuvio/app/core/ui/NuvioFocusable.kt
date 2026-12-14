@@ -298,6 +298,9 @@ internal object RailEntry {
 internal object TopBarEntry {
     private var requester: FocusRequester? = null
 
+    val requesterOrDefault: FocusRequester
+        get() = requester ?: FocusRequester.Default
+
     fun register(value: FocusRequester) {
         requester = value
     }

@@ -251,6 +251,25 @@ class ControllerFocusEngineTvTest {
     }
 
     @Test
+    fun desktopLeftSidebarAllowsRightFallthroughWhenNoContentNodesExist() {
+        ControllerManager.notifyNavigationInput()
+
+        ControllerFocusEngine.upsertNode(
+            node(id = "sidebar_home", zone = ControllerFocusZone.Navigation, groupKey = "sidebar", rect = Rect(0f, 100f, 200f, 150f), defaultFocus = true),
+        )
+        assertTrue(ControllerFocusEngine.requestFocus("sidebar_home", triggerScroll = false))
+        assertEquals("sidebar_home", ControllerFocusEngine.focusedNodeId.value)
+
+        // Left/Up still clamp inside the sidebar.
+        assertTrue(ControllerFocusEngine.handleEvent(ControllerEvent.Navigate(ControllerDirection.Left)))
+        assertTrue(ControllerFocusEngine.handleEvent(ControllerEvent.Navigate(ControllerDirection.Up)))
+
+        // Right from a left sidebar with zero Content nodes (e.g. Compose-driven Settings tab)
+        // must return false so Desktop's Compose FocusManager can move focus into Settings.
+        assertFalse(ControllerFocusEngine.handleEvent(ControllerEvent.Navigate(ControllerDirection.Right)))
+    }
+
+    @Test
     fun searchRecentAndSmbFolderPerRowGroupKeysNavigateSequentially() {
         ControllerManager.notifyNavigationInput()
 

@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.KeyboardType
@@ -198,7 +199,8 @@ internal fun StreamAutoPlayProviderSelectionDialog(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 340.dp),
+                    .heightIn(max = 340.dp)
+                    .focusProperties { canFocus = false },
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(
@@ -269,7 +271,10 @@ internal fun StreamAutoPlayRegexDialog(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyRow(
+            modifier = Modifier.focusProperties { canFocus = false },
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             items(
                 count = presets.size,
                 key = { presets[it].first },

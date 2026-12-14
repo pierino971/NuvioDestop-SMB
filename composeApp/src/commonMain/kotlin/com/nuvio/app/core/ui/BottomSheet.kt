@@ -64,12 +64,6 @@ fun NuvioModalBottomSheet(
     // Sheets are Compose overlays with their own scrollable content. Let Compose own focus while a
     // sheet is visible: arrow keys then scroll long option lists natively, instead of the spatial
     // engine moving between registered rows without being able to scroll the sheet.
-    val focusManager = LocalFocusManager.current
-    // Route the desktop arrows/pad into this popup's focus owner while it is visible.
-    DisposableEffect(focusManager) {
-        ComposePopupFocus.push(focusManager)
-        onDispose { ComposePopupFocus.pop(focusManager) }
-    }
     DisposableEffect(Unit) {
         val previousDefer = ControllerFocusEngine.deferNavigationToCompose
         // On Desktop, AWT intercepts keys globally so ControllerFocusEngine can drive action sheets.
@@ -90,16 +84,6 @@ fun NuvioModalBottomSheet(
     PlatformBackHandler(enabled = true) {
         onDismissRequest()
     }
-    LaunchedEffect(Unit) {
-        if (!ControllerManager.isNavigationActive.value) return@LaunchedEffect
-        delay(220)
-        // On Desktop, sheets made of action rows are driven by the spatial engine; on Android
-        // (and form sheets like SmbSignInSheet), seed Compose focus directly inside the Dialog window.
-        if (!isDesktop || !ControllerFocusEngine.focusFirstInGroup("bottom_sheet_actions")) {
-            focusManager.clearFocus(force = true)
-            focusManager.moveFocus(FocusDirection.Next)
-        }
-    }
 
     if (usesNativeNuvioBottomSheet) {
         NuvioNativeModalBottomSheet(
@@ -109,7 +93,10 @@ fun NuvioModalBottomSheet(
             contentColor = contentColor,
             showDragHandle = showDragHandle,
             fullHeight = fullHeight,
-            content = content,
+            content = {
+                BindSheetPopupFocus()
+                content()
+            },
         )
     } else {
         val tokens = MaterialTheme.nuvio
@@ -122,6 +109,7 @@ fun NuvioModalBottomSheet(
             scrimColor = tokens.colors.overlayScrim,
             dragHandle = null,
         ) {
+            BindSheetPopupFocus()
             PlatformTvImeGate {
                 CompositionLocalProvider(LocalBottomInsetsConsumed provides true) {
                 Column(
@@ -145,6 +133,27 @@ fun NuvioModalBottomSheet(
                 }
             }
             }
+        }
+    }
+}
+
+@Composable
+private fun BindSheetPopupFocus() {
+    // Capture LocalFocusManager *inside* the ModalBottomSheet / Dialog composition so Android TV
+    // routes D-pad focus and seeds initial focus inside the sheet window instead of behind it.
+    val sheetFocusManager = LocalFocusManager.current
+    DisposableEffect(sheetFocusManager) {
+        ComposePopupFocus.push(sheetFocusManager)
+        onDispose { ComposePopupFocus.pop(sheetFocusManager) }
+    }
+    LaunchedEffect(sheetFocusManager) {
+        if (!ControllerManager.isNavigationActive.value) return@LaunchedEffect
+        delay(220)
+        // On Desktop, sheets made of action rows are driven by the spatial engine; on Android
+        // (and form sheets like SmbSignInSheet / AppBrandingSheet), seed Compose focus directly.
+        if (!isDesktop || !ControllerFocusEngine.focusFirstInGroup("bottom_sheet_actions")) {
+            sheetFocusManager.clearFocus(force = true)
+            sheetFocusManager.moveFocus(FocusDirection.Next)
         }
     }
 }

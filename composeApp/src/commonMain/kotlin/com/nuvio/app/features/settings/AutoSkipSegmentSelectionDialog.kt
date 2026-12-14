@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.DialogButton
@@ -29,7 +30,7 @@ internal fun AutoSkipSegmentSelectionDialog(
         title = stringResource(Res.string.settings_playback_auto_skip_segments),
     ) {
         LazyColumn(
-            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false).focusProperties { canFocus = false },
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(AutoSkipSegmentType.entries, key = { it.storedValue }) { segmentType ->
