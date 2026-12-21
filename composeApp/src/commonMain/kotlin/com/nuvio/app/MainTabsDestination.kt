@@ -110,7 +110,8 @@ internal fun MainTabsDestination(
         } else {
             null
         }
-        val tabsRouteActiveState = rememberUpdatedState(rootRouteActive)
+        val effectiveRootRouteActive = rootRouteActive && LocalScreenActive.current
+        val tabsRouteActiveState = rememberUpdatedState(effectiveRootRouteActive)
         val navBarScrollState = rememberNuvioNavBarScrollState()
         LaunchedEffect(selectedTab) {
             navBarScrollState.switchToTab(selectedTab)
@@ -267,7 +268,7 @@ internal fun MainTabsDestination(
 
                 if (isTabletLayout && !useNativeBottomTabs && !isDesktop) {
                     val tabletNavBarScrollState = remember { NuvioNavBarScrollState().apply { collapse() } }
-                    CompositionLocalProvider(LocalScreenActive provides rootRouteActive) {
+                    CompositionLocalProvider(LocalScreenActive provides effectiveRootRouteActive) {
                         FloatingNavigationBar(
                             modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 416.dp),
                             scrollState = tabletNavBarScrollState,
@@ -279,6 +280,7 @@ internal fun MainTabsDestination(
                             compactSize = true,
                             items = floatingNavigationItems,
                             glowEnabled = navBarGlowEnabled,
+                            isTopBar = true,
                         )
                     }
                 }
@@ -307,13 +309,14 @@ internal fun MainTabsDestination(
                         NavBarStyle.COMPACT -> navBarScrollState.collapse()
                         else -> {}
                     }
-                    CompositionLocalProvider(LocalScreenActive provides rootRouteActive) {
+                    CompositionLocalProvider(LocalScreenActive provides effectiveRootRouteActive) {
                         FloatingNavigationBar(
                             modifier = Modifier.align(Alignment.BottomCenter),
                             scrollState = navBarScrollState,
                             hazeState = if (requiresNavBarHaze) navBarHazeState else null,
                             items = floatingNavigationItems,
                             glowEnabled = navBarGlowEnabled,
+                            isTopBar = false,
                         )
                     }
                 }

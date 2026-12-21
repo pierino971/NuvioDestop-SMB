@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -202,7 +203,10 @@ fun NuvioScreenHeader(
                 horizontalArrangement = Arrangement.spacedBy(tokens.spacing.controlGap),
             ) {
                 if (onBack != null) {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.nuvioFocusBorder(CircleShape, borderWidth = 2.dp),
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = stringResource(Res.string.action_back),
@@ -260,11 +264,16 @@ fun NuvioActionLabel(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
 ) {
+    val labelShape = RoundedCornerShape(NuvioTokens.Radius.sm)
     Text(
         text = text,
         modifier = modifier.then(
             if (onClick != null) {
-                Modifier.clickable(onClick = onClick)
+                Modifier
+                    .clip(labelShape)
+                    .nuvioFocusBorder(labelShape, borderWidth = 2.dp)
+                    .clickable(onClick = onClick)
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
             } else {
                 Modifier
             }

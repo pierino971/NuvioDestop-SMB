@@ -885,6 +885,8 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
             } else null,
             onInteraction = { controlsActivityTick += 1 },
             showPlaybackControls = controlsVisible,
+            shouldPlay = shouldPlay,
+            isModalOpen = isPanelOpen || showChaptersPanel,
             onLockToggle = {
                 if (playerControlsLocked) unlockPlayerControls() else lockPlayerControls()
             },

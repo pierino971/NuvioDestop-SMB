@@ -44,15 +44,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -68,8 +72,11 @@ import com.nuvio.app.core.ui.NuvioDesktopAnimation
 import com.nuvio.app.core.ui.NuvioAsyncImage as AsyncImage
 import com.nuvio.app.core.ui.NuvioBackButton
 import com.nuvio.app.core.ui.NuvioToastHost
+import com.nuvio.app.controller.ControllerManager
+import com.nuvio.app.core.ui.ComposePopupFocus
 import com.nuvio.app.core.ui.LocalVerticalBarPadding
 import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.core.ui.nuvioPrimaryContentEntry
 import com.nuvio.app.features.membership.CosmeticEntitlement
 import com.nuvio.app.features.settings.MemberBrandWordmark
 import kotlinx.coroutines.delay
@@ -124,6 +131,33 @@ fun ProfileSelectionScreen(
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val backgroundProfile = profileState.activeProfile ?: profileState.profiles.firstOrNull()
+    val entryProfileIndex = remember(profileState.profiles, activeProfileIndex) {
+        profileState.profiles.firstOrNull { it.profileIndex == activeProfileIndex }?.profileIndex
+            ?: profileState.profiles.firstOrNull()?.profileIndex
+    }
+    val entryProfileFocusRequester = remember { FocusRequester() }
+    var entryProfileFocused by remember { mutableStateOf(false) }
+    var seededEntryProfileIndex by remember { mutableStateOf<Int?>(null) }
+    val isNavigationActive by ControllerManager.isNavigationActive.collectAsState()
+
+    LaunchedEffect(entryProfileIndex, contentVisible, interactionEnabled, isNavigationActive) {
+        if (!contentVisible || !interactionEnabled || !isNavigationActive || entryProfileIndex == null) {
+            return@LaunchedEffect
+        }
+        if (seededEntryProfileIndex == entryProfileIndex || ComposePopupFocus.active != null) {
+            return@LaunchedEffect
+        }
+        entryProfileFocused = false
+        repeat(6) {
+            withFrameNanos { }
+            if (ComposePopupFocus.active != null) return@LaunchedEffect
+            runCatching { entryProfileFocusRequester.requestFocus() }
+            if (entryProfileFocused) {
+                seededEntryProfileIndex = entryProfileIndex
+                return@LaunchedEffect
+            }
+        }
+    }
     val hoveredProfileColor = remember(profileState.profiles, hoveredProfileIndex) {
         if (!isDesktop) {
             null
@@ -227,6 +261,7 @@ fun ProfileSelectionScreen(
                             for (currentIndex in 0 until items) {
                                 if (currentIndex < profiles.size) {
                                     val profile = profiles[currentIndex]
+                                    val isEntryProfile = profile.profileIndex == entryProfileIndex
                                     ProfileAvatarCard(
                                         profile = profile,
                                         isEditMode = isEditMode,
@@ -235,6 +270,13 @@ fun ProfileSelectionScreen(
                                         onHoverChange = { isHovered -> updateHoveredProfile(profile, isHovered) },
                                         onClick = {
                                             onProfileClick(profile)
+                                        },
+                                        modifier = if (isEntryProfile) {
+                                            Modifier
+                                                .onFocusChanged { entryProfileFocused = it.isFocused }
+                                                .nuvioPrimaryContentEntry(entryProfileFocusRequester, priority = 1)
+                                        } else {
+                                            Modifier
                                         },
                                     )
                                 } else {
@@ -264,6 +306,7 @@ fun ProfileSelectionScreen(
                                         val currentIndex = index
                                         if (currentIndex < profiles.size) {
                                             val profile = profiles[currentIndex]
+                                            val isEntryProfile = profile.profileIndex == entryProfileIndex
                                             ProfileAvatarCard(
                                                 profile = profile,
                                                 isEditMode = isEditMode,
@@ -272,6 +315,13 @@ fun ProfileSelectionScreen(
                                                 onHoverChange = { isHovered -> updateHoveredProfile(profile, isHovered) },
                                                 onClick = {
                                                     onProfileClick(profile)
+                                                },
+                                                modifier = if (isEntryProfile) {
+                                                    Modifier
+                                                        .onFocusChanged { entryProfileFocused = it.isFocused }
+                                                        .nuvioPrimaryContentEntry(entryProfileFocusRequester, priority = 1)
+                                                } else {
+                                                    Modifier
                                                 },
                                             )
                                         } else {
@@ -336,7 +386,11 @@ fun ProfileSelectionScreen(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(LocalVerticalBarPadding.current)
-                    .padding(start = 16.dp, top = statusBarTop + 8.dp),
+                    .padding(start = 16.dp, top = statusBarTop + 8.dp)
+                    .focusProperties {
+                        down = entryProfileFocusRequester
+                        right = entryProfileFocusRequester
+                    },
             )
         }
 
@@ -366,6 +420,7 @@ private fun ProfileAvatarCard(
     enabled: Boolean,
     onHoverChange: (Boolean) -> Unit,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val avatarColor = remember(profile.avatarColorHex) {
         parseHexColor(profile.avatarColorHex)
@@ -412,7 +467,7 @@ private fun ProfileAvatarCard(
     val profileShape = RoundedCornerShape(20.dp)
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
+        modifier = modifier
             .width(150.dp)
             .graphicsLayer {
                 alpha = animAlpha.value

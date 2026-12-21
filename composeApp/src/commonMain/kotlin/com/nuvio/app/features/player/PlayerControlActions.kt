@@ -45,7 +45,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
@@ -140,6 +142,7 @@ internal fun PlayerControlActions(
     onStreamInfoClick: () -> Unit,
     onSubmitIntroClick: (() -> Unit)?,
     onStopClick: (() -> Unit)? = null,
+    stopFocusRequester: FocusRequester? = null,
     onInteraction: () -> Unit,
 ) {
     val actions = playerControlActions(
@@ -180,7 +183,7 @@ internal fun PlayerControlActions(
                     .horizontalScroll(scrollState),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                actions.take(if (expanded) actions.size else 5).forEach { action ->
+                actions.take(if (expanded) actions.size else 5).forEachIndexed { index, action ->
                     PlayerAction(
                         description = action.description,
                         onClick = {
@@ -190,6 +193,11 @@ internal fun PlayerControlActions(
                         icon = action.icon,
                         painter = action.painter,
                         iconSize = action.iconSize,
+                        modifier = if (index == 0 && onStopClick != null && stopFocusRequester != null) {
+                            Modifier.focusRequester(stopFocusRequester)
+                        } else {
+                            Modifier
+                        },
                     )
                 }
                 if (hasOverflow) {
@@ -243,10 +251,11 @@ private fun PlayerAction(
     painter: Painter? = null,
     iconSize: Dp = 24.dp,
     tint: Color = Color.White,
+    modifier: Modifier = Modifier,
 ) {
     IconButton(
         onClick = onClick,
-        modifier = Modifier
+        modifier = modifier
             .size(48.dp)
             .nuvioFocusBorder(CircleShape, borderWidth = 2.5.dp),
     ) {

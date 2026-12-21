@@ -49,6 +49,7 @@ import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
@@ -73,6 +74,7 @@ import com.nuvio.app.core.ui.desktopPageHorizontalPaddingForWidth
 import com.nuvio.app.core.ui.fullscreenActionHorizontalInsetForWidth
 import com.nuvio.app.core.ui.expandingWideArtworkWidthDp
 import com.nuvio.app.core.ui.isFullscreenActionSupported
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.WideDesktopViewportAspectRatio
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.formatRuntimeForDisplay
@@ -228,6 +230,9 @@ fun DesktopDetailHero(
     onSaveLongClick: (() -> Unit)?,
     onFavoriteClick: (() -> Unit)? = null,
     onFileDetailsClick: (() -> Unit)? = null,
+    primaryFocusRequester: FocusRequester? = null,
+    onPrimaryFocusAttached: ((Boolean) -> Unit)? = null,
+    onPrimaryFocusChanged: ((Boolean) -> Unit)? = null,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val space = NuvioTokens.Space
@@ -384,6 +389,9 @@ fun DesktopDetailHero(
                     }
                 },
                 isTablet = true,
+                primaryFocusRequester = primaryFocusRequester,
+                onPrimaryFocusAttached = onPrimaryFocusAttached,
+                onPrimaryFocusChanged = onPrimaryFocusChanged,
                 onPlayClick = onPlayClick,
                 onPlayLongClick = onPlayLongClick,
             )
@@ -401,6 +409,7 @@ fun DesktopDetailHero(
                         end = actionHorizontalInset + if (isFullscreenActionSupported) 60.dp else 0.dp,
                     )
                     .size(48.dp)
+                    .nuvioFocusBorder(CircleShape, borderWidth = 2.dp)
                     .graphicsLayer { alpha = trailerAlpha },
                 shape = CircleShape,
                 color = colorScheme.surfaceVariant.copy(alpha = 0.82f),

@@ -68,3 +68,6 @@ internal object AndroidPlatformCapabilities {
 
 internal actual val isLowRamDevice: Boolean
     get() = AndroidPlatformCapabilities.isLowRam
+
+internal actual val isAndroidTv: Boolean
+    get() = AndroidPlatformCapabilities.isTv

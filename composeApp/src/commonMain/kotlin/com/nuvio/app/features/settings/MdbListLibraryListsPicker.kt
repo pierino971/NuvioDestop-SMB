@@ -1,21 +1,18 @@
 package com.nuvio.app.features.settings
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -31,13 +28,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.DialogButton
 import com.nuvio.app.core.ui.DialogButtons
+import com.nuvio.app.core.ui.DialogSurface
 import com.nuvio.app.core.ui.NuvioBottomSheetDivider
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import com.nuvio.app.core.ui.NuvioModalBottomSheet
-import com.nuvio.app.core.ui.SurfaceEdge
 import com.nuvio.app.core.ui.dismissNuvioBottomSheet
 import com.nuvio.app.core.ui.nuvio
-import com.nuvio.app.core.ui.platformTouchScroll
 import com.nuvio.app.features.mdblist.MdbListLibraryListOption
 import com.nuvio.app.features.mdblist.localizedMdbListMessage
 import kotlinx.coroutines.launch
@@ -112,7 +108,6 @@ private fun MdbListLibraryListsBottomSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MdbListLibraryListsDialog(
     options: List<MdbListLibraryListOption>,
@@ -122,26 +117,19 @@ private fun MdbListLibraryListsDialog(
     onToggle: (MdbListLibraryListOption) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val tokens = MaterialTheme.nuvio
-    BasicAlertDialog(onDismissRequest = onDismiss, modifier = Modifier.platformTouchScroll()) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = tokens.components.dialogMaxWidth),
-            shape = tokens.shapes.dialog,
-            color = tokens.colors.surfaceDialog,
-            border = BorderStroke(tokens.borders.thin, SurfaceEdge),
-        ) {
-            MdbListLibraryListsContent(
-                options = options,
-                isLoading = isLoading,
-                pendingKey = pendingKey,
-                errorMessage = errorMessage,
-                isTablet = true,
-                onToggle = onToggle,
-                onDismiss = onDismiss,
-            )
-        }
+    DialogSurface(
+        onDismissRequest = onDismiss,
+        contentPadding = PaddingValues(0.dp),
+    ) {
+        MdbListLibraryListsContent(
+            options = options,
+            isLoading = isLoading,
+            pendingKey = pendingKey,
+            errorMessage = errorMessage,
+            isTablet = true,
+            onToggle = onToggle,
+            onDismiss = onDismiss,
+        )
     }
 }
 

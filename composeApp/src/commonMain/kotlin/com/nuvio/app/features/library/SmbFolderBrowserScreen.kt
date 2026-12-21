@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -29,20 +29,27 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.core.diagnostics.AppDiagnostics
 import com.nuvio.app.core.i18n.localizedByteUnit
+import com.nuvio.app.core.ui.ComposePopupFocus
+import com.nuvio.app.core.ui.LocalScreenActive
 import com.nuvio.app.core.ui.MediaFileDetailsDialog
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import com.nuvio.app.core.ui.NuvioScreen
@@ -50,6 +57,7 @@ import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.PlatformBackHandler
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.core.ui.nuvioPrimaryContentEntry
 import com.nuvio.app.core.ui.secondaryClick
 import com.nuvio.app.features.home.components.HomeEmptyStateCard
 import com.nuvio.app.features.servers.MediaFileDetailsRequest
@@ -98,6 +106,11 @@ internal fun SmbFolderBrowserScreen(
     var entries by remember { mutableStateOf<List<SmbBrowseItem>>(emptyList()) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var inspectedItem by remember { mutableStateOf<SmbBrowseItem?>(null) }
+    val firstEntryFocusRequester = remember { FocusRequester() }
+    var firstEntryFocused by remember { mutableStateOf(false) }
+    var lastSeededDirectoryKey by remember { mutableStateOf<String?>(null) }
+    val screenActive = LocalScreenActive.current
+    val isNavigationActive by ControllerManager.isNavigationActive.collectAsState()
 
     val smbProvider = remember {
         (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
@@ -144,6 +157,28 @@ internal fun SmbFolderBrowserScreen(
             errorMessage = AppDiagnostics.userMessageFor(err, "Unable to list SMB folder")
         } finally {
             isLoading = false
+        }
+    }
+
+    // Seed focus onto entry 0 after initial load and after every directory transition (isLoading true -> false).
+    val directoryFocusKey = if (!isLoading && entries.isNotEmpty()) {
+        "$currentPath:$refreshTrigger:${entries.first().relativePath}"
+    } else {
+        null
+    }
+    LaunchedEffect(directoryFocusKey, screenActive, isNavigationActive) {
+        if (!screenActive || !isNavigationActive || directoryFocusKey == null) return@LaunchedEffect
+        if (lastSeededDirectoryKey == directoryFocusKey) return@LaunchedEffect
+        if (ComposePopupFocus.active != null) return@LaunchedEffect
+        firstEntryFocused = false
+        repeat(6) {
+            withFrameNanos { }
+            if (ComposePopupFocus.active != null) return@LaunchedEffect
+            runCatching { firstEntryFocusRequester.requestFocus() }
+            if (firstEntryFocused) {
+                lastSeededDirectoryKey = directoryFocusKey
+                return@LaunchedEffect
+            }
         }
     }
 
@@ -272,10 +307,10 @@ internal fun SmbFolderBrowserScreen(
             }
 
             else -> {
-                items(
+                itemsIndexed(
                     items = entries,
-                    key = { item -> "${if (item.isDirectory) "d" else "f"}:${item.relativePath}" },
-                ) { entry ->
+                    key = { _, item -> "${if (item.isDirectory) "d" else "f"}:${item.relativePath}" },
+                ) { index, entry ->
                     SmbBrowseItemRow(
                         item = entry,
                         onClick = {
@@ -286,6 +321,13 @@ internal fun SmbFolderBrowserScreen(
                             }
                         },
                         onInspectDetails = { inspectedItem = entry },
+                        modifier = if (index == 0) {
+                            Modifier
+                                .onFocusChanged { firstEntryFocused = it.hasFocus }
+                                .nuvioPrimaryContentEntry(firstEntryFocusRequester, priority = 1)
+                        } else {
+                            Modifier
+                        },
                     )
                 }
                 item(key = "smb-browser-bottom-spacer") {
@@ -312,6 +354,7 @@ private fun SmbBrowseItemRow(
     item: SmbBrowseItem,
     onClick: () -> Unit,
     onInspectDetails: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val tokens = MaterialTheme.nuvio
     val shape = RoundedCornerShape(12.dp)
@@ -325,7 +368,7 @@ private fun SmbBrowseItemRow(
     }
 
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
             .clip(shape)

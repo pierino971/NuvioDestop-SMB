@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.compose_player_auto_sync
 import nuvio.composeapp.generated.resources.compose_player_capture_line
@@ -326,6 +327,7 @@ private fun SubtitleAutoSyncSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
+                    .nuvioFocusBorder(RoundedCornerShape(8.dp), borderWidth = 2.dp)
                     .background(Color.White.copy(alpha = 0.06f))
                     .clickable { onCueSelected(cue) }
                     .padding(horizontal = 10.dp, vertical = 8.dp),

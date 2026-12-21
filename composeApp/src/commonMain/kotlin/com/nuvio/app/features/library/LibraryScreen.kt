@@ -50,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.gestures.stopScroll
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +59,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,11 +76,18 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.controller.ControllerFocusZone
+import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.controller.PlatformVirtualKeyboard
 import com.nuvio.app.controller.controllerFocusable
 import com.nuvio.app.core.diagnostics.AppDiagnostics
+import com.nuvio.app.core.ui.ComposePopupFocus
+import com.nuvio.app.core.ui.ContentEntry
+import com.nuvio.app.core.ui.FocusPresence
+import com.nuvio.app.core.ui.LocalScreenActive
 import com.nuvio.app.core.ui.ScreenActivityEffect
+import com.nuvio.app.core.ui.TopBarFocus
 import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.core.ui.nuvioPrimaryContentEntry
 import com.nuvio.app.core.i18n.localizedByteUnit
 import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
@@ -488,6 +497,30 @@ fun LibraryScreen(
     } else {
         disintegration.reset()
         emptyList()
+    }
+
+    val screenActive = LocalScreenActive.current
+    val isNavigationActive by ControllerManager.isNavigationActive.collectAsState()
+    val loadedServerShelves = displayedServerShelves.orEmpty()
+    val hasServerContent = loadedServerShelves.any { !it.section?.items.isNullOrEmpty() } || browseOnlyFolders.isNotEmpty()
+    var lastSeededServerKey by remember { mutableStateOf<String?>(null) }
+    val serverReadyKey = if (sourceMode == LibraryViewMode.Servers && hasServerContent) {
+        "servers:$serverShelvesRequest:${loadedServerShelves.size}:${browseOnlyFolders.size}"
+    } else {
+        null
+    }
+    LaunchedEffect(serverReadyKey, screenActive, isNavigationActive) {
+        if (!screenActive || !isNavigationActive || serverReadyKey == null) return@LaunchedEffect
+        if (lastSeededServerKey == serverReadyKey) return@LaunchedEffect
+        if (TopBarFocus.hasFocus || ComposePopupFocus.active != null || FocusPresence.hasAnyFocus) return@LaunchedEffect
+        repeat(6) {
+            withFrameNanos { }
+            if (TopBarFocus.hasFocus || ComposePopupFocus.active != null) return@LaunchedEffect
+            if (ContentEntry.request()) {
+                lastSeededServerKey = serverReadyKey
+                return@LaunchedEffect
+            }
+        }
     }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -1263,18 +1296,30 @@ private fun LibrarySourceToolbar(
                 label = stringResource(Res.string.library_source_saved),
                 selected = selectedMode == LibraryViewMode.Saved,
                 focusId = "library_tab_saved",
+                modifier = Modifier.nuvioPrimaryContentEntry(
+                    enabled = selectedMode == LibraryViewMode.Saved,
+                    priority = 1,
+                ),
                 onClick = { onModeSelected(LibraryViewMode.Saved) },
             )
             LibraryChip(
                 label = stringResource(Res.string.library_source_favorites),
                 selected = selectedMode == LibraryViewMode.Favorites,
                 focusId = "library_tab_favorites",
+                modifier = Modifier.nuvioPrimaryContentEntry(
+                    enabled = selectedMode == LibraryViewMode.Favorites,
+                    priority = 1,
+                ),
                 onClick = { onModeSelected(LibraryViewMode.Favorites) },
             )
             LibraryChip(
                 label = stringResource(Res.string.library_source_cloud),
                 selected = selectedMode == LibraryViewMode.Cloud,
                 focusId = "library_tab_cloud",
+                modifier = Modifier.nuvioPrimaryContentEntry(
+                    enabled = selectedMode == LibraryViewMode.Cloud,
+                    priority = 1,
+                ),
                 onClick = { onModeSelected(LibraryViewMode.Cloud) },
             )
             if (showServers) {
@@ -1282,6 +1327,10 @@ private fun LibrarySourceToolbar(
                     label = stringResource(Res.string.library_source_servers),
                     selected = selectedMode == LibraryViewMode.Servers,
                     focusId = "library_tab_servers",
+                    modifier = Modifier.nuvioPrimaryContentEntry(
+                        enabled = selectedMode == LibraryViewMode.Servers,
+                        priority = 1,
+                    ),
                     onClick = { onModeSelected(LibraryViewMode.Servers) },
                 )
             }
@@ -1541,12 +1590,13 @@ private fun LibraryChip(
     loading: Boolean = false,
     error: Boolean = false,
     focusId: String? = null,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(18.dp)
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .clip(shape)
             .nuvioFocusBorder(shape, borderWidth = 2.dp)
             .then(

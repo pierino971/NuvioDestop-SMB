@@ -270,7 +270,9 @@ open class MainActivity : AppCompatActivity() {
         if (super.dispatchKeyEvent(event)) {
             return true
         }
-        if (!PlayerControllerBridge.isPlayerActive && AndroidTvNavigationBridge.handleUnhandledKeyEvent(event)) {
+        if ((!PlayerControllerBridge.isPlayerActive || PlayerControllerBridge.isControlsOrModalOpen()) &&
+            AndroidTvNavigationBridge.handleUnhandledKeyEvent(event)
+        ) {
             return true
         }
         return false

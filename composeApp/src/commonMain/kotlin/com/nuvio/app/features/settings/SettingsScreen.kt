@@ -6,9 +6,13 @@ import androidx.compose.ui.platform.LocalFocusManager
 import com.nuvio.app.controller.ControllerFocusEngine
 import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.core.build.AppFeaturePolicy
+import androidx.compose.runtime.withFrameNanos
+import com.nuvio.app.core.ui.ComposePopupFocus
 import com.nuvio.app.core.ui.FocusPresence
 import com.nuvio.app.core.ui.TopBarEntry
+import com.nuvio.app.core.ui.TopBarFocus
 import com.nuvio.app.core.ui.nuvioDesktopDragScroll
+import com.nuvio.app.core.ui.nuvioPrimaryContentEntry
 import com.nuvio.app.isDesktop
 
 import androidx.compose.foundation.focusGroup
@@ -300,15 +304,26 @@ fun SettingsScreen(
         val previousPage = page.previousPage()
 
         // Settings sub-pages are Compose-driven; seed a focus target so arrows/Return work right
-        // after opening a page (previously there was no ring and Return did nothing).
+        // after opening a sub-page. Never yank focus on SettingsPage.Root (two-pane sidebar and
+        // Top Bar keep ownership there).
+        val twoPaneThreshold = if (isDesktop) 960.dp else 768.dp
+        val isTwoPane = maxWidth >= twoPaneThreshold
         val focusManager = LocalFocusManager.current
-        LaunchedEffect(page) {
-            if (ControllerFocusEngine.hasInteractiveContent) return@LaunchedEffect
+        LaunchedEffect(page, screenActive, isTwoPane) {
+            if (!shouldRunSinglePaneSettingsPageSeed(page = page, isTwoPane = isTwoPane)) return@LaunchedEffect
+            if (!screenActive || TopBarFocus.hasFocus || ComposePopupFocus.active != null) return@LaunchedEffect
+            if (ControllerFocusEngine.hasInteractiveContent && !ControllerFocusEngine.deferNavigationToCompose) {
+                return@LaunchedEffect
+            }
             if (!ControllerManager.isNavigationActive.value) return@LaunchedEffect
-            delay(200)
-            // Seed the new page's content even if the sidebar still holds focus, so Return works.
+            delay(120)
+            if (TopBarFocus.hasFocus || ComposePopupFocus.active != null) return@LaunchedEffect
             focusManager.clearFocus(force = true)
-            if (!ContentEntry.request()) focusManager.moveFocus(FocusDirection.Next)
+            repeat(4) {
+                if (ContentEntry.request()) return@LaunchedEffect
+                withFrameNanos { }
+            }
+            focusManager.moveFocus(FocusDirection.Next)
         }
 
         fun openPage(targetPage: SettingsPage) {
@@ -419,8 +434,7 @@ fun SettingsScreen(
 
         if (isSelectedTab || page == SettingsPage.Root) {
             pageStateHolder.SaveableStateProvider("content") {
-                val twoPaneThreshold = if (isDesktop) 960.dp else 768.dp
-                if (maxWidth >= twoPaneThreshold) {
+                if (isTwoPane) {
                     TabletSettingsScreen(
                         page = page,
                         topChromePadding = topChromePadding,
@@ -891,8 +905,13 @@ private fun rememberSettingsRootSearchRevealConnection(
     }
 }
 
+internal fun shouldRunSinglePaneSettingsPageSeed(
+    page: SettingsPage,
+    isTwoPane: Boolean,
+): Boolean = page != SettingsPage.Root && !isTwoPane
+
 @Composable
-private fun TabletSettingsScreen(
+internal fun TabletSettingsScreen(
     page: SettingsPage,
     topChromePadding: Dp? = null,
     scrollToTopRequests: Flow<Unit>,
@@ -1015,8 +1034,13 @@ private fun TabletSettingsScreen(
                                 }
                                 right = rightPaneRequester
                             }
+                            .nuvioPrimaryContentEntry(
+                                entryRequester = categoryEntryRequester,
+                                enabled = page == SettingsPage.Root && category == activeCategory,
+                                priority = 1,
+                            )
                             .then(
-                                if (category == activeCategory) {
+                                if (page != SettingsPage.Root && category == activeCategory) {
                                     Modifier.focusRequester(categoryEntryRequester)
                                 } else {
                                     Modifier
@@ -1077,11 +1101,33 @@ private fun TabletSettingsScreen(
             }
             val watchPartyRowClick = watchPartyRow(onWatchPartyClick)
             val scrollViewportModifier = com.nuvio.app.controller.RegisterControllerVerticalScroll(lazyListState = listState)
+            val tabletFocusManager = LocalFocusManager.current
+            val tabletScreenActive = LocalScreenActive.current
+            var headerBackFocused by remember(page) { mutableStateOf(false) }
+            var rightPaneHasFocus by remember(page) { mutableStateOf(false) }
+            LaunchedEffect(page, tabletScreenActive) {
+                if (page == SettingsPage.Root || !tabletScreenActive) return@LaunchedEffect
+                if (TopBarFocus.hasFocus || ComposePopupFocus.active != null) return@LaunchedEffect
+                if (!ControllerManager.isNavigationActive.value) return@LaunchedEffect
+                repeat(6) {
+                    withFrameNanos { }
+                    if (TopBarFocus.hasFocus || ComposePopupFocus.active != null) return@LaunchedEffect
+                    runCatching { rightPaneRequester.requestFocus() }
+                    if (headerBackFocused) {
+                        // Skip TabletPageHeader's Back button so sub-pages start on the first real setting.
+                        if (!tabletFocusManager.moveFocus(FocusDirection.Down)) {
+                            tabletFocusManager.moveFocus(FocusDirection.Next)
+                        }
+                    }
+                    if (rightPaneHasFocus && !headerBackFocused) return@LaunchedEffect
+                }
+            }
             Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
+                        .onFocusChanged { rightPaneHasFocus = it.hasFocus }
                         .nuvioContentEntry(entryRequester = rightPaneRequester, forScrollableContainer = true)
                         .then(scrollViewportModifier)
                         .nestedScroll(rootSearchRevealConnection)
@@ -1109,6 +1155,7 @@ private fun TabletSettingsScreen(
                                 },
                                 showBack = previousPage != null,
                                 onBack = onNavigateBack,
+                                onBackFocusChanged = { headerBackFocused = it },
                             )
                         }
                     }

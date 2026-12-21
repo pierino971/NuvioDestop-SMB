@@ -45,6 +45,7 @@ import com.nuvio.app.controller.ControllerFocusEngine
 import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.controller.PlatformVirtualKeyboard
 import com.nuvio.app.controller.XboxButton
+import com.nuvio.app.features.player.PlayerControllerBridge
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -154,9 +155,11 @@ internal object AndroidTvNavigationBridge {
     }
 
     internal fun setImeEditingGateActive(active: Boolean) {
-        synchronized(keyRoutingLock) {
+        val nowActive = synchronized(keyRoutingLock) {
             keyRoutingState.setImeEditingGateActive(active)
+            keyRoutingState.isImeEditingActive
         }
+        PlatformVirtualKeyboard.notifyKeyboardActiveChanged(nowActive)
     }
 
     internal fun registerFocusManager(focusManager: FocusManager?) {
@@ -182,6 +185,7 @@ internal object AndroidTvNavigationBridge {
             imeGateStack.clear()
         }
         rootFocusManager = null
+        PlatformVirtualKeyboard.notifyKeyboardActiveChanged(false)
     }
 
     internal fun isAndroidTvDevice(context: Context): Boolean {
@@ -337,7 +341,8 @@ internal object AndroidTvNavigationBridge {
                 return true
             }
         }
-        if (ComposePopupFocus.active == null &&
+        if (!PlayerControllerBridge.isPlayerActive &&
+            ComposePopupFocus.active == null &&
             (direction == ControllerDirection.Up || direction == ControllerDirection.Down) &&
             ControllerFocusEngine.scrollActivePage(down = direction == ControllerDirection.Down)
         ) {
@@ -346,7 +351,8 @@ internal object AndroidTvNavigationBridge {
         }
         // Pressing Up at the very top of a root tab (after the page cannot scroll further up)
         // reaches the floating Top Navigation Bar so a 5-button TV/CEC remote can always switch tabs.
-        if (!TopBarFocus.hasFocus &&
+        if (!PlayerControllerBridge.isPlayerActive &&
+            !TopBarFocus.hasFocus &&
             direction == ControllerDirection.Up &&
             ComposePopupFocus.active == null &&
             TopBarEntry.request()
@@ -385,6 +391,8 @@ actual fun PlatformKeyboardNavigationHost() {
             delay(180)
             if (!ControllerManager.isNavigationActive.value) return@collectLatest
             if (ComposePopupFocus.active != null) return@collectLatest
+            // Keep focus on the Top Bar while gliding Left/Right across tabs.
+            if (TopBarFocus.hasFocus) return@collectLatest
             if (ControllerFocusEngine.hasInteractiveContent && !ControllerFocusEngine.deferNavigationToCompose) {
                 if (ControllerFocusEngine.focusedNodeId.value == null) {
                     ControllerFocusEngine.ensureValidFocus()

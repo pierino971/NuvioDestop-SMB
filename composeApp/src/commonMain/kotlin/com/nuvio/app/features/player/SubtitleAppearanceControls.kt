@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.roundToInt
@@ -62,6 +63,7 @@ internal fun SubtitleAppearanceControls(
         SubtitleStyleSection(stringResource(Res.string.subtitle_font)) {
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .nuvioFocusBorder(RoundedCornerShape(12.dp), borderWidth = 2.dp)
                     .clickable { showFonts = true }.padding(vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -160,6 +162,7 @@ private fun SubtitleToggleControl(title: String, checked: Boolean, onCheckedChan
     SubtitleStyleSection(title) {
         Box(
             Modifier.clip(RoundedCornerShape(12.dp))
+                .nuvioFocusBorder(RoundedCornerShape(12.dp), borderWidth = 2.dp)
                 .background(if (checked) tokens.colors.accent else Color.White.copy(alpha = 0.08f))
                 .semantics { contentDescription = title }
                 .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
@@ -184,7 +187,9 @@ private fun SubtitleColorControl(title: String, color: Color, onColorSelected: (
             SubtitleColorSwatches.forEach { swatch ->
                 val selected = swatch.copy(alpha = 1f) == color.copy(alpha = 1f)
                 Box(
-                    Modifier.size(32.dp).clip(CircleShape).background(swatch)
+                    Modifier.size(32.dp).clip(CircleShape)
+                        .nuvioFocusBorder(CircleShape, borderWidth = 2.dp)
+                        .background(swatch)
                         .border(2.dp, Color.White.copy(alpha = if (selected) 1f else 0.22f), CircleShape)
                         .semantics { contentDescription = "$title ${swatch.toStorageHexString()}" }
                         .selectable(selected, role = Role.RadioButton, onClick = { onColorSelected(swatch) }),

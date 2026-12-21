@@ -25,7 +25,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.nuvio.app.core.ui.AnimatedArtworkMode
@@ -34,15 +34,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
@@ -65,8 +71,12 @@ import com.nuvio.app.core.ui.desktopPageHorizontalPaddingForWidth
 import com.nuvio.app.core.ui.landscapePosterWidth
 import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
 import com.nuvio.app.core.ui.desktopPosterHoverScale
+import com.nuvio.app.controller.ControllerManager
+import com.nuvio.app.core.ui.ComposePopupFocus
+import com.nuvio.app.core.ui.LocalScreenActive
 import com.nuvio.app.core.ui.nuvioCardDepth
 import com.nuvio.app.core.ui.nuvioContentEntry
+import com.nuvio.app.core.ui.nuvioPrimaryContentEntry
 import com.nuvio.app.core.ui.posterCardClickable
 import com.nuvio.app.core.ui.posterGridColumnCountForViewport
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
@@ -280,12 +290,35 @@ fun CatalogScreen(
             GridCells.Fixed(columns)
         }
 
+        val catalogGridRequester = remember(target) { FocusRequester() }
+        val firstTileFocusRequester = remember(target) { FocusRequester() }
+        var firstTileFocused by remember(target) { mutableStateOf(false) }
+        var hasSeededCatalogFocus by remember(target) { mutableStateOf(false) }
+        val screenActive = LocalScreenActive.current
+        val isNavigationActive by ControllerManager.isNavigationActive.collectAsState()
+        val firstCatalogItemKey = keyedItems.firstOrNull()?.lazyKey
+
+        LaunchedEffect(firstCatalogItemKey, screenActive, isNavigationActive) {
+            if (!screenActive || !isNavigationActive || firstCatalogItemKey == null) return@LaunchedEffect
+            if (hasSeededCatalogFocus || ComposePopupFocus.active != null) return@LaunchedEffect
+            firstTileFocused = false
+            repeat(6) {
+                withFrameNanos { }
+                if (ComposePopupFocus.active != null) return@LaunchedEffect
+                runCatching { firstTileFocusRequester.requestFocus() }
+                if (firstTileFocused) {
+                    hasSeededCatalogFocus = true
+                    return@LaunchedEffect
+                }
+            }
+        }
+
         Box(modifier = Modifier.fillMaxSize()) {
             LazyVerticalGrid(
                 columns = gridCells,
                 state = gridState,
                 modifier = Modifier.fillMaxSize()
-                    .nuvioContentEntry(forScrollableContainer = true)
+                    .nuvioContentEntry(entryRequester = catalogGridRequester, forScrollableContainer = true)
                     .then(scrollViewportModifier)
                     .nuvioDesktopDragScroll(gridState, Orientation.Vertical),
                 contentPadding = PaddingValues(
@@ -331,11 +364,11 @@ fun CatalogScreen(
                         )
                     }
                 } else {
-                    items(
+                    itemsIndexed(
                         items = keyedItems,
-                        key = { item -> item.lazyKey },
-                        contentType = { "poster" },
-                    ) { keyedItem ->
+                        key = { _, item -> item.lazyKey },
+                        contentType = { _, _ -> "poster" },
+                    ) { index, keyedItem ->
                         val item = keyedItem.value
                         val isWatched = WatchingState.isPosterWatched(
                             watchedKeys = watchedUiState.watchedKeys,
@@ -344,6 +377,7 @@ fun CatalogScreen(
                         )
                         val itemOnClick = remember(onPosterClick, item) { onPosterClick?.let { cb -> { cb(item) } } }
                         val itemOnLongClick = remember(onPosterLongClick, item) { onPosterLongClick?.let { cb -> { cb(item) } } }
+                        val isFirstTile = index == 0
                         if (isDesktop) {
                             HomePosterCard(
                                 item = item,
@@ -352,6 +386,12 @@ fun CatalogScreen(
                                 onClick = itemOnClick,
                                 onLongClick = itemOnLongClick,
                                 focusId = "catalog_${keyedItem.lazyKey}",
+                                cardFocusRequester = if (isFirstTile) firstTileFocusRequester else null,
+                                onCardFocusChanged = if (isFirstTile) { focused ->
+                                    firstTileFocused = focused
+                                } else {
+                                    null
+                                },
                             )
                         } else {
                             CatalogPosterTile(
@@ -362,6 +402,12 @@ fun CatalogScreen(
                                 onClick = itemOnClick,
                                 onLongClick = itemOnLongClick,
                                 focusId = "catalog_${keyedItem.lazyKey}",
+                                cardFocusRequester = if (isFirstTile) firstTileFocusRequester else null,
+                                onCardFocusChanged = if (isFirstTile) { focused ->
+                                    firstTileFocused = focused
+                                } else {
+                                    null
+                                },
                             )
                         }
                     }
@@ -384,6 +430,7 @@ fun CatalogScreen(
                 title = title,
                 subtitle = subtitle,
                 pageHorizontalPadding = pageHorizontalPadding,
+                contentFocusRequester = catalogGridRequester,
                 modifier = Modifier.onSizeChanged { headerHeightPx = it.height },
                 onBack = onBack,
             )
@@ -397,6 +444,7 @@ private fun CatalogHeader(
     subtitle: String,
     pageHorizontalPadding: Dp,
     onBack: () -> Unit,
+    contentFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
     if (LocalUseNativeNavigation.current) {
@@ -419,7 +467,18 @@ private fun CatalogHeader(
     ) {
         NuvioBackButton(
             onClick = onBack,
-            modifier = Modifier.size(if (isDesktop) 48.dp else 40.dp),
+            modifier = Modifier
+                .size(if (isDesktop) 48.dp else 40.dp)
+                .then(
+                    if (contentFocusRequester != null) {
+                        Modifier.focusProperties {
+                            down = contentFocusRequester
+                            right = contentFocusRequester
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
             containerColor = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.onSurface,
             iconSize = 24.dp,
@@ -455,6 +514,8 @@ private fun CatalogPosterTile(
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     focusId: String? = null,
+    cardFocusRequester: FocusRequester? = null,
+    onCardFocusChanged: ((Boolean) -> Unit)? = null,
 ) {
     HomePosterHoverPreview(
         item = item,
@@ -473,6 +534,18 @@ private fun CatalogPosterTile(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(item.posterShape.catalogAspectRatio())
+                    .then(
+                        if (onCardFocusChanged != null) {
+                            Modifier.onFocusChanged { onCardFocusChanged(it.isFocused) }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .nuvioPrimaryContentEntry(
+                        entryRequester = cardFocusRequester,
+                        enabled = cardFocusRequester != null,
+                        priority = 1,
+                    )
                     // Compose focus border must be outside the clickable focus target; the engine
                     // ring inside posterCardClickable stays outside the clip below.
                     .nuvioFocusBorder(RoundedCornerShape(cornerRadiusDp.dp))

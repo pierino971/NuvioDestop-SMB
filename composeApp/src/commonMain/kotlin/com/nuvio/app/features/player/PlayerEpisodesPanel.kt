@@ -45,6 +45,7 @@ import com.nuvio.app.core.format.formatReleaseDateForDisplay
 import com.nuvio.app.core.ui.NuvioAnimatedWatchedBadge
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.features.details.MetaVideo
 import com.nuvio.app.features.streams.StreamItem
 import com.nuvio.app.features.streams.StreamsUiState
@@ -304,6 +305,7 @@ private fun EpisodeSeasonChip(
     Box(
         modifier = Modifier
             .clip(shape)
+            .nuvioFocusBorder(shape, borderWidth = 2.dp)
             .background(if (isSelected) Color(0xFFF5F5F5) else tokens.colors.surfaceCard)
             .border(
                 1.dp,
@@ -350,6 +352,7 @@ private fun EpisodeRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(cardShape)
+            .nuvioFocusBorder(cardShape, borderWidth = 2.5.dp)
             .background(tokens.colors.surfaceCard)
             .then(
                 if (isCurrent) {

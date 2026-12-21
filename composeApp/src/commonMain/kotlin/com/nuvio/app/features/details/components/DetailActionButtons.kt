@@ -46,6 +46,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -105,6 +106,7 @@ fun DetailActionButtons(
     isTablet: Boolean = false,
     primaryFocusRequester: FocusRequester? = null,
     onPrimaryFocusAttached: ((Boolean) -> Unit)? = null,
+    onPrimaryFocusChanged: ((Boolean) -> Unit)? = null,
     onPlayClick: () -> Unit = {},
     onPlayLongClick: (() -> Unit)? = null,
 ) {
@@ -139,7 +141,14 @@ fun DetailActionButtons(
     Box(
         modifier = modifier
             .then(
-                if (primaryFocusRequester != null) {
+                if (onPrimaryFocusChanged != null) {
+                    Modifier.onFocusChanged { onPrimaryFocusChanged(it.hasFocus) }
+                } else {
+                    Modifier
+                },
+            )
+            .then(
+                if (primaryFocusRequester != null && !playEnabled) {
                     Modifier
                         .focusRequester(primaryFocusRequester)
                         .focusProperties { canFocus = false }
@@ -163,6 +172,13 @@ fun DetailActionButtons(
                 modifier = Modifier
                     .weight(1f)
                     .height(buttonHeight)
+                    .then(
+                        if (primaryFocusRequester != null && playEnabled) {
+                            Modifier.focusRequester(primaryFocusRequester)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .nuvioFocusBorder(playShape)
                     .combinedClickable(
                         enabled = playEnabled,
@@ -378,6 +394,7 @@ fun DetailActions(
     shuffleEnabled: Boolean,
     primaryFocusRequester: FocusRequester? = null,
     onPrimaryFocusAttached: ((Boolean) -> Unit)? = null,
+    onPrimaryFocusChanged: ((Boolean) -> Unit)? = null,
     onPlayClick: () -> Unit,
     onPlayLongClick: (() -> Unit)?,
     onShuffleClick: (() -> Unit)?,
@@ -440,6 +457,7 @@ fun DetailActions(
         isTablet = isTablet,
         primaryFocusRequester = primaryFocusRequester,
         onPrimaryFocusAttached = onPrimaryFocusAttached,
+        onPrimaryFocusChanged = onPrimaryFocusChanged,
         onPlayClick = onPlayClick,
         onPlayLongClick = onPlayLongClick,
     )

@@ -9,7 +9,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,15 +36,29 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.focus.onFocusChanged
+import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.isDesktop
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,11 +87,25 @@ internal fun PlayerSidePanel(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
-    val backgroundInteraction = remember { MutableInteractionSource() }
-    val panelInteraction = remember { MutableInteractionSource() }
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
     val slideDirection = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    val panelFocusRequester = remember { FocusRequester() }
+    var panelHasFocus by remember { mutableStateOf(false) }
 
     PlatformBackHandler(enabled = visible, onBack = onDismiss)
+
+    LaunchedEffect(visible) {
+        if (!visible) {
+            panelHasFocus = false
+            return@LaunchedEffect
+        }
+        if (isDesktop || !ControllerManager.isNavigationActive.value) return@LaunchedEffect
+        repeat(6) {
+            withFrameNanos { }
+            runCatching { panelFocusRequester.requestFocus() }
+            if (panelHasFocus) return@LaunchedEffect
+        }
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -92,11 +120,9 @@ internal fun PlayerSidePanel(
                     if (modal) {
                         Modifier
                             .background(Color.Black.copy(alpha = 0.34f))
-                            .clickable(
-                                interactionSource = backgroundInteraction,
-                                indication = null,
-                                onClick = onDismiss,
-                            )
+                            .pointerInput(Unit) {
+                                detectTapGestures { currentOnDismiss() }
+                            }
                     } else {
                         Modifier
                     },
@@ -114,13 +140,15 @@ internal fun PlayerSidePanel(
                     )
                     .width(resolvedWidth)
                     .fillMaxHeight()
+                    .onFocusChanged { panelHasFocus = it.hasFocus }
+                    .focusRequester(panelFocusRequester)
+                    .focusProperties { canFocus = false }
+                    .focusTarget()
                     .clip(shape)
                     .background(tokens.colors.surfaceElevated)
-                    .clickable(
-                        interactionSource = panelInteraction,
-                        indication = null,
-                        onClick = {},
-                    )
+                    .pointerInput(Unit) {
+                        detectTapGestures { /* Consume touch inside panel without creating a D-pad focus stop. */ }
+                    }
                     .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.End)),
                 content = content,
             )
@@ -171,6 +199,7 @@ internal fun PlayerDialogButton(
         modifier = modifier
             .alpha(if (enabled) 1f else tokens.opacity.disabled)
             .clip(RoundedCornerShape(12.dp))
+            .nuvioFocusBorder(RoundedCornerShape(12.dp), borderWidth = 2.dp)
             .background(tokens.colors.surfaceCard)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),

@@ -150,11 +150,14 @@ class AndroidTvNavigationBridgeTest {
         assertEquals(1, rootUnlocks)
         assertEquals(1, sheetUnlocks)
 
-        // isKeyboardActive mirrors AndroidTvNavigationBridge.isImeEditingActive.
+        // isKeyboardActive and isKeyboardActiveFlow both mirror AndroidTvNavigationBridge.isImeEditingActive.
         assertFalse(PlatformVirtualKeyboard.isKeyboardActive)
+        assertFalse(PlatformVirtualKeyboard.isKeyboardActiveFlow.value)
         AndroidTvNavigationBridge.setImeEditingGateActive(true)
         assertTrue(PlatformVirtualKeyboard.isKeyboardActive)
+        assertTrue(PlatformVirtualKeyboard.isKeyboardActiveFlow.value)
         AndroidTvNavigationBridge.setImeEditingGateActive(false)
         assertFalse(PlatformVirtualKeyboard.isKeyboardActive)
+        assertFalse(PlatformVirtualKeyboard.isKeyboardActiveFlow.value)
     }
 }

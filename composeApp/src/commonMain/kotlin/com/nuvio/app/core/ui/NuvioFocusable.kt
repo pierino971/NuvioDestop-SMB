@@ -140,51 +140,88 @@ internal object TopBarFocus {
     var hasFocus: Boolean = false
 }
 
-fun Modifier.nuvioTrackTopBarFocus(): Modifier =
+fun Modifier.nuvioTrackTopBarFocus(): Modifier = composed {
+    DisposableEffect(Unit) {
+        onDispose { TopBarFocus.hasFocus = false }
+    }
     onFocusChanged { TopBarFocus.hasFocus = it.hasFocus }
+}
 
 /**
  * Entry point into the content area, used when focus leaves the navigation rail or the top bar.
  *
- * The content is a dynamic tree, so instead of guessing which item is first on the current screen,
- * the screen root becomes focusable: focusing it hands focus to its first focusable child on the
- * next frame. That keeps the handoff correct on every screen (hero, shelves, settings, details).
- *
- * Apply it to the root of the *selected* screen. Tab hosts keep previously visited tabs composed
- * but unplaced, and forwarding into an unplaced pane leaves focus stranded on the container.
+ * Screens register a container entry (default priority 0) via [nuvioContentEntry] and may also
+ * register a semantic primary entry (priority 1, e.g. Play button, active sidebar category, active
+ * toolbar chip, first search/stream/browser item) via [nuvioPrimaryContentEntry]. Focus success is
+ * verified per-entry via [onFocusChanged] so an unrelated focused Back button or Top Bar pill can
+ * never cause a false positive.
  */
 internal object ContentEntry {
-    private val activeEntries = linkedMapOf<Any, FocusRequester>()
+    private class Entry(
+        val requester: FocusRequester,
+        val priority: Int,
+        val order: Long,
+        var hasFocus: Boolean = false,
+    )
+
+    private var nextOrder = 0L
+    private val activeEntries = linkedMapOf<Any, Entry>()
+
+    private fun orderedEntries(): List<Entry> =
+        activeEntries.values.sortedWith(
+            compareByDescending<Entry> { it.priority }.thenByDescending { it.order },
+        )
 
     val requester: FocusRequester
-        get() = activeEntries.values.lastOrNull() ?: FocusRequester.Default
+        get() = orderedEntries().firstOrNull()?.requester ?: FocusRequester.Default
 
-    fun register(key: Any, requester: FocusRequester) {
-        activeEntries[key] = requester
+    fun register(key: Any, requester: FocusRequester, priority: Int = 0) {
+        val existing = activeEntries[key]
+        activeEntries[key] = Entry(
+            requester = requester,
+            priority = priority,
+            order = ++nextOrder,
+            hasFocus = existing?.takeIf { it.requester === requester }?.hasFocus == true,
+        )
+    }
+
+    fun updateHasFocus(key: Any, hasFocus: Boolean) {
+        activeEntries[key]?.hasFocus = hasFocus
     }
 
     fun unregister(key: Any) {
         activeEntries.remove(key)
     }
 
-    /** Returns true only when an active, placed screen entry accepted the focus request. */
+    /**
+     * Returns true only when an active, placed screen entry actually gained focus (verified via its
+     * own [onFocusChanged] `hasFocus` flag rather than global [FocusPresence.hasAnyFocus]).
+     */
     fun request(): Boolean {
         if (FirstPosterEntry.request() && FocusPresence.hasAnyFocus) return true
-        val target = activeEntries.values.lastOrNull() ?: return false
-        return runCatching { target.requestFocus() }.isSuccess && FocusPresence.hasAnyFocus
+        for (entry in orderedEntries()) {
+            val accepted = runCatching { entry.requester.requestFocus() }.isSuccess
+            if (accepted && entry.hasFocus) return true
+        }
+        return false
     }
 }
 
 fun Modifier.nuvioContentEntry(
     entryRequester: FocusRequester? = null,
     forScrollableContainer: Boolean = false,
+    priority: Int = 0,
 ): Modifier = composed {
     val key = remember { Any() }
     val fallbackRequester = remember { FocusRequester() }
     val requester = entryRequester ?: fallbackRequester
     val screenActive = LocalScreenActive.current
-    DisposableEffect(key, requester, screenActive) {
-        if (screenActive) ContentEntry.register(key, requester)
+    DisposableEffect(key, requester, screenActive, priority) {
+        if (screenActive) {
+            ContentEntry.register(key, requester, priority = priority)
+        } else {
+            ContentEntry.unregister(key)
+        }
         onDispose { ContentEntry.unregister(key) }
     }
     // Keep this entry target non-focusable (`canFocus = false`) so requesting it enters its first
@@ -193,6 +230,7 @@ fun Modifier.nuvioContentEntry(
     // internal scrollable FocusTargetNode so sibling controls (e.g. a floating Back button) can
     // traverse into descendants instead of getting trapped outside.
     this
+        .onFocusChanged { ContentEntry.updateHasFocus(key, it.hasFocus) }
         .focusRequester(requester)
         .focusProperties { canFocus = false }
         .focusTarget()
@@ -203,6 +241,38 @@ fun Modifier.nuvioContentEntry(
                 Modifier
             },
         )
+}
+
+/**
+ * Registers an already-focusable element (button, card, input, sidebar row) as the semantic
+ * primary [ContentEntry] target for the active screen without adding an extra focus stop.
+ * Apply *before* the element's `clickable` / `selectable` / `focusable` modifier so
+ * [onFocusChanged] and [focusRequester] attach directly to the element's own focus target.
+ */
+fun Modifier.nuvioPrimaryContentEntry(
+    entryRequester: FocusRequester? = null,
+    enabled: Boolean = true,
+    priority: Int = 1,
+): Modifier = composed {
+    val key = remember { Any() }
+    val fallbackRequester = remember { FocusRequester() }
+    val requester = entryRequester ?: fallbackRequester
+    val screenActive = LocalScreenActive.current
+    DisposableEffect(key, requester, screenActive, enabled, priority) {
+        if (screenActive && enabled) {
+            ContentEntry.register(key, requester, priority = priority)
+        } else {
+            ContentEntry.unregister(key)
+        }
+        onDispose { ContentEntry.unregister(key) }
+    }
+    if (!enabled) {
+        this
+    } else {
+        this
+            .onFocusChanged { ContentEntry.updateHasFocus(key, it.hasFocus) }
+            .focusRequester(requester)
+    }
 }
 
 /**

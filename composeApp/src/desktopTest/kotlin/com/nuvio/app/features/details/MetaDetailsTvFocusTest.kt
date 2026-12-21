@@ -73,11 +73,16 @@ import com.nuvio.app.features.servers.ServerRepository
 import com.nuvio.app.features.servers.ServerSession
 import kotlinx.coroutines.runBlocking
 import com.nuvio.app.features.details.components.TabletDetailHero
+import com.nuvio.app.features.details.components.isCompactTabletHeroViewport
+import com.nuvio.app.features.details.components.tabletDetailHeroMinHeight
+import com.nuvio.app.features.search.shouldReusePendingOrLoadedSearch
+import com.nuvio.app.features.settings.SettingsSwitchRow
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class MetaDetailsTvFocusTest {
@@ -1009,5 +1014,261 @@ class MetaDetailsTvFocusTest {
             ServerRepository.remove(conn.id)
             ServerProviders.registered.removeAll { it.id == customProvider.id }
         }
+    }
+
+    @Test
+    fun shouldUseTabletDetailLayoutCoversAllAndroidTvResolutionsWhilePreservingLandscapePhones() {
+        // Android TV resolutions: 960x540dp, 1280x720dp, 1920x1080dp, 854x480dp
+        assertTrue(shouldUseTabletDetailLayout(960.dp, 540.dp, isDesktopPlatform = false, isAndroidTvPlatform = false))
+        assertTrue(shouldUseTabletDetailLayout(1280.dp, 720.dp, isDesktopPlatform = false, isAndroidTvPlatform = false))
+        assertTrue(shouldUseTabletDetailLayout(1920.dp, 1080.dp, isDesktopPlatform = false, isAndroidTvPlatform = false))
+        assertTrue(shouldUseTabletDetailLayout(854.dp, 480.dp, isDesktopPlatform = false, isAndroidTvPlatform = false))
+        assertTrue(shouldUseTabletDetailLayout(640.dp, 360.dp, isDesktopPlatform = false, isAndroidTvPlatform = true))
+        // Tablets
+        assertTrue(shouldUseTabletDetailLayout(800.dp, 1280.dp, isDesktopPlatform = false, isAndroidTvPlatform = false))
+        // Landscape phones (~360-390dp tall) stay on phone DetailHero
+        assertFalse(shouldUseTabletDetailLayout(844.dp, 390.dp, isDesktopPlatform = false, isAndroidTvPlatform = false))
+        assertFalse(shouldUseTabletDetailLayout(800.dp, 360.dp, isDesktopPlatform = false, isAndroidTvPlatform = false))
+        // Portrait phones stay on phone DetailHero
+        assertFalse(shouldUseTabletDetailLayout(411.dp, 891.dp, isDesktopPlatform = false, isAndroidTvPlatform = false))
+        // Desktop uses DesktopDetailHero, not TabletDetailHero
+        assertFalse(shouldUseTabletDetailLayout(1920.dp, 1080.dp, isDesktopPlatform = true, isAndroidTvPlatform = false))
+
+        // Full-screen hero height and compact viewport thresholds
+        assertEquals(540.dp, tabletDetailHeroMinHeight(540.dp))
+        assertEquals(720.dp, tabletDetailHeroMinHeight(720.dp))
+        assertEquals(1080.dp, tabletDetailHeroMinHeight(1080.dp))
+        assertTrue(isCompactTabletHeroViewport(540.dp))
+        assertTrue(isCompactTabletHeroViewport(600.dp))
+        assertFalse(isCompactTabletHeroViewport(720.dp))
+    }
+
+    @Test
+    fun tabletDetailHeroFillsFullTvViewportAndFocusesPlayWithoutScrollingActorsIntoView() {
+        var measuredHeroHeightPx = 0
+        var listStateRef: androidx.compose.foundation.lazy.LazyListState? = null
+        var focusManagerRef: FocusManager? = null
+        val sampleMeta = MetaDetails(
+            id = "tt9990001",
+            type = "movie",
+            name = "Dune: Part Two",
+            description = "Paul Atreides unites with Chani and the Fremen while seeking revenge against the conspirators who destroyed his family. ".repeat(4),
+            genres = listOf("Sci-Fi", "Adventure", "Drama"),
+            releaseInfo = "2024",
+            runtime = "166 min",
+            director = listOf("Denis Villeneuve"),
+        )
+
+        compose.setContent {
+            NuvioTheme {
+                Box(
+                    modifier = Modifier
+                        .size(960.dp, 540.dp)
+                        .nuvioTrackFocusPresence(),
+                ) {
+                    focusManagerRef = LocalFocusManager.current
+                    val listState = rememberLazyListState()
+                    listStateRef = listState
+                    val detailContentRequester = remember { FocusRequester() }
+                    val detailPrimaryFocusRequester = remember { FocusRequester() }
+                    val primaryEntryKey = remember { Any() }
+                    var primaryActionsAttached by remember { mutableStateOf(false) }
+                    var primaryActionsHasFocus by remember { mutableStateOf(false) }
+
+                    DisposableEffect(primaryEntryKey, primaryActionsAttached) {
+                        if (primaryActionsAttached) {
+                            ContentEntry.register(primaryEntryKey, detailPrimaryFocusRequester, priority = 1)
+                        }
+                        onDispose { ContentEntry.unregister(primaryEntryKey) }
+                    }
+
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nuvioContentEntry(detailContentRequester, forScrollableContainer = true)
+                            .zIndex(1f),
+                    ) {
+                        item(key = "hero") {
+                            TabletDetailHero(
+                                meta = sampleMeta,
+                                showOverview = true,
+                                showOverallRatings = false,
+                                isMdbListActive = false,
+                                horizontalPadding = 32.dp,
+                                viewportHeight = 540.dp,
+                                heroTrailerSourceUrl = null,
+                                heroTrailerReady = false,
+                                heroTrailerMuted = true,
+                                onHeroTrailerMuteToggle = {},
+                                onHeightChanged = { measuredHeroHeightPx = it },
+                                actions = {
+                                    DetailActionButtons(
+                                        playLabel = "Play",
+                                        playEnabled = true,
+                                        secondaryActions = listOf(
+                                            DetailSecondaryAction(
+                                                label = "Add to Library",
+                                                icon = Icons.Default.Add,
+                                                onClick = {},
+                                            ),
+                                        ),
+                                        actionsMenuLabel = "More actions",
+                                        isTablet = true,
+                                        primaryFocusRequester = detailPrimaryFocusRequester,
+                                        onPrimaryFocusAttached = { primaryActionsAttached = it },
+                                        onPrimaryFocusChanged = { focused ->
+                                            primaryActionsHasFocus = focused
+                                            ContentEntry.updateHasFocus(primaryEntryKey, focused)
+                                        },
+                                        onPlayClick = {},
+                                    )
+                                },
+                            )
+                        }
+                        item(key = "actors") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(220.dp)
+                                    .testTag("actors_section")
+                                    .clickable {},
+                            ) {
+                                Text("Cast & Crew")
+                            }
+                        }
+                    }
+
+                    NuvioBackButton(
+                        onClick = {},
+                        contentDescription = "Back",
+                        modifier = Modifier
+                            .padding(start = 12.dp, top = 8.dp)
+                            .zIndex(2f),
+                    )
+                }
+            }
+        }
+
+        compose.waitForIdle()
+        // Focus Back first so FocusPresence.hasAnyFocus is ALREADY true!
+        compose.runOnIdle {
+            focusManagerRef!!.moveFocus(FocusDirection.Next)
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            repeat(3) { focusManagerRef!!.moveFocus(FocusDirection.Up) }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Back").assertIsFocused()
+
+        // ContentEntry.request() MUST move focus from Back directly onto Play (not falsely pass on Back!)
+        compose.runOnIdle {
+            assertTrue(ContentEntry.request(), "ContentEntry.request() must move focus onto Play even when Back holds focus")
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Play", useUnmergedTree = false).assertIsFocused()
+
+        // Hero fills the entire 540dp viewport, and focusing Play did NOT scroll actors into view!
+        compose.runOnIdle {
+            val state = checkNotNull(listStateRef)
+            assertTrue(measuredHeroHeightPx > 0, "Hero height must be measured")
+            assertEquals(0, state.firstVisibleItemIndex, "Hero must stay at top item 0")
+            assertEquals(0, state.firstVisibleItemScrollOffset, "Focusing Play must not trigger BringIntoView scroll")
+            val actorsVisible = state.layoutInfo.visibleItemsInfo.any { it.key == "actors" }
+            assertFalse(actorsVisible, "Actors section must stay below the fold on initial full-screen hero")
+        }
+    }
+
+    @Test
+    fun contentEntryReturnsFalseWhenContainerHasNoFocusableChildrenEvenIfBackButtonIsFocused() {
+        var focusManagerRef: FocusManager? = null
+        compose.setContent {
+            NuvioTheme {
+                Box(
+                    modifier = Modifier
+                        .size(640.dp, 360.dp)
+                        .nuvioTrackFocusPresence(),
+                ) {
+                    focusManagerRef = LocalFocusManager.current
+                    // Empty container (simulates loading skeletons with no focusable descendants)
+                    Box(modifier = Modifier.fillMaxSize().nuvioContentEntry()) {
+                        Text("Loading...")
+                    }
+                    NuvioBackButton(
+                        onClick = {},
+                        contentDescription = "Back",
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+        }
+
+        compose.waitForIdle()
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Next)) }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Back").assertIsFocused()
+        assertTrue(FocusPresence.hasAnyFocus)
+
+        // Previously ContentEntry.request() returned TRUE here because FocusPresence.hasAnyFocus was true!
+        compose.runOnIdle {
+            assertFalse(
+                ContentEntry.request(),
+                "ContentEntry.request() must return false when entry itself did not gain focus",
+            )
+        }
+    }
+
+    @Test
+    fun settingsSwitchRowInnerSwitchIsNotASecondFocusStop() {
+        var focusManagerRef: FocusManager? = null
+        var firstChecked by mutableStateOf(false)
+        var secondChecked by mutableStateOf(true)
+
+        compose.setContent {
+            NuvioTheme {
+                Column(
+                    modifier = Modifier
+                        .size(640.dp, 320.dp)
+                        .nuvioTrackFocusPresence(),
+                ) {
+                    focusManagerRef = LocalFocusManager.current
+                    SettingsSwitchRow(
+                        title = "First Toggle",
+                        description = "First description",
+                        checked = firstChecked,
+                        isTablet = true,
+                        onCheckedChange = { firstChecked = it },
+                    )
+                    SettingsSwitchRow(
+                        title = "Second Toggle",
+                        description = "Second description",
+                        checked = secondChecked,
+                        isTablet = true,
+                        onCheckedChange = { secondChecked = it },
+                    )
+                }
+            }
+        }
+
+        compose.waitForIdle()
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Next)) }
+        compose.waitForIdle()
+        compose.onNodeWithText("First Toggle", useUnmergedTree = false).assertIsFocused()
+
+        // Single Down press MUST move directly to Second Toggle (NOT get stuck on First Toggle's inner Switch!)
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Down)) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Second Toggle", useUnmergedTree = false).assertIsFocused()
+    }
+
+    @Test
+    fun shouldReusePendingOrLoadedSearchAvoidsWipingDebouncedResults() {
+        assertTrue(shouldReusePendingOrLoadedSearch("matrix", "matrix", isLoading = false, hasSections = true))
+        assertTrue(shouldReusePendingOrLoadedSearch("matrix", "matrix", isLoading = true, hasSections = false))
+        assertFalse(shouldReusePendingOrLoadedSearch("matrix", "matrix", isLoading = false, hasSections = false))
+        assertFalse(shouldReusePendingOrLoadedSearch("matri", "matrix", isLoading = false, hasSections = true))
+        assertFalse(shouldReusePendingOrLoadedSearch(null, "matrix", isLoading = false, hasSections = true))
+        assertFalse(shouldReusePendingOrLoadedSearch("matrix", "", isLoading = false, hasSections = true))
     }
 }

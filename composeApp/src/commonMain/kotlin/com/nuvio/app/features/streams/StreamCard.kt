@@ -115,7 +115,6 @@ internal fun StreamCard(
                     Modifier
                 },
             )
-            .nuvioFocusBorder(cardShape)
             .then(
                 if (isDesktop) {
                     Modifier.onGloballyPositioned { coordinates ->

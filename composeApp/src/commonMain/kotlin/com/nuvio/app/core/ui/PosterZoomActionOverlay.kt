@@ -33,12 +33,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -63,6 +68,7 @@ import coil3.compose.AsyncImage
 import com.nuvio.app.controller.ControllerFocusEngine
 import com.nuvio.app.controller.ControllerFocusZone
 import com.nuvio.app.controller.ControllerManager
+import com.nuvio.app.isDesktop
 import com.nuvio.app.controller.RegisterControllerHandler
 import com.nuvio.app.controller.controllerFocusable
 import dev.chrisbanes.haze.HazeInputScale
@@ -211,11 +217,14 @@ fun NuvioPosterZoomActionOverlay(
         }
     }
 
-    // The preview menu is a spatial overlay (Overlay zone) even when it opens on a Compose-driven
-    // route (details). Let the engine drive it while it is visible, then restore the route mode.
+    // On desktop, the spatial engine drives the preview menu (Overlay zone).
+    // On Android TV, Compose owns focus natively so keep deferNavigationToCompose = true.
     DisposableEffect(Unit) {
         val previous = ControllerFocusEngine.deferNavigationToCompose
-        ControllerFocusEngine.deferNavigationToCompose = false
+        ControllerFocusEngine.deferNavigationToCompose = !isDesktop
+        if (!isDesktop) {
+            ControllerFocusEngine.clearFocus()
+        }
         onDispose { ControllerFocusEngine.deferNavigationToCompose = previous }
     }
 
@@ -284,12 +293,23 @@ fun NuvioPosterZoomActionOverlay(
         },
     )
 
-    // When the preview is opened with the controller/keyboard, select its first action so A
-    // works immediately instead of leaving the ring behind on the poster.
+    val firstActionFocusRequester = remember { FocusRequester() }
+    var firstActionFocused by remember { mutableStateOf(false) }
+
+    // When the preview is opened with the controller/keyboard/TV remote, select its first action
+    // so OK/Enter works immediately instead of leaving focus behind the overlay.
     LaunchedEffect(Unit) {
         if (!ControllerManager.isNavigationActive.value) return@LaunchedEffect
-        delay(140)
-        ControllerFocusEngine.requestFocus("poster_action_0", triggerScroll = false)
+        if (isDesktop) {
+            delay(140)
+            ControllerFocusEngine.requestFocus("poster_action_0", triggerScroll = false)
+        } else {
+            repeat(8) {
+                withFrameNanos { }
+                runCatching { firstActionFocusRequester.requestFocus() }
+                if (firstActionFocused) return@LaunchedEffect
+            }
+        }
     }
 
     PlatformBackHandler(enabled = true) {
@@ -418,8 +438,11 @@ fun NuvioPosterZoomActionOverlay(
                     PosterZoomMenuRow(
                         action = action,
                         index = index,
+                        isLast = index == frozenActions.lastIndex,
                         enabled = phase == PosterZoomPhase.Open,
                         onSelected = { select(action) },
+                        focusRequester = if (index == 0) firstActionFocusRequester else null,
+                        onFocusChanged = if (index == 0) { focused -> firstActionFocused = focused } else null,
                         modifier = Modifier.graphicsLayer {
                             val stagger = index * 0.07f
                             val progress = ((menu.value.coerceIn(0f, 1f) - stagger) / (1f - stagger))
@@ -558,8 +581,11 @@ fun NuvioPosterZoomActionOverlay(
 private fun PosterZoomMenuRow(
     action: PosterZoomOverlayAction,
     index: Int,
+    isLast: Boolean,
     enabled: Boolean,
     onSelected: () -> Unit,
+    focusRequester: FocusRequester? = null,
+    onFocusChanged: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val tokens = MaterialTheme.nuvio
@@ -567,6 +593,32 @@ private fun PosterZoomMenuRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .then(
+                if (onFocusChanged != null) {
+                    Modifier.onFocusChanged { onFocusChanged(it.isFocused) }
+                } else {
+                    Modifier
+                },
+            )
+            .then(
+                if (focusRequester != null) {
+                    Modifier.focusRequester(focusRequester)
+                } else {
+                    Modifier
+                },
+            )
+            .then(
+                if (!isDesktop) {
+                    Modifier.focusProperties {
+                        left = FocusRequester.Cancel
+                        right = FocusRequester.Cancel
+                        if (index == 0) up = FocusRequester.Cancel
+                        if (isLast) down = FocusRequester.Cancel
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .nuvioFocusBorder(RoundedCornerShape(12.dp), borderWidth = 2.dp)
             .clickable(enabled = enabled, onClick = onSelected)
             .controllerFocusable(

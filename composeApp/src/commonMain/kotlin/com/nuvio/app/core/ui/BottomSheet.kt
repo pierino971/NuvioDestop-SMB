@@ -22,7 +22,11 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -30,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -94,8 +99,9 @@ fun NuvioModalBottomSheet(
             showDragHandle = showDragHandle,
             fullHeight = fullHeight,
             content = {
-                BindSheetPopupFocus()
-                content()
+                var sheetHasFocus by remember { mutableStateOf(false) }
+                BindSheetPopupFocus(sheetHasFocus = { sheetHasFocus })
+                Column(modifier = Modifier.onFocusChanged { sheetHasFocus = it.hasFocus }, content = content)
             },
         )
     } else {
@@ -109,11 +115,13 @@ fun NuvioModalBottomSheet(
             scrimColor = tokens.colors.overlayScrim,
             dragHandle = null,
         ) {
-            BindSheetPopupFocus()
+            var sheetHasFocus by remember { mutableStateOf(false) }
+            BindSheetPopupFocus(sheetHasFocus = { sheetHasFocus })
             PlatformTvImeGate {
                 CompositionLocalProvider(LocalBottomInsetsConsumed provides true) {
                 Column(
                     modifier = modifier
+                        .onFocusChanged { sheetHasFocus = it.hasFocus }
                         .padding(NuvioTokens.Space.s10)
                         .clip(SheetShape)
                         .background(containerColor)
@@ -138,7 +146,9 @@ fun NuvioModalBottomSheet(
 }
 
 @Composable
-private fun BindSheetPopupFocus() {
+private fun BindSheetPopupFocus(
+    sheetHasFocus: () -> Boolean,
+) {
     // Capture LocalFocusManager *inside* the ModalBottomSheet / Dialog composition so Android TV
     // routes D-pad focus and seeds initial focus inside the sheet window instead of behind it.
     val sheetFocusManager = LocalFocusManager.current
@@ -148,12 +158,17 @@ private fun BindSheetPopupFocus() {
     }
     LaunchedEffect(sheetFocusManager) {
         if (!ControllerManager.isNavigationActive.value) return@LaunchedEffect
-        delay(220)
+        delay(160)
         // On Desktop, sheets made of action rows are driven by the spatial engine; on Android
         // (and form sheets like SmbSignInSheet / AppBrandingSheet), seed Compose focus directly.
-        if (!isDesktop || !ControllerFocusEngine.focusFirstInGroup("bottom_sheet_actions")) {
+        if (isDesktop && ControllerFocusEngine.focusFirstInGroup("bottom_sheet_actions")) {
+            return@LaunchedEffect
+        }
+        repeat(6) {
+            if (sheetHasFocus()) return@LaunchedEffect
             sheetFocusManager.clearFocus(force = true)
             sheetFocusManager.moveFocus(FocusDirection.Next)
+            withFrameNanos { }
         }
     }
 }

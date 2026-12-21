@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
@@ -39,6 +40,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -124,6 +127,7 @@ internal fun TabletPageHeader(
     title: String,
     showBack: Boolean,
     onBack: () -> Unit,
+    onBackFocusChanged: ((Boolean) -> Unit)? = null,
 ) {
     val tokens = MaterialTheme.nuvio
     Box(
@@ -143,7 +147,14 @@ internal fun TabletPageHeader(
                 NuvioBackButton(
                     onClick = onBack,
                     modifier = Modifier
-                        .size(36.dp),
+                        .size(36.dp)
+                        .then(
+                            if (onBackFocusChanged != null) {
+                                Modifier.onFocusChanged { onBackFocusChanged(it.hasFocus) }
+                            } else {
+                                Modifier
+                            },
+                        ),
                     shape = tokens.shapes.compactCard,
                     containerColor = tokens.colors.surface,
                     contentColor = tokens.colors.textPrimary,
@@ -373,7 +384,9 @@ internal fun SettingsSwitchRow(
             checked = checked,
             onCheckedChange = onCheckedChange,
             enabled = enabled,
-            modifier = Modifier.padding(start = 4.dp),
+            modifier = Modifier
+                .padding(start = 4.dp)
+                .focusProperties { canFocus = false },
             colors = SwitchDefaults.colors(
                 checkedThumbColor = tokens.colors.onAccent,
                 checkedTrackColor = tokens.colors.accent,
@@ -450,6 +463,7 @@ internal fun HomescreenCatalogRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .nuvioFocusBorder(tokens.shapes.compactCard)
             .clickable { onExpandedChange(!expanded) }
             .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -519,6 +533,7 @@ internal fun HomescreenCatalogRow(
                 Switch(
                     checked = item.enabled,
                     onCheckedChange = onEnabledChange,
+                    modifier = Modifier.nuvioFocusBorder(CircleShape, borderWidth = 2.dp),
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = tokens.colors.onAccent,
                         checkedTrackColor = tokens.colors.accent,
@@ -529,6 +544,7 @@ internal fun HomescreenCatalogRow(
                 if (item.isPinnedToTop) {
                     IconButton(
                         onClick = onPinnedDragAttempt,
+                        modifier = Modifier.nuvioFocusBorder(CircleShape, borderWidth = 2.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Lock,
@@ -538,16 +554,20 @@ internal fun HomescreenCatalogRow(
                     }
                 } else {
                     IconButton(
-                        modifier = with(dragHandleScope) {
-                            Modifier.draggableHandle(
-                                onDragStarted = {
-                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                        modifier = Modifier
+                            .nuvioFocusBorder(CircleShape, borderWidth = 2.dp)
+                            .then(
+                                with(dragHandleScope) {
+                                    Modifier.draggableHandle(
+                                        onDragStarted = {
+                                            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        },
+                                        onDragStopped = {
+                                            hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        },
+                                    )
                                 },
-                                onDragStopped = {
-                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                },
-                            )
-                        },
+                            ),
                         onClick = {},
                     ) {
                         Icon(

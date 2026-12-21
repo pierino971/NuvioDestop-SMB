@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.withDuplicateSafeLazyKeys
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.addon_title
@@ -368,6 +369,7 @@ private fun SubtitleLanguageRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
+            .nuvioFocusBorder(RoundedCornerShape(12.dp), borderWidth = 2.dp)
             .background(if (selected) tokens.colors.accent else Color.Transparent)
             .clickableIncludingFlingStop(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -440,6 +442,7 @@ private fun SubtitleOptionRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
+            .nuvioFocusBorder(RoundedCornerShape(12.dp), borderWidth = 2.dp)
             .background(if (selected) tokens.colors.accent else Color.Transparent)
             .clickableIncludingFlingStop(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 9.dp),
@@ -573,7 +576,13 @@ private fun SubtitleRailEmptyState(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .then(onClick?.let { Modifier.clickable(onClick = it) } ?: Modifier)
+            .then(
+                onClick?.let {
+                    Modifier
+                        .nuvioFocusBorder(RoundedCornerShape(12.dp), borderWidth = 2.dp)
+                        .clickable(onClick = it)
+                } ?: Modifier,
+            )
             .padding(horizontal = 6.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,

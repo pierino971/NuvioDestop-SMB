@@ -11,12 +11,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.Dp
 import com.nuvio.app.controller.ControllerFocusZone
+import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.controller.controllerFocusable
+import com.nuvio.app.core.ui.ContentEntry
 import com.nuvio.app.core.ui.LocalScreenActive
 import com.nuvio.app.core.ui.TopBarEntry
 import com.nuvio.app.core.ui.nuvioFocusBorder
@@ -30,7 +35,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -113,10 +120,13 @@ internal fun JellyTabTargets(
     horizontalLabels: Boolean = false,
     iconSize: Dp = if (compactSize) 24.dp else 28.dp,
     focusIdForIndex: ((Int) -> String)? = null,
+    isTopBar: Boolean = false,
 ) {
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val screenActive = LocalScreenActive.current
+    val inputModeManager = LocalInputModeManager.current
     val composeOwnsTopNav = !isDesktop && screenActive
+    val directTopBarSwitch = composeOwnsTopNav && isTopBar
     Row(modifier.padding(horizontal = 4.dp).selectableGroup()) {
         items.forEachIndexed { index, item ->
             val visualIndex = visualNavIndex(index, items.size, isRtl)
@@ -124,9 +134,11 @@ internal fun JellyTabTargets(
                 motion.select(visualIndex)
                 item.onClick()
             }
+            val currentOnClick by rememberUpdatedState(onClick)
+            val currentSelected by rememberUpdatedState(item.selected)
             val tabFocusRequester = remember { FocusRequester() }
-            DisposableEffect(tabFocusRequester, composeOwnsTopNav, item.selected) {
-                if (composeOwnsTopNav && item.selected) {
+            DisposableEffect(tabFocusRequester, composeOwnsTopNav, isTopBar, item.selected) {
+                if (composeOwnsTopNav && isTopBar && item.selected) {
                     TopBarEntry.register(tabFocusRequester)
                 }
                 onDispose {
@@ -136,16 +148,30 @@ internal fun JellyTabTargets(
             Box(
                 modifier = Modifier.weight(1f).fillMaxHeight()
                     .then(if (composeOwnsTopNav) Modifier.focusRequester(tabFocusRequester) else Modifier)
+                    .onFocusChanged { focusState ->
+                        if (directTopBarSwitch &&
+                            focusState.isFocused &&
+                            !currentSelected &&
+                            (ControllerManager.isNavigationActive.value || inputModeManager.inputMode == InputMode.Keyboard)
+                        ) {
+                            currentOnClick()
+                        }
+                    }
                     .nuvioFocusBorder(JellyTabFocusShape)
                     .focusProperties {
                         // On desktop, the top bar is driven by the spatial engine; keep it out of
                         // Compose's focus search so Down from a content list cannot land on a pill.
                         // On Android TV, Compose owns Top Nav natively so Up/Left/Right/Down flow
-                        // directly between tabs and content.
+                        // directly between tabs and content, and Down from the Top Bar enters the
+                        // active tab's predefined ContentEntry immediately.
                         canFocus = composeOwnsTopNav
                         if (composeOwnsTopNav) {
                             if (visualIndex == 0) left = FocusRequester.Cancel
                             if (visualIndex == items.lastIndex) right = FocusRequester.Cancel
+                            if (isTopBar) {
+                                up = FocusRequester.Cancel
+                                down = ContentEntry.requester
+                            }
                         }
                     }
                     .then(

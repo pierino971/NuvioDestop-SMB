@@ -57,12 +57,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.isDesktop
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
@@ -116,6 +119,8 @@ internal fun PlayerControlsShell(
     onNextEpisodeClick: (() -> Unit)? = null,
     onInteraction: () -> Unit = {},
     showPlaybackControls: Boolean = true,
+    shouldPlay: Boolean = playbackSnapshot.isPlaying,
+    isModalOpen: Boolean = false,
     onLockToggle: () -> Unit,
     onBack: () -> Unit,
     onPartyClick: (() -> Unit)? = null,
@@ -198,12 +203,34 @@ internal fun PlayerControlsShell(
     val density = LocalDensity.current
     var timelineHeight by remember { mutableStateOf(0.dp) }
     val playPauseFocusRequester = remember { FocusRequester() }
+    val stopFocusRequester = remember { FocusRequester() }
+    var playPauseFocused by remember { mutableStateOf(false) }
+    var previousShouldPlay by remember { mutableStateOf(shouldPlay) }
+    var previousModalOpen by remember { mutableStateOf(isModalOpen) }
+    var focusSeedTrigger by remember { mutableStateOf(0) }
     val inputModeManager = LocalInputModeManager.current
     val controllerNavActive = com.nuvio.app.controller.rememberIsControllerNavigationActive()
-    LaunchedEffect(showPlaybackControls) {
-        if (showPlaybackControls && !isDesktop && (inputModeManager.inputMode == InputMode.Keyboard || controllerNavActive)) {
-            withFrameNanos { }
-            runCatching { playPauseFocusRequester.requestFocus() }
+
+    LaunchedEffect(shouldPlay, isModalOpen, showPlaybackControls) {
+        val pausedNow = previousShouldPlay && !shouldPlay
+        val modalClosed = previousModalOpen && !isModalOpen
+        previousShouldPlay = shouldPlay
+        previousModalOpen = isModalOpen
+        if (showPlaybackControls && !isModalOpen && (pausedNow || modalClosed)) {
+            focusSeedTrigger += 1
+        }
+    }
+
+    LaunchedEffect(showPlaybackControls, controllerNavActive, focusSeedTrigger, isModalOpen) {
+        val remoteNavActive = inputModeManager.inputMode == InputMode.Keyboard ||
+            controllerNavActive ||
+            ControllerManager.isNavigationActive.value
+        if (showPlaybackControls && !isModalOpen && !isDesktop && remoteNavActive) {
+            repeat(4) {
+                withFrameNanos { }
+                runCatching { playPauseFocusRequester.requestFocus() }
+                if (playPauseFocused) return@LaunchedEffect
+            }
         }
     }
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -326,6 +353,8 @@ internal fun PlayerControlsShell(
                             onTogglePlayback()
                         },
                         playPauseFocusRequester = playPauseFocusRequester,
+                        stopFocusRequester = stopFocusRequester,
+                        onPlayPauseFocusChanged = { playPauseFocused = it },
                         modifier = Modifier
                             .align(Alignment.Center)
                             .padding(bottom = centerBottomPadding),
@@ -342,6 +371,7 @@ internal fun PlayerControlsShell(
                     onScrubChange = onScrubChange,
                     onScrubFinished = onScrubFinished,
                     onStopClick = onBack,
+                    stopFocusRequester = stopFocusRequester,
                     onResizeModeClick = onResizeModeClick,
                     onSpeedClick = onSpeedClick,
                     onSubtitleClick = onSubtitleClick,
@@ -408,6 +438,7 @@ internal fun PlayerControlsShell(
                         onStreamInfoClick = onStreamInfoClick,
                         onSubmitIntroClick = onSubmitIntroClick,
                         onStopClick = onBack,
+                        stopFocusRequester = stopFocusRequester,
                         onInteraction = onInteraction,
                     )
                 }
@@ -636,6 +667,8 @@ private fun CenterControls(
     onSeekForward: () -> Unit,
     onTogglePlayback: () -> Unit,
     playPauseFocusRequester: FocusRequester? = null,
+    stopFocusRequester: FocusRequester? = null,
+    onPlayPauseFocusChanged: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -654,11 +687,28 @@ private fun CenterControls(
             isBuffering = snapshot.isLoading,
             metrics = metrics,
             onClick = onTogglePlayback,
-            modifier = if (playPauseFocusRequester != null) {
-                Modifier.focusRequester(playPauseFocusRequester)
-            } else {
-                Modifier
-            },
+            modifier = Modifier
+                .then(
+                    if (onPlayPauseFocusChanged != null) {
+                        Modifier.onFocusChanged { onPlayPauseFocusChanged(it.isFocused) }
+                    } else {
+                        Modifier
+                    },
+                )
+                .then(
+                    if (playPauseFocusRequester != null) {
+                        Modifier.focusRequester(playPauseFocusRequester)
+                    } else {
+                        Modifier
+                    },
+                )
+                .then(
+                    if (!isDesktop && stopFocusRequester != null) {
+                        Modifier.focusProperties { down = stopFocusRequester }
+                    } else {
+                        Modifier
+                    },
+                ),
         )
         SideControlButton(
             icon = Icons.Rounded.Forward10,
@@ -741,6 +791,7 @@ private fun ProgressControls(
     onScrubChange: (Long) -> Unit,
     onScrubFinished: (Long) -> Unit,
     onStopClick: () -> Unit,
+    stopFocusRequester: FocusRequester? = null,
     onResizeModeClick: () -> Unit,
     onSpeedClick: () -> Unit,
     onSubtitleClick: () -> Unit,
@@ -793,6 +844,11 @@ private fun ProgressControls(
                         label = stringResource(Res.string.compose_player_stop),
                         icon = Icons.Rounded.Stop,
                         onClick = onStopClick,
+                        modifier = if (stopFocusRequester != null) {
+                            Modifier.focusRequester(stopFocusRequester)
+                        } else {
+                            Modifier
+                        },
                     )
                     PlayerActionPillButton(
                         label = stringResource(resizeMode.labelRes),
@@ -860,6 +916,7 @@ internal fun PlayerSeekBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(metrics.sliderTouchHeight)
+                .nuvioFocusBorder(RoundedCornerShape(12.dp), borderWidth = 2.dp)
                 .graphicsLayer(scaleY = metrics.sliderScaleY)
                 .semantics { contentDescription = seekDescription },
             state = seekState,
@@ -965,6 +1022,17 @@ internal fun LockedPlayerOverlay(
                 ),
         )
 
+        val unlockFocusRequester = remember { FocusRequester() }
+        var unlockFocused by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            if (!isDesktop && ControllerManager.isNavigationActive.value) {
+                repeat(4) {
+                    withFrameNanos { }
+                    runCatching { unlockFocusRequester.requestFocus() }
+                    if (unlockFocused) return@LaunchedEffect
+                }
+            }
+        }
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -974,7 +1042,10 @@ internal fun LockedPlayerOverlay(
             Box(
                 modifier = Modifier
                     .size(78.dp)
+                    .onFocusChanged { unlockFocused = it.isFocused }
+                    .focusRequester(unlockFocusRequester)
                     .clip(CircleShape)
+                    .nuvioFocusBorder(CircleShape, borderWidth = 2.5.dp)
                     .background(Color.Black.copy(alpha = 0.52f))
                     .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
                     .clickable(onClick = onUnlock),
@@ -1075,9 +1146,10 @@ private fun PlayerActionPillButton(
     onClick: () -> Unit,
     icon: ImageVector? = null,
     painter: Painter? = null,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(22.dp))
             .nuvioFocusBorder(RoundedCornerShape(22.dp), borderWidth = 2.5.dp)
             .clickable(onClick = onClick)

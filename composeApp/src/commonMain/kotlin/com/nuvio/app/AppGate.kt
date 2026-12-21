@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,6 +38,7 @@ import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
 import com.nuvio.app.core.sync.ProfileSettingsSync
 import com.nuvio.app.core.sync.SyncManager
+import com.nuvio.app.core.ui.LocalScreenActive
 import com.nuvio.app.core.ui.LocalVerticalBarPadding
 import com.nuvio.app.core.ui.NativeProfileSwitcherController
 import com.nuvio.app.core.ui.NativeTabBridge
@@ -565,36 +567,38 @@ internal fun AppGate(
                 }
                 AppGateScreen.Main.name -> {
                     if (renderMainContent) {
-                        MainAppContent(
-                            initialTab = initialTab,
-                            initialRoute = initialRoute,
-                            useNativeNavigation = useNativeNavigation,
-                            useNativeTabBar = useNativeTabBar,
-                            useTabletFloatingTabBar = useTabletFloatingTabBar,
-                            ownsAppRuntime = ownsAppRuntime,
-                            showLaunchOverlay = !profileSelectionLoading,
-                            onNavigate = onNavigate,
-                            onGoBack = onGoBack,
-                            onReplace = onReplace,
-                            onActivate = onActivate,
-                            onTabTitles = onTabTitles,
-                            appGateController = appGateController,
-                            onRootContentReady = { ready ->
-                                if (ready) {
+                        CompositionLocalProvider(LocalScreenActive provides (gateScreen == AppGateScreen.Main.name)) {
+                            MainAppContent(
+                                initialTab = initialTab,
+                                initialRoute = initialRoute,
+                                useNativeNavigation = useNativeNavigation,
+                                useNativeTabBar = useNativeTabBar,
+                                useTabletFloatingTabBar = useTabletFloatingTabBar,
+                                ownsAppRuntime = ownsAppRuntime,
+                                showLaunchOverlay = !profileSelectionLoading,
+                                onNavigate = onNavigate,
+                                onGoBack = onGoBack,
+                                onReplace = onReplace,
+                                onActivate = onActivate,
+                                onTabTitles = onTabTitles,
+                                appGateController = appGateController,
+                                onRootContentReady = { ready ->
+                                    if (ready) {
+                                        profileSelectionLoading = false
+                                    }
+                                    onAppReady?.invoke(
+                                        ready && gateScreen == AppGateScreen.Main.name,
+                                    )
+                                },
+                                onSwitchProfile = {
+                                    autoSkipProfileSelection = false
                                     profileSelectionLoading = false
-                                }
-                                onAppReady?.invoke(
-                                    ready && gateScreen == AppGateScreen.Main.name,
-                                )
-                            },
-                            onSwitchProfile = {
-                                autoSkipProfileSelection = false
-                                profileSelectionLoading = false
-                                profileSelectionTransitionActive = false
-                                skipProfileSelectionEnterAnimation = false
-                                gateScreen = AppGateScreen.ProfileSelection.name
-                            },
-                        )
+                                    profileSelectionTransitionActive = false
+                                    skipProfileSelectionEnterAnimation = false
+                                    gateScreen = AppGateScreen.ProfileSelection.name
+                                },
+                            )
+                        }
                     }
                 }
             }

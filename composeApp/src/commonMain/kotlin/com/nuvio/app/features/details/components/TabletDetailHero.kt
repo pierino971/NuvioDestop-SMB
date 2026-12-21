@@ -60,6 +60,7 @@ import com.nuvio.app.core.format.extractReleaseYearForDisplay
 import com.nuvio.app.core.ui.ArtworkBackdrop
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.featherArtwork
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.features.details.MetaDetails
 import com.nuvio.app.features.details.formatRuntimeForDisplay
 import nuvio.composeapp.generated.resources.Res
@@ -292,11 +293,17 @@ fun TabletDetailHero(
     )
     var logoLoadError by remember(meta.id, meta.logo) { mutableStateOf(false) }
     val logoUrl = meta.logo?.takeIf { it.isNotBlank() }
-    val heroMinHeight = if (viewportHeight > 0.dp) {
-        minOf(TabletHeroHeight, viewportHeight)
-    } else {
-        TabletHeroHeight
-    }
+    val heroMinHeight = tabletDetailHeroMinHeight(viewportHeight)
+    val compactViewport = isCompactTabletHeroViewport(viewportHeight)
+    val heroTopInset = if (compactViewport) 52.dp else TabletHeroTopInset
+    val heroBottomInset = if (compactViewport) space.s24 else space.s40
+    val logoHeight = if (compactViewport) 84.dp else 120.dp
+    val metaTopSpacer = if (compactViewport) space.s12 else space.s20
+    val ratingsTopSpacer = if (compactViewport) space.s8 else space.s12
+    val genresTopSpacer = if (compactViewport) space.s8 else space.s12
+    val descriptionTopSpacer = if (compactViewport) space.s10 else space.s16
+    val descriptionMaxLines = if (compactViewport) 3 else 4
+    val actionsTopSpacer = if (compactViewport) space.s18 else space.s28
 
     Box(
         modifier = Modifier
@@ -312,8 +319,8 @@ fun TabletDetailHero(
                 .padding(
                     start = horizontalPadding,
                     end = space.s32,
-                    top = TabletHeroTopInset,
-                    bottom = space.s40,
+                    top = heroTopInset,
+                    bottom = heroBottomInset,
                 ),
         ) {
             if (logoUrl != null && !logoLoadError) {
@@ -322,7 +329,7 @@ fun TabletDetailHero(
                     contentDescription = stringResource(Res.string.detail_logo_content_description, meta.name),
                     modifier = Modifier
                         .widthIn(max = 560.dp)
-                        .height(120.dp),
+                        .height(logoHeight),
                     alignment = Alignment.CenterStart,
                     contentScale = ContentScale.Fit,
                     onError = { logoLoadError = true },
@@ -337,12 +344,12 @@ fun TabletDetailHero(
                         letterSpacing = NuvioTokens.LetterSpacing.none,
                     ),
                     color = colorScheme.onBackground,
-                    maxLines = 3,
+                    maxLines = if (compactViewport) 2 else 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             if (showOverview) {
-                Spacer(modifier = Modifier.height(space.s20))
+                Spacer(modifier = Modifier.height(metaTopSpacer))
                 TabletHeroMetaRow(meta = meta, showImdbRating = showOverallRatings && !isMdbListActive)
                 AnimatedVisibility(
                     visible = isMdbListActive && meta.externalRatings.isNotEmpty(),
@@ -350,7 +357,7 @@ fun TabletDetailHero(
                     exit = fadeOut() + shrinkVertically(),
                 ) {
                     Column {
-                        Spacer(modifier = Modifier.height(space.s12))
+                        Spacer(modifier = Modifier.height(ratingsTopSpacer))
                         DetailRatingsRow(
                             ratings = meta.externalRatings,
                             modifier = Modifier.widthIn(max = 520.dp),
@@ -359,7 +366,7 @@ fun TabletDetailHero(
                 }
             }
             if (meta.genres.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(space.s12))
+                Spacer(modifier = Modifier.height(genresTopSpacer))
                 Text(
                     text = meta.genres.take(4).joinToString(" • "),
                     style = MaterialTheme.typography.bodyMedium.copy(
@@ -384,10 +391,10 @@ fun TabletDetailHero(
                 }
             }
             meta.description?.takeIf { showOverview && it.isNotBlank() }?.let { synopsis ->
-                Spacer(modifier = Modifier.height(space.s16))
+                Spacer(modifier = Modifier.height(descriptionTopSpacer))
                 ExpandableDescription(
                     text = synopsis,
-                    collapsedMaxLines = 4,
+                    collapsedMaxLines = descriptionMaxLines,
                     style = MaterialTheme.typography.bodyLarge.copy(
                         fontSize = NuvioTokens.Type.bodyLg,
                         lineHeight = NuvioTokens.LineHeight.bodyLg,
@@ -396,7 +403,7 @@ fun TabletDetailHero(
                 )
             }
             if (actions != null) {
-                Spacer(modifier = Modifier.height(space.s28))
+                Spacer(modifier = Modifier.height(actionsTopSpacer))
                 actions()
             }
         }
@@ -413,6 +420,7 @@ fun TabletDetailHero(
                         end = horizontalPadding,
                     )
                     .size(40.dp)
+                    .nuvioFocusBorder(CircleShape, borderWidth = 2.dp)
                     .graphicsLayer { alpha = trailerAlpha },
                 shape = CircleShape,
                 color = colorScheme.surfaceVariant.copy(alpha = 0.82f),
@@ -495,3 +503,9 @@ private val TabletHeroTopInset = 96.dp
 private const val BackdropVerticalBias = -0.6f
 
 internal val TabletArtworkBackdropAlignment: Alignment = BiasAlignment(0f, BackdropVerticalBias)
+
+internal fun tabletDetailHeroMinHeight(viewportHeight: Dp): Dp =
+    if (viewportHeight > 0.dp) viewportHeight else TabletHeroHeight
+
+internal fun isCompactTabletHeroViewport(viewportHeight: Dp): Boolean =
+    viewportHeight > 0.dp && viewportHeight <= 600.dp

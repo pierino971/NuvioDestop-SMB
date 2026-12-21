@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -70,6 +71,7 @@ import com.nuvio.app.core.ui.NuvioDesktopImageScaling
 import com.nuvio.app.core.ui.NuvioAsyncImage as AsyncImage
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.core.ui.nuvioPrimaryContentEntry
 import com.nuvio.app.core.ui.isFullscreenActionSupported
 import com.nuvio.app.core.ui.heroStretchHeight
 import com.nuvio.app.core.ui.ScreenActivityEffect
@@ -133,6 +135,7 @@ fun HomeHeroSection(
     showImdbRating: Boolean = true,
     showMdbListRatings: Boolean = false,
     onItemClick: ((MetaPreview) -> Unit)? = null,
+    primaryFocusRequester: FocusRequester? = null,
 ) {
     if (items.isEmpty()) return
 
@@ -251,6 +254,7 @@ fun HomeHeroSection(
                     showImdbRating = showImdbRating,
                     showMdbListRatings = showMdbListRatings,
                     onItemClick = onItemClick,
+                    primaryFocusRequester = primaryFocusRequester,
                 )
             }
         }
@@ -341,6 +345,7 @@ private fun HeroContentLayers(
     showMdbListRatings: Boolean,
     onItemClick: ((MetaPreview) -> Unit)?,
     includePagerNeighbors: Boolean,
+    primaryFocusRequester: FocusRequester? = null,
 ) {
     val layerPages = rememberHeroLayerPages(
         pagerState = pagerState,
@@ -350,6 +355,7 @@ private fun HeroContentLayers(
 
     layerPages.forEach { page ->
         val item = items[page % items.size]
+        val isCurrentPage = page == pagerState.currentPage
         val layerKey: Any = if (items.size >= 3) item.stableKey() else "${item.stableKey()}:${page % 3}"
         key(layerKey) {
             Box(
@@ -366,6 +372,8 @@ private fun HeroContentLayers(
                     showImdbRating = showImdbRating,
                     showMdbListRatings = showMdbListRatings,
                     onItemClick = onItemClick,
+                    isCurrentPage = isCurrentPage,
+                    primaryFocusRequester = if (layout.isTablet && isCurrentPage) primaryFocusRequester else null,
                 )
             }
         }
@@ -462,6 +470,7 @@ private fun DefaultHomeHeroFrame(
     showImdbRating: Boolean,
     showMdbListRatings: Boolean,
     onItemClick: ((MetaPreview) -> Unit)?,
+    primaryFocusRequester: FocusRequester? = null,
 ) {
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -536,6 +545,7 @@ private fun DefaultHomeHeroFrame(
                     showMdbListRatings = showMdbListRatings,
                     onItemClick = onItemClick,
                     includePagerNeighbors = includePagerNeighbors,
+                    primaryFocusRequester = primaryFocusRequester,
                 )
             }
 
@@ -543,6 +553,11 @@ private fun DefaultHomeHeroFrame(
                 Spacer(modifier = Modifier.height(14.dp))
                 Surface(
                     modifier = Modifier
+                        .nuvioPrimaryContentEntry(
+                            entryRequester = primaryFocusRequester,
+                            enabled = primaryFocusRequester != null,
+                            priority = 1,
+                        )
                         .nuvioFocusBorder(RoundedCornerShape(40.dp))
                         .controllerFocusable(
                             id = "home_hero_view_details",
@@ -748,6 +763,7 @@ private fun HeroPageIndicatorRow(
             val activeFraction = heroPageVisibility(pagerState, page)
             Box(
                 modifier = Modifier
+                    .then(if (!isDesktop) Modifier.focusProperties { canFocus = false } else Modifier)
                     .nuvioFocusBorder(CircleShape, borderWidth = 2.dp)
                     .clickable {
                         coroutineScope.launch {
@@ -835,6 +851,8 @@ private fun HeroContentBlock(
     showImdbRating: Boolean,
     showMdbListRatings: Boolean,
     onItemClick: ((MetaPreview) -> Unit)?,
+    isCurrentPage: Boolean = true,
+    primaryFocusRequester: FocusRequester? = null,
 ) {
     var logoLoadError by remember(item.type, item.id, item.logo) {
         mutableStateOf(false)
@@ -854,8 +872,14 @@ private fun HeroContentBlock(
                 modifier = Modifier
                     .fillMaxWidth(layout.logoWidthFraction)
                     .aspectRatio(2.6f)
+                    .nuvioPrimaryContentEntry(
+                        entryRequester = primaryFocusRequester,
+                        enabled = isCurrentPage && primaryFocusRequester != null,
+                        priority = 1,
+                    )
+                    .focusProperties { canFocus = isCurrentPage }
                     .nuvioFocusBorder(RoundedCornerShape(NuvioTokens.Radius.md))
-                    .clickable(enabled = onItemClick != null) {
+                    .clickable(enabled = onItemClick != null && isCurrentPage) {
                         onItemClick?.invoke(item)
                     },
                 alignment = if (layout.isTablet) Alignment.CenterStart else Alignment.Center,
@@ -867,8 +891,14 @@ private fun HeroContentBlock(
                 text = item.name,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .nuvioPrimaryContentEntry(
+                        entryRequester = primaryFocusRequester,
+                        enabled = isCurrentPage && primaryFocusRequester != null,
+                        priority = 1,
+                    )
+                    .focusProperties { canFocus = isCurrentPage }
                     .nuvioFocusBorder(RoundedCornerShape(NuvioTokens.Radius.md))
-                    .clickable(enabled = onItemClick != null) {
+                    .clickable(enabled = onItemClick != null && isCurrentPage) {
                         onItemClick?.invoke(item)
                     },
                 style = if (layout.isTablet) {

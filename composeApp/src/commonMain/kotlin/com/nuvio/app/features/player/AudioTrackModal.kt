@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.compose_player_audio_amplification
 import nuvio.composeapp.generated.resources.compose_player_audio_amplification_keep
@@ -313,6 +314,7 @@ private fun AudioToggleChip(
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
+            .nuvioFocusBorder(RoundedCornerShape(12.dp), borderWidth = 2.dp)
             .background(if (checked) tokens.colors.accent else Color.White.copy(alpha = 0.08f))
             .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -406,6 +408,7 @@ private fun AudioTrackRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
+            .nuvioFocusBorder(RoundedCornerShape(12.dp), borderWidth = 2.dp)
             .background(if (isSelected) tokens.colors.accent else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),

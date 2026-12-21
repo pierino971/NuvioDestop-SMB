@@ -4,6 +4,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import com.nuvio.app.core.format.formatReleaseDateForDisplay
 import com.nuvio.app.core.ui.NuvioPosterCard
 import com.nuvio.app.core.ui.NuvioPosterShape
@@ -23,6 +24,8 @@ fun HomePosterCard(
     onLongClick: (() -> Unit)? = null,
     showLandscapeOverlay: Boolean = true,
     focusId: String? = null,
+    cardFocusRequester: FocusRequester? = null,
+    onCardFocusChanged: ((Boolean) -> Unit)? = null,
 ) {
     val posterCardStyle = rememberPosterCardStyleUiState()
     val isLandscapeMode = useLandscapeBackdropMode || posterCardStyle.catalogLandscapeModeEnabled
@@ -73,6 +76,8 @@ fun HomePosterCard(
             onLongClick = onLongClick,
             hoverInteractionSource = sharedHoverSource,
             focusId = focusId,
+            cardFocusRequester = cardFocusRequester,
+            onCardFocusChanged = onCardFocusChanged,
         )
     }
 }

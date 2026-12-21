@@ -32,8 +32,16 @@ import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.ScrollableDefaults
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -126,11 +134,49 @@ fun <T> NuvioShelfSection(
     state: LazyListState = rememberLazyListState(),
     itemContent: @Composable (T) -> Unit,
 ) {
+    NuvioShelfSectionIndexed(
+        title = title,
+        entries = entries,
+        modifier = modifier,
+        rowModifier = rowModifier,
+        headerHorizontalPadding = headerHorizontalPadding,
+        rowContentPadding = rowContentPadding,
+        itemSpacing = itemSpacing,
+        onViewAllClick = onViewAllClick,
+        onTitleClick = onTitleClick,
+        viewAllPillSize = viewAllPillSize,
+        key = key,
+        animatePlacement = animatePlacement,
+        state = state,
+    ) { _, entry ->
+        itemContent(entry)
+    }
+}
+
+@Composable
+internal fun <T> NuvioShelfSectionIndexed(
+    title: String,
+    entries: List<T>,
+    modifier: Modifier = Modifier,
+    rowModifier: Modifier = Modifier,
+    headerHorizontalPadding: Dp = 0.dp,
+    rowContentPadding: PaddingValues = PaddingValues(0.dp),
+    itemSpacing: Dp = 10.dp,
+    onViewAllClick: (() -> Unit)? = null,
+    onTitleClick: (() -> Unit)? = null,
+    viewAllPillSize: NuvioViewAllPillSize = NuvioViewAllPillSize.Default,
+    key: ((T) -> Any)? = null,
+    animatePlacement: Boolean = false,
+    state: LazyListState = rememberLazyListState(),
+    itemContent: @Composable (index: Int, item: T) -> Unit,
+) {
     val tokens = MaterialTheme.nuvio
     val duplicateSafeEntries = remember(entries, key) {
         key?.let { entries.withDuplicateSafeLazyKeys(it) }
     }
     val shelfGroupKey = rememberSaveable { "shelf_${nextShelfGroupId++}" }
+    var lastFocusedIndex by rememberSaveable { mutableIntStateOf(0) }
+    val itemFocusRequesters = remember { mutableMapOf<Int, FocusRequester>() }
 
     ScreenActivityEffect(state) { active ->
         if (!active) state.stopScroll()
@@ -152,36 +198,85 @@ fun <T> NuvioShelfSection(
                         viewAllPillSize = viewAllPillSize,
                     )
                 }
-                LazyRow(
-                    state = state,
-                    modifier = rowModifier
-                        .focusProperties { canFocus = false }
-                        .nuvioHorizontalScrollBleed(LocalVerticalBarPadding.current)
-                        .nuvioDesktopDragScroll(state),
-                    contentPadding = rowContentPadding.withVerticalBar(),
-                    horizontalArrangement = Arrangement.spacedBy(itemSpacing),
-                ) {
-                    if (duplicateSafeEntries != null) {
-                        itemsIndexed(
-                            items = duplicateSafeEntries,
-                            key = { _, entry -> entry.lazyKey },
-                            contentType = { _, _ -> "poster" },
-                        ) { _, keyedEntry ->
-                            if (animatePlacement) {
-                                Box(modifier = Modifier.animateItem()) { itemContent(keyedEntry.value) }
-                            } else {
-                                itemContent(keyedEntry.value)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusProperties {
+                            onEnter = {
+                                if (
+                                    !isDesktop &&
+                                    (requestedFocusDirection == FocusDirection.Down ||
+                                        requestedFocusDirection == FocusDirection.Up ||
+                                        requestedFocusDirection == FocusDirection.Enter)
+                                ) {
+                                    val target = itemFocusRequesters[lastFocusedIndex]
+                                        ?: itemFocusRequesters[state.firstVisibleItemIndex]
+                                        ?: itemFocusRequesters.entries.minByOrNull { it.key }?.value
+                                    if (target != null) {
+                                        runCatching { target.requestFocus() }
+                                    }
+                                }
                             }
                         }
-                    } else {
-                        itemsIndexed(
-                            items = entries,
-                            contentType = { _, _ -> "poster" },
-                        ) { _, entry ->
-                            if (animatePlacement) {
-                                Box(modifier = Modifier.animateItem()) { itemContent(entry) }
-                            } else {
-                                itemContent(entry)
+                        .focusGroup(),
+                ) {
+                    LazyRow(
+                        state = state,
+                        modifier = rowModifier
+                            .focusProperties { canFocus = false }
+                            .nuvioHorizontalScrollBleed(LocalVerticalBarPadding.current)
+                            .nuvioDesktopDragScroll(state),
+                        contentPadding = rowContentPadding.withVerticalBar(),
+                        horizontalArrangement = Arrangement.spacedBy(itemSpacing),
+                    ) {
+                        if (duplicateSafeEntries != null) {
+                            itemsIndexed(
+                                items = duplicateSafeEntries,
+                                key = { _, entry -> entry.lazyKey },
+                                contentType = { _, _ -> "poster" },
+                            ) { index, keyedEntry ->
+                                val itemRequester = remember { FocusRequester() }
+                                DisposableEffect(index, itemRequester) {
+                                    itemFocusRequesters[index] = itemRequester
+                                    onDispose {
+                                        if (itemFocusRequesters[index] === itemRequester) {
+                                            itemFocusRequesters.remove(index)
+                                        }
+                                    }
+                                }
+                                Box(
+                                    modifier = (if (animatePlacement) Modifier.animateItem() else Modifier)
+                                        .onFocusChanged { if (it.hasFocus) lastFocusedIndex = index }
+                                        .focusRequester(itemRequester)
+                                        .focusProperties { canFocus = false }
+                                        .focusTarget(),
+                                ) {
+                                    itemContent(index, keyedEntry.value)
+                                }
+                            }
+                        } else {
+                            itemsIndexed(
+                                items = entries,
+                                contentType = { _, _ -> "poster" },
+                            ) { index, entry ->
+                                val itemRequester = remember { FocusRequester() }
+                                DisposableEffect(index, itemRequester) {
+                                    itemFocusRequesters[index] = itemRequester
+                                    onDispose {
+                                        if (itemFocusRequesters[index] === itemRequester) {
+                                            itemFocusRequesters.remove(index)
+                                        }
+                                    }
+                                }
+                                Box(
+                                    modifier = (if (animatePlacement) Modifier.animateItem() else Modifier)
+                                        .onFocusChanged { if (it.hasFocus) lastFocusedIndex = index }
+                                        .focusRequester(itemRequester)
+                                        .focusProperties { canFocus = false }
+                                        .focusTarget(),
+                                ) {
+                                    itemContent(index, entry)
+                                }
                             }
                         }
                     }
@@ -629,6 +724,8 @@ fun NuvioPosterCard(
     onLongClick: (() -> Unit)? = null,
     hoverInteractionSource: MutableInteractionSource? = null,
     focusId: String? = null,
+    cardFocusRequester: FocusRequester? = null,
+    onCardFocusChanged: ((Boolean) -> Unit)? = null,
 ) {
     val posterCardStyle = rememberPosterCardStyleUiState()
     val tokens = MaterialTheme.nuvio
@@ -657,6 +754,20 @@ fun NuvioPosterCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(shape.aspectRatio)
+                .then(
+                    if (onCardFocusChanged != null) {
+                        Modifier.onFocusChanged { onCardFocusChanged(it.isFocused) }
+                    } else {
+                        Modifier
+                    },
+                )
+                .then(
+                    if (cardFocusRequester != null) {
+                        Modifier.focusRequester(cardFocusRequester)
+                    } else {
+                        Modifier
+                    },
+                )
                 // Compose focus is used on Compose-driven routes (details rails), where the spatial
                 // engine defers navigation. The border must be applied *before* the clickable so it
                 // can observe the focus target that clickable creates.

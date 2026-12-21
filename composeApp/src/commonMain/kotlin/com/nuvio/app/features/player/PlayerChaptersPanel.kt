@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.nuvio
+import com.nuvio.app.core.ui.nuvioFocusBorder
 import nuvio.composeapp.generated.resources.*
 import org.jetbrains.compose.resources.stringResource
 
@@ -123,6 +124,7 @@ private fun ChapterRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
+            .nuvioFocusBorder(shape, borderWidth = 2.5.dp)
             .background(tokens.colors.surfaceCard)
             .then(if (isCurrent) Modifier.border(2.dp, tokens.colors.focusRing, shape) else Modifier)
             .clickable(onClick = onClick)

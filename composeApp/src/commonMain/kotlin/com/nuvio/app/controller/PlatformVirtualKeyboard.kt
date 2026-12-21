@@ -3,6 +3,9 @@
  */
 package com.nuvio.app.controller
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlin.concurrent.Volatile
 
 /**
@@ -18,12 +21,25 @@ object PlatformVirtualKeyboard {
         val isKeyboardActive: Boolean
     }
 
+    private val _isKeyboardActiveFlow = MutableStateFlow(false)
+    val isKeyboardActiveFlow: StateFlow<Boolean> = _isKeyboardActiveFlow.asStateFlow()
+
     @Volatile
     var delegate: Delegate? = null
+        set(value) {
+            field = value
+            _isKeyboardActiveFlow.value = value?.isKeyboardActive ?: false
+        }
 
     var isKeyboardActive: Boolean
-        get() = delegate?.isKeyboardActive ?: false
-        set(value) { /* state is owned by the delegate */ }
+        get() = delegate?.isKeyboardActive ?: _isKeyboardActiveFlow.value
+        set(value) {
+            _isKeyboardActiveFlow.value = value
+        }
+
+    internal fun notifyKeyboardActiveChanged(active: Boolean) {
+        _isKeyboardActiveFlow.value = active
+    }
 
     fun show(fromAutoFocus: Boolean = false) {
         delegate?.show(fromAutoFocus)

@@ -29,6 +29,7 @@ internal actual fun FloatingNavigationBar(
     contentPadding: PaddingValues,
     compactSize: Boolean,
     glowEnabled: Boolean,
+    isTopBar: Boolean,
 ) {
     if (items.isEmpty()) return
     val showGlow = !floatingNavigationGlowSupported || glowEnabled
@@ -48,7 +49,7 @@ internal actual fun FloatingNavigationBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .nuvioTrackTopBarFocus()
+            .then(if (isTopBar) Modifier.nuvioTrackTopBarFocus() else Modifier)
             .padding(contentPadding)
             .padding(horizontal = horizontalPadding),
         contentAlignment = Alignment.BottomCenter,
@@ -58,6 +59,7 @@ internal actual fun FloatingNavigationBar(
             labelFraction = labelFraction,
             compactSize = compactSize,
             glowStrength = glowStrength,
+            isTopBar = isTopBar,
             modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth().height(trackHeight),
             focusIdForIndex = { index ->
                 "top_nav_" + when (index) {

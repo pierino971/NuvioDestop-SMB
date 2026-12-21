@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -27,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -35,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusDirection
@@ -56,6 +59,8 @@ import com.nuvio.app.controller.controllerFocusable
 import com.nuvio.app.isDesktop
 import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
+import com.nuvio.app.core.ui.ComposePopupFocus
+import com.nuvio.app.core.ui.LocalScreenActive
 import com.nuvio.app.core.ui.NuvioInputField
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.NuvioScreen
@@ -63,6 +68,7 @@ import com.nuvio.app.core.ui.NuvioNetworkOfflineCard
 import com.nuvio.app.core.ui.NuvioScreenHeader
 import com.nuvio.app.core.ui.nuvioConsumePointerEvents
 import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.core.ui.nuvioPrimaryContentEntry
 import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
 import com.nuvio.app.core.ui.withDuplicateSafeLazyKeys
 import com.nuvio.app.core.ui.ScreenActivityEffect
@@ -72,6 +78,7 @@ import com.nuvio.app.features.addons.hasPendingEnabledManifests
 import com.nuvio.app.features.home.HomeCatalogSettingsRepository
 import com.nuvio.app.features.home.MetaPreview
 import com.nuvio.app.features.home.buildAddonCatalogRefreshSignature
+import com.nuvio.app.features.home.stableKey
 import com.nuvio.app.features.home.components.HomeCatalogRowSection
 import com.nuvio.app.features.home.components.HomeEmptyStateCard
 import com.nuvio.app.features.home.components.homeSectionHorizontalPaddingForWidth
@@ -161,11 +168,67 @@ fun SearchScreen(
     val networkStatusUiState by NetworkStatusRepository.uiState.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var lastRequestedQuery by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingAutoFocusQuery by rememberSaveable { mutableStateOf<String?>(null) }
     var observedOfflineState by remember { mutableStateOf(false) }
+    val firstResultFocusRequester = remember { FocusRequester() }
+    var firstResultFocused by remember { mutableStateOf(false) }
+    val isKeyboardActive by PlatformVirtualKeyboard.isKeyboardActiveFlow.collectAsState()
+    val isNavigationActive by ControllerManager.isNavigationActive.collectAsState()
+    var wasKeyboardActive by remember { mutableStateOf(isKeyboardActive) }
+    val screenActive = LocalScreenActive.current
     val discoverInFocus by remember(query, listState) {
         derivedStateOf {
             query.isBlank() && listState.firstVisibleItemIndex > 0
         }
+    }
+
+    LaunchedEffect(isKeyboardActive) {
+        val keyboardJustClosed = wasKeyboardActive && !isKeyboardActive
+        wasKeyboardActive = isKeyboardActive
+        val normalized = query.trim()
+        if (keyboardJustClosed && normalized.isNotBlank()) {
+            pendingAutoFocusQuery = normalized
+        }
+    }
+
+    val normalizedActiveQuery = query.trim()
+    val firstNonEmptySection = uiState.sections.firstOrNull { it.items.isNotEmpty() }
+    val firstResultItem = firstNonEmptySection?.items?.firstOrNull()
+    val firstResultKey = if (
+        normalizedActiveQuery.isNotBlank() &&
+        lastRequestedQuery == normalizedActiveQuery &&
+        firstNonEmptySection != null &&
+        firstResultItem != null
+    ) {
+        "$normalizedActiveQuery:${firstNonEmptySection.key}:${firstResultItem.stableKey()}"
+    } else {
+        null
+    }
+
+    LaunchedEffect(
+        pendingAutoFocusQuery,
+        firstResultKey,
+        isKeyboardActive,
+        screenActive,
+        isNavigationActive,
+    ) {
+        val targetQuery = pendingAutoFocusQuery ?: return@LaunchedEffect
+        if (!screenActive || targetQuery != normalizedActiveQuery) return@LaunchedEffect
+        if (firstResultKey == null || isKeyboardActive) return@LaunchedEffect
+        if (!isDesktop && !isNavigationActive) return@LaunchedEffect
+        if (ComposePopupFocus.active != null) return@LaunchedEffect
+
+        firstResultFocused = false
+        repeat(6) {
+            withFrameNanos { }
+            if (ComposePopupFocus.active != null || isKeyboardActive) return@LaunchedEffect
+            runCatching { firstResultFocusRequester.requestFocus() }
+            if (firstResultFocused) {
+                pendingAutoFocusQuery = null
+                return@LaunchedEffect
+            }
+        }
+        pendingAutoFocusQuery = null
     }
 
     ScreenActivityEffect(scrollToTopRequests) { screenActive ->
@@ -190,6 +253,8 @@ fun SearchScreen(
         val normalizedQuery = query.trim()
         if (normalizedQuery.isBlank()) {
             lastRequestedQuery = null
+            pendingAutoFocusQuery = null
+            firstResultFocused = false
             SearchRepository.clear()
         } else {
             delay(350)
@@ -320,20 +385,31 @@ fun SearchScreen(
                                 onSearch = {
                                     val normalized = query.trim()
                                     if (normalized.isNotBlank()) {
-                                        lastRequestedQuery = normalized
-                                        SearchHistoryRepository.recordSearch(normalized)
-                                        SearchRepository.search(
-                                            query = normalized,
-                                            addons = addonsUiState.addons,
-                                            forceRefresh = true,
+                                        val reuseCurrentSearch = shouldReusePendingOrLoadedSearch(
+                                            lastRequestedQuery = lastRequestedQuery,
+                                            normalizedQuery = normalized,
+                                            isLoading = uiState.isLoading,
+                                            hasSections = uiState.sections.isNotEmpty(),
                                         )
+                                        lastRequestedQuery = normalized
+                                        pendingAutoFocusQuery = normalized
+                                        SearchHistoryRepository.recordSearch(normalized)
+                                        if (!reuseCurrentSearch) {
+                                            SearchRepository.search(
+                                                query = normalized,
+                                                addons = addonsUiState.addons,
+                                                forceRefresh = true,
+                                            )
+                                        }
+                                        PlatformVirtualKeyboard.hide()
+                                    } else {
+                                        PlatformVirtualKeyboard.hide()
+                                        focusManager.moveFocus(FocusDirection.Down)
                                     }
-                                    PlatformVirtualKeyboard.hide()
-                                    focusManager.moveFocus(FocusDirection.Down)
                                 },
                             ),
                             modifier = Modifier
-                                .focusRequester(focusRequester)
+                                .nuvioPrimaryContentEntry(focusRequester, priority = 1)
                                 .controllerFocusable(
                                     id = "search_input_field",
                                     zone = ControllerFocusZone.Content,
@@ -378,7 +454,14 @@ fun SearchScreen(
                 item(key = "recent_searches") {
                     SearchRecentSection(
                         recentSearches = recentSearches,
-                        onSearchPress = { recentQuery -> query = recentQuery },
+                        onSearchPress = { recentQuery ->
+                            val normalized = recentQuery.trim()
+                            query = recentQuery
+                            if (normalized.isNotBlank()) {
+                                pendingAutoFocusQuery = normalized
+                            }
+                            PlatformVirtualKeyboard.hide()
+                        },
                         onRemoveSearch = SearchHistoryRepository::removeSearch,
                         modifier = Modifier.onFocusChanged { isRecentSectionFocused = it.hasFocus },
                     )
@@ -454,11 +537,14 @@ fun SearchScreen(
                     }
 
                     else -> {
-                        items(
-                            items = uiState.sections.withDuplicateSafeLazyKeys { section -> section.key },
-                            key = { section -> section.lazyKey },
-                        ) { keyedSection ->
+                        val keyedSections = uiState.sections.withDuplicateSafeLazyKeys { section -> section.key }
+                        val firstNonEmptyIndex = keyedSections.indexOfFirst { it.value.items.isNotEmpty() }
+                        itemsIndexed(
+                            items = keyedSections,
+                            key = { _, section -> section.lazyKey },
+                        ) { sectionIndex, keyedSection ->
                             val section = keyedSection.value
+                            val isFirstResultSection = sectionIndex == firstNonEmptyIndex
                             HomeCatalogRowSection(
                                 section = section,
                                 modifier = Modifier.padding(bottom = 12.dp),
@@ -466,6 +552,12 @@ fun SearchScreen(
                                 fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
                                 onPosterClick = onPosterClick,
                                 onPosterLongClick = onPosterLongClick,
+                                firstItemFocusRequester = if (isFirstResultSection) firstResultFocusRequester else null,
+                                onFirstItemFocusChanged = if (isFirstResultSection) { focused ->
+                                    firstResultFocused = focused
+                                } else {
+                                    null
+                                },
                             )
                         }
                         if (uiState.isLoading) {
@@ -620,3 +712,12 @@ internal fun SearchRecentRow(
         }
     }
 }
+
+internal fun shouldReusePendingOrLoadedSearch(
+    lastRequestedQuery: String?,
+    normalizedQuery: String,
+    isLoading: Boolean,
+    hasSections: Boolean,
+): Boolean = normalizedQuery.isNotBlank() &&
+    lastRequestedQuery == normalizedQuery &&
+    (isLoading || hasSections)

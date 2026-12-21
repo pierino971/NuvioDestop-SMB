@@ -28,10 +28,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
@@ -56,6 +62,7 @@ fun DialogSurface(
     modifier: Modifier = Modifier,
     title: String? = null,
     message: String? = null,
+    contentPadding: PaddingValues = PaddingValues(MaterialTheme.nuvio.spacing.dialogPadding),
     properties: DialogProperties = DialogProperties(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -66,47 +73,53 @@ fun DialogSurface(
         properties = properties,
     ) {
         val dialogFocusManager = LocalFocusManager.current
+        var dialogHasFocus by remember { mutableStateOf(false) }
         DisposableEffect(dialogFocusManager) {
             ComposePopupFocus.push(dialogFocusManager)
             onDispose { ComposePopupFocus.pop(dialogFocusManager) }
         }
         LaunchedEffect(dialogFocusManager) {
             if (!ControllerManager.isNavigationActive.value) return@LaunchedEffect
-            delay(180)
-            dialogFocusManager.clearFocus(force = true)
-            dialogFocusManager.moveFocus(FocusDirection.Next)
+            delay(120)
+            repeat(6) {
+                if (dialogHasFocus) return@LaunchedEffect
+                dialogFocusManager.clearFocus(force = true)
+                dialogFocusManager.moveFocus(FocusDirection.Next)
+                withFrameNanos { }
+            }
         }
         PlatformTvImeGate {
             Surface(
-            modifier = modifier
-                .fillMaxWidth()
-                .widthIn(max = tokens.components.dialogMaxWidth),
-            shape = tokens.shapes.dialog,
-            color = tokens.colors.surfaceDialog,
-            contentColor = tokens.colors.textPrimary,
-            border = BorderStroke(tokens.borders.thin, SurfaceEdge),
-        ) {
-            Column(
-                modifier = Modifier.padding(tokens.spacing.dialogPadding),
-                verticalArrangement = Arrangement.spacedBy(tokens.spacing.listGap),
+                modifier = modifier
+                    .fillMaxWidth()
+                    .widthIn(max = tokens.components.dialogMaxWidth)
+                    .onFocusChanged { dialogHasFocus = it.hasFocus },
+                shape = tokens.shapes.dialog,
+                color = tokens.colors.surfaceDialog,
+                contentColor = tokens.colors.textPrimary,
+                border = BorderStroke(tokens.borders.thin, SurfaceEdge),
             ) {
-                if (title != null) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = tokens.colors.textPrimary,
-                    )
+                Column(
+                    modifier = Modifier.padding(contentPadding),
+                    verticalArrangement = Arrangement.spacedBy(tokens.spacing.listGap),
+                ) {
+                    if (title != null) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = tokens.colors.textPrimary,
+                        )
+                    }
+                    if (message != null) {
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tokens.colors.textSecondary,
+                        )
+                    }
+                    content()
                 }
-                if (message != null) {
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = tokens.colors.textSecondary,
-                    )
-                }
-                content()
             }
-        }
         }
     }
 }

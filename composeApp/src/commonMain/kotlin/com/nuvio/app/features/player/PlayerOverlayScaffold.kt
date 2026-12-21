@@ -4,20 +4,33 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.core.ui.PlatformBackHandler
+import com.nuvio.app.isDesktop
 
 @Composable
 internal fun PlayerOverlayScaffold(
@@ -29,6 +42,22 @@ internal fun PlayerOverlayScaffold(
     content: @Composable BoxScope.() -> Unit,
 ) {
     PlatformBackHandler(enabled = visible, onBack = onDismiss)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    val contentFocusRequester = remember { FocusRequester() }
+    var contentHasFocus by remember { mutableStateOf(false) }
+
+    LaunchedEffect(visible) {
+        if (!visible) {
+            contentHasFocus = false
+            return@LaunchedEffect
+        }
+        if (isDesktop || !ControllerManager.isNavigationActive.value) return@LaunchedEffect
+        repeat(6) {
+            withFrameNanos { }
+            runCatching { contentFocusRequester.requestFocus() }
+            if (contentHasFocus) return@LaunchedEffect
+        }
+    }
 
     AnimatedVisibility(
         visible = visible,
@@ -36,20 +65,20 @@ internal fun PlayerOverlayScaffold(
         exit = fadeOut(tween(200)),
         modifier = modifier,
     ) {
-        val interactionSource = remember { MutableInteractionSource() }
-
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    onClick = onDismiss,
-                ),
+                .pointerInput(Unit) {
+                    detectTapGestures { currentOnDismiss() }
+                },
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .onFocusChanged { contentHasFocus = it.hasFocus }
+                    .focusRequester(contentFocusRequester)
+                    .focusProperties { canFocus = false }
+                    .focusTarget()
                     .drawWithCache {
                         val horizontalGradient = Brush.horizontalGradient(
                             listOf(Color.Black.copy(alpha = 0.88f), Color.Transparent),

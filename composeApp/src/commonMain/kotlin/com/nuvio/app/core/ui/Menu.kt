@@ -18,10 +18,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
@@ -50,7 +52,14 @@ fun Menu(
         tonalElevation = tokens.elevation.flat,
         shadowElevation = tokens.elevation.overlay,
         border = BorderStroke(tokens.borders.thin, SurfaceEdge),
-        content = content,
+        content = {
+            val menuFocusManager = LocalFocusManager.current
+            DisposableEffect(menuFocusManager) {
+                ComposePopupFocus.push(menuFocusManager)
+                onDispose { ComposePopupFocus.pop(menuFocusManager) }
+            }
+            content()
+        },
     )
 }
 
@@ -68,6 +77,7 @@ fun MenuItem(
             .fillMaxWidth()
             .padding(horizontal = NuvioTokens.Space.s8)
             .clip(tokens.shapes.compactCard)
+            .nuvioFocusBorder(tokens.shapes.compactCard, borderWidth = 2.dp)
             .background(if (selected) tokens.colors.accent.copy(alpha = tokens.opacity.hover) else Color.Transparent)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(NuvioTokens.Space.s12),

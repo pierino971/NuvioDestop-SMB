@@ -46,18 +46,27 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import com.nuvio.app.controller.ControllerManager
+import com.nuvio.app.core.ui.ComposePopupFocus
+import com.nuvio.app.core.ui.LocalScreenActive
 import com.nuvio.app.core.ui.nuvioContentEntry
+import com.nuvio.app.core.ui.nuvioPrimaryContentEntry
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -270,6 +279,7 @@ fun StreamsScreen(
             .background(MaterialTheme.colorScheme.background),
     ) {
         val isTabletLayout = maxWidth >= 768.dp
+        val streamsContentRequester = remember(videoId) { FocusRequester() }
 
         if (isTabletLayout) {
             TabletStreamsLayout(
@@ -298,6 +308,7 @@ fun StreamsScreen(
                     streamActionsTarget = StreamActionsTarget(stream = stream, anchorInRoot = position)
                 },
                 onRefresh = reloadStreams,
+                contentFocusRequester = streamsContentRequester,
             )
         } else {
             MobileStreamsLayout(
@@ -325,6 +336,7 @@ fun StreamsScreen(
                     streamActionsTarget = StreamActionsTarget(stream = stream, anchorInRoot = position)
                 },
                 onRefresh = reloadStreams,
+                contentFocusRequester = streamsContentRequester,
             )
         }
 
@@ -341,7 +353,11 @@ fun StreamsScreen(
         ) {
             NuvioBackButton(
                 onClick = onBack,
-                modifier = if (isDesktop) Modifier else Modifier.size(40.dp),
+                modifier = (if (isDesktop) Modifier else Modifier.size(40.dp))
+                    .focusProperties {
+                        right = streamsContentRequester
+                        down = streamsContentRequester
+                    },
                 containerColor = if (isDesktop) {
                     Color.Black.copy(alpha = 0.34f)
                 } else {
@@ -498,6 +514,7 @@ private fun MobileStreamsLayout(
     onStreamLongPress: (StreamItem) -> Unit,
     onStreamSecondaryClick: (StreamItem, Offset) -> Unit,
     onRefresh: () -> Unit,
+    contentFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
     val cinematic = backgroundMode == StreamBackgroundMode.Cinematic && heroArtwork != null
@@ -551,6 +568,7 @@ private fun MobileStreamsLayout(
                     onStreamSecondaryClick = onStreamSecondaryClick,
                     resumePositionMs = resumePositionMs,
                     resumeProgressFraction = resumeProgressFraction,
+                    contentFocusRequester = contentFocusRequester,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -795,6 +813,7 @@ internal fun StreamList(
     onStreamSecondaryClick: (StreamItem, Offset) -> Unit,
     resumePositionMs: Long?,
     resumeProgressFraction: Float?,
+    contentFocusRequester: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
     val filteredGroups = uiState.filteredGroups
@@ -825,13 +844,45 @@ internal fun StreamList(
         listState.scrollToItem(0)
     }
 
+    val firstStreamFocusRequester = remember { FocusRequester() }
+    var firstStreamFocused by remember { mutableStateOf(false) }
+    var hasSeededStreamFocus by remember(uiState.selectedFilter) { mutableStateOf(false) }
+    val screenActive = LocalScreenActive.current
+    val isNavigationActive by ControllerManager.isNavigationActive.collectAsState()
+    val firstRenderStreamKey = remember(sharedStream, streamSections) {
+        if (sharedStream != null) {
+            "shared_stream"
+        } else {
+            streamSections.firstNotNullOfOrNull { section ->
+                section.sources.firstNotNullOfOrNull { source ->
+                    source.streams.firstOrNull()?.lazyKey
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(firstRenderStreamKey, screenActive, isNavigationActive) {
+        if (!screenActive || !isNavigationActive || firstRenderStreamKey == null) return@LaunchedEffect
+        if (hasSeededStreamFocus || ComposePopupFocus.active != null) return@LaunchedEffect
+        firstStreamFocused = false
+        repeat(6) {
+            withFrameNanos { }
+            if (ComposePopupFocus.active != null) return@LaunchedEffect
+            runCatching { firstStreamFocusRequester.requestFocus() }
+            if (firstStreamFocused) {
+                hasSeededStreamFocus = true
+                return@LaunchedEffect
+            }
+        }
+    }
+
     CompositionLocalProvider(LocalStreamSizeLabelFormat provides formatStreamSize) {
     Box(modifier = modifier.fillMaxWidth()) {
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .nuvioContentEntry(forScrollableContainer = true)
+                .nuvioContentEntry(entryRequester = contentFocusRequester, forScrollableContainer = true)
                 .nuvioDesktopDragScroll(listState, Orientation.Vertical),
             contentPadding = PaddingValues(
                 horizontal = 12.dp,
@@ -856,6 +907,9 @@ internal fun StreamList(
                             badgePlacement = streamBadgeSettings.badgePlacement,
                             onClick = { onStreamSelected(shared.stream, resumePositionMs, resumeProgressFraction) },
                             outlined = true,
+                            modifier = Modifier
+                                .onFocusChanged { firstStreamFocused = it.isFocused }
+                                .nuvioPrimaryContentEntry(firstStreamFocusRequester, priority = 1),
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                     }
@@ -897,6 +951,9 @@ internal fun StreamList(
                             onStreamSecondaryClick = onStreamSecondaryClick,
                             resumePositionMs = resumePositionMs,
                             resumeProgressFraction = resumeProgressFraction,
+                            firstStreamLazyKey = if (sharedStream == null) firstRenderStreamKey else null,
+                            firstStreamFocusRequester = firstStreamFocusRequester,
+                            onFirstStreamFocusChanged = { firstStreamFocused = it },
                         )
                     }
                     if (anyLoading) {
@@ -979,6 +1036,9 @@ private fun LazyListScope.streamSection(
     onStreamSecondaryClick: (StreamItem, Offset) -> Unit,
     resumePositionMs: Long?,
     resumeProgressFraction: Float?,
+    firstStreamLazyKey: String? = null,
+    firstStreamFocusRequester: FocusRequester? = null,
+    onFirstStreamFocusChanged: ((Boolean) -> Unit)? = null,
 ) {
     val group = section.group
     if (group.streams.isEmpty() && !group.isLoading) return
@@ -1017,6 +1077,7 @@ private fun LazyListScope.streamSection(
                 stream.needsLocalDebridResolve &&
                     !AppFeaturePolicy.p2pEnabled &&
                     !(debridEnabled && stream.isAddonDebridCandidate)
+            val isFirstStream = firstStreamLazyKey != null && renderItem.lazyKey == firstStreamLazyKey
             StreamCard(
                 stream = stream,
                 enabled = isSelectable || isUnsupportedTorrentStream,
@@ -1024,6 +1085,13 @@ private fun LazyListScope.streamSection(
                 showFileSizeBadges = showFileSizeBadges,
                 showAddonLogo = showAddonLogo,
                 badgePlacement = badgePlacement,
+                modifier = if (isFirstStream && firstStreamFocusRequester != null) {
+                    Modifier
+                        .onFocusChanged { onFirstStreamFocusChanged?.invoke(it.isFocused) }
+                        .nuvioPrimaryContentEntry(firstStreamFocusRequester, priority = 1)
+                } else {
+                    Modifier
+                },
                 onClick = {
                     if (isSelectable) {
                         onStreamSelected(stream, resumePositionMs, resumeProgressFraction)

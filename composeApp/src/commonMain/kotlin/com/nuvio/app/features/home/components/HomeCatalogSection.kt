@@ -9,6 +9,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.unit.Dp
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -16,7 +17,7 @@ import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import com.nuvio.app.core.poster.CustomPosterFallbackInterceptor
 import com.nuvio.app.core.ui.AnimatedArtworkMode
-import com.nuvio.app.core.ui.NuvioShelfSection
+import com.nuvio.app.core.ui.NuvioShelfSectionIndexed
 import com.nuvio.app.core.ui.NuvioViewAllPillSize
 import com.nuvio.app.core.ui.applyDesktopCardPrefetchOptions
 import com.nuvio.app.core.ui.rememberPosterCardStyleUiState
@@ -41,6 +42,8 @@ fun HomeCatalogRowSection(
     onViewAllClick: (() -> Unit)? = null,
     onPosterClick: ((MetaPreview) -> Unit)? = null,
     onPosterLongClick: ((MetaPreview) -> Unit)? = null,
+    firstItemFocusRequester: FocusRequester? = null,
+    onFirstItemFocusChanged: ((Boolean) -> Unit)? = null,
 ) {
     if (sectionPadding != null) {
         HomeCatalogRowSectionContent(
@@ -53,6 +56,8 @@ fun HomeCatalogRowSection(
             onViewAllClick = onViewAllClick,
             onPosterClick = onPosterClick,
             onPosterLongClick = onPosterLongClick,
+            firstItemFocusRequester = firstItemFocusRequester,
+            onFirstItemFocusChanged = onFirstItemFocusChanged,
         )
     } else {
         BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
@@ -66,6 +71,8 @@ fun HomeCatalogRowSection(
                 onViewAllClick = onViewAllClick,
                 onPosterClick = onPosterClick,
                 onPosterLongClick = onPosterLongClick,
+                firstItemFocusRequester = firstItemFocusRequester,
+                onFirstItemFocusChanged = onFirstItemFocusChanged,
             )
         }
     }
@@ -82,6 +89,8 @@ private fun HomeCatalogRowSectionContent(
     onViewAllClick: (() -> Unit)?,
     onPosterClick: ((MetaPreview) -> Unit)?,
     onPosterLongClick: ((MetaPreview) -> Unit)?,
+    firstItemFocusRequester: FocusRequester?,
+    onFirstItemFocusChanged: ((Boolean) -> Unit)?,
 ) {
     val posterCardStyle = rememberPosterCardStyleUiState()
     val rowState = rememberLazyListState()
@@ -112,7 +121,7 @@ private fun HomeCatalogRowSectionContent(
         }
     }
 
-    NuvioShelfSection(
+    NuvioShelfSectionIndexed(
         title = section.title,
         entries = entries,
         modifier = modifier,
@@ -123,7 +132,7 @@ private fun HomeCatalogRowSectionContent(
         viewAllPillSize = NuvioViewAllPillSize.Compact,
         key = { item -> item.stableKey() },
         state = rowState,
-    ) { item ->
+    ) { index, item ->
         val itemOnClick = remember(onPosterClick, item) { onPosterClick?.let { cb -> { cb(item) } } }
         val itemOnLongClick = remember(onPosterLongClick, item) { onPosterLongClick?.let { cb -> { cb(item) } } }
         HomePosterCard(
@@ -137,6 +146,8 @@ private fun HomeCatalogRowSectionContent(
             onClick = itemOnClick,
             onLongClick = itemOnLongClick,
             focusId = "shelf:${section.key}:${item.stableKey()}",
+            cardFocusRequester = if (index == 0) firstItemFocusRequester else null,
+            onCardFocusChanged = if (index == 0) onFirstItemFocusChanged else null,
         )
     }
 }

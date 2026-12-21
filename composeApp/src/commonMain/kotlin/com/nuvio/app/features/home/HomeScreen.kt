@@ -11,27 +11,37 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.AppScreenTab
 import com.nuvio.app.isDesktop
+import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.network.NetworkCondition
 import com.nuvio.app.core.network.NetworkStatusRepository
+import com.nuvio.app.core.ui.ComposePopupFocus
+import com.nuvio.app.core.ui.ContentEntry
+import com.nuvio.app.core.ui.FocusPresence
 import com.nuvio.app.core.ui.LocalNuvioBottomNavigationOverlayPadding
 import com.nuvio.app.core.ui.LocalNuvioNavBarScrollState
+import com.nuvio.app.core.ui.LocalScreenActive
 import com.nuvio.app.core.ui.LocalVerticalBarPadding
+import com.nuvio.app.core.ui.TopBarFocus
 import com.nuvio.app.core.ui.nuvioHorizontalScrollBleed
 import com.nuvio.app.core.ui.ScreenActivityEffect
 import com.nuvio.app.core.ui.NuvioScreen
@@ -1057,6 +1067,51 @@ fun HomeScreen(
         } else {
             topChromePadding
         }
+        val screenActive = LocalScreenActive.current
+        val isNavigationActive by ControllerManager.isNavigationActive.collectAsState()
+        val homeHeroEntryRequester = remember { FocusRequester() }
+        val firstShelfEntryRequester = remember { FocusRequester() }
+        val firstShelfEntryKey = remember { Any() }
+        val hasHeroEntry = showHeroSlot && !showHeroSkeleton && homeUiState.heroItems.isNotEmpty()
+        val firstCatalogSectionKey = remember(keyedEnabledHomeItems, sectionsMap) {
+            keyedEnabledHomeItems.firstNotNullOfOrNull { keyedItem ->
+                val settingsItem = keyedItem.value
+                if (settingsItem.isCollection) null
+                else sectionsMap[settingsItem.key]?.takeIf { it.items.isNotEmpty() }?.let { keyedItem.lazyKey }
+            }
+        }
+        val registerFirstShelfAsPrimary = !hasHeroEntry && !isInitialHomeContentLoading && firstCatalogSectionKey != null
+        DisposableEffect(firstShelfEntryKey, firstShelfEntryRequester, registerFirstShelfAsPrimary, screenActive) {
+            if (screenActive && registerFirstShelfAsPrimary) {
+                ContentEntry.register(firstShelfEntryKey, firstShelfEntryRequester, priority = 1)
+            } else {
+                ContentEntry.unregister(firstShelfEntryKey)
+            }
+            onDispose { ContentEntry.unregister(firstShelfEntryKey) }
+        }
+
+        // One-shot post-load focus seed once home skeletons resolve into real rows/hero on TV.
+        var hasSeededHomeFocus by remember(activeProfileId) { mutableStateOf(false) }
+        val hasInteractiveHomeContent = !isInitialHomeContentLoading &&
+            (hasHeroEntry || hasRenderableHomeRows || hasContinueWatchingRows)
+        LaunchedEffect(hasInteractiveHomeContent, screenActive, isNavigationActive) {
+            if (!screenActive || !isNavigationActive || !hasInteractiveHomeContent) return@LaunchedEffect
+            if (hasSeededHomeFocus) return@LaunchedEffect
+            if (TopBarFocus.hasFocus || ComposePopupFocus.active != null || FocusPresence.hasAnyFocus) {
+                if (FocusPresence.hasAnyFocus && !TopBarFocus.hasFocus) {
+                    hasSeededHomeFocus = true
+                }
+                return@LaunchedEffect
+            }
+            repeat(6) {
+                withFrameNanos { }
+                if (TopBarFocus.hasFocus || ComposePopupFocus.active != null) return@LaunchedEffect
+                if (ContentEntry.request()) {
+                    hasSeededHomeFocus = true
+                    return@LaunchedEffect
+                }
+            }
+        }
 
         NuvioScreen(
             modifier = Modifier.fillMaxSize().then(heroStretchModifier),
@@ -1092,6 +1147,7 @@ fun HomeScreen(
                                 showImdbRating = homeHeroState.showImdbRating,
                                 showMdbListRatings = homeHeroState.showMdbListRatings,
                                 onItemClick = onPosterClick,
+                                primaryFocusRequester = homeHeroEntryRequester,
                             )
 
                             else -> HomeHeroReservedSpace(
@@ -1272,6 +1328,7 @@ fun HomeScreen(
                                             null
                                         }
                                     }
+                                    val isFirstCatalogRow = keyedSettingsItem.lazyKey == firstCatalogSectionKey
                                     HomeCatalogRowSection(
                                         section = section,
                                         entries = if (isDesktop) {
@@ -1288,6 +1345,12 @@ fun HomeScreen(
                                         fullyWatchedSeriesKeys = fullyWatchedSeriesKeys,
                                         onPosterClick = onPosterClick,
                                         onPosterLongClick = onPosterLongClick,
+                                        firstItemFocusRequester = if (isFirstCatalogRow) firstShelfEntryRequester else null,
+                                        onFirstItemFocusChanged = if (isFirstCatalogRow) { focused ->
+                                            ContentEntry.updateHasFocus(firstShelfEntryKey, focused)
+                                        } else {
+                                            null
+                                        },
                                     )
                                 }
                             }

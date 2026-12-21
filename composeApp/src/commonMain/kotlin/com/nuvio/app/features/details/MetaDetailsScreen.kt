@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
@@ -51,12 +52,17 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
+import com.nuvio.app.core.ui.ComposePopupFocus
 import com.nuvio.app.core.ui.ContentEntry
 import com.nuvio.app.core.ui.FocusPresence
 import com.nuvio.app.core.ui.LocalScreenActive
 import com.nuvio.app.core.ui.nuvioContentEntry
+import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.isAndroidTv
 import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.controller.RegisterControllerVerticalScroll
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.runtime.withFrameNanos
@@ -1093,26 +1099,46 @@ fun MetaDetailsScreen(
                 val listState = rememberLazyListState()
                 val detailContentRequester = remember(meta.id) { FocusRequester() }
                 val detailPrimaryFocusRequester = remember(meta.id) { FocusRequester() }
+                val detailPrimaryEntryKey = remember(meta.id) { Any() }
                 var primaryActionsAttached by remember(meta.id) { mutableStateOf(false) }
+                var primaryActionsHasFocus by remember(meta.id) { mutableStateOf(false) }
                 val heroBackDownTarget = if (primaryActionsAttached) {
                     detailPrimaryFocusRequester
                 } else {
                     detailContentRequester
                 }
                 val screenActive = LocalScreenActive.current
+                val isNavigationActive by ControllerManager.isNavigationActive.collectAsState()
                 val scrollViewportModifier = RegisterControllerVerticalScroll(lazyListState = listState)
-                var hasSeededMetaFocus by remember(meta.id) { mutableStateOf(false) }
-                LaunchedEffect(meta.id, screenActive) {
-                    if (!screenActive || !ControllerManager.isNavigationActive.value) return@LaunchedEffect
-                    if (hasSeededMetaFocus && FocusPresence.hasAnyFocus) return@LaunchedEffect
-                    hasSeededMetaFocus = true
-                    repeat(8) {
-                        withFrameNanos { }
-                        val focused = runCatching { detailPrimaryFocusRequester.requestFocus() }.isSuccess &&
-                            FocusPresence.hasAnyFocus
-                        if (focused) return@LaunchedEffect
+                DisposableEffect(detailPrimaryEntryKey, detailPrimaryFocusRequester, primaryActionsAttached, screenActive) {
+                    if (screenActive && primaryActionsAttached) {
+                        ContentEntry.register(detailPrimaryEntryKey, detailPrimaryFocusRequester, priority = 1)
+                    } else {
+                        ContentEntry.unregister(detailPrimaryEntryKey)
                     }
-                    ContentEntry.request()
+                    onDispose { ContentEntry.unregister(detailPrimaryEntryKey) }
+                }
+                var hasSeededMetaFocus by remember(meta.id) { mutableStateOf(false) }
+                LaunchedEffect(meta.id, screenActive, primaryActionsAttached, isPrimaryPlayEnabled, isNavigationActive) {
+                    if (!screenActive || !isNavigationActive) return@LaunchedEffect
+                    if (ComposePopupFocus.active != null) return@LaunchedEffect
+                    if (hasSeededMetaFocus && FocusPresence.hasAnyFocus && (primaryActionsHasFocus || listState.firstVisibleItemIndex > 0)) {
+                        return@LaunchedEffect
+                    }
+                    if (primaryActionsAttached) {
+                        repeat(8) {
+                            withFrameNanos { }
+                            if (ComposePopupFocus.active != null) return@LaunchedEffect
+                            runCatching { detailPrimaryFocusRequester.requestFocus() }
+                            if (primaryActionsHasFocus) {
+                                hasSeededMetaFocus = true
+                                return@LaunchedEffect
+                            }
+                        }
+                    }
+                    if (!hasSeededMetaFocus && ContentEntry.request()) {
+                        hasSeededMetaFocus = true
+                    }
                 }
                 val heroStretchState = rememberHeroStretchState(listState)
                 val density = LocalDensity.current
@@ -1191,7 +1217,10 @@ fun MetaDetailsScreen(
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                     val colorScheme = MaterialTheme.colorScheme
                     val screenMaxWidth = maxWidth
-                    val useTabletLayout = !isDesktop && minOf(maxWidth, maxHeight) >= 600.dp
+                    val useTabletLayout = shouldUseTabletDetailLayout(
+                        maxWidth = maxWidth,
+                        maxHeight = maxHeight,
+                    )
                     val isTablet = useTabletLayout || screenMaxWidth >= 720.dp
                     val isSectionEnabled = { key: MetaScreenSectionKey ->
                         metaScreenSettingsUiState.items.any { it.key == key && it.enabled }
@@ -1437,6 +1466,12 @@ fun MetaDetailsScreen(
                                             } else {
                                                 null
                                             },
+                                            primaryFocusRequester = detailPrimaryFocusRequester,
+                                            onPrimaryFocusAttached = { primaryActionsAttached = it },
+                                            onPrimaryFocusChanged = { focused ->
+                                                primaryActionsHasFocus = focused
+                                                ContentEntry.updateHasFocus(detailPrimaryEntryKey, focused)
+                                            },
                                         )
                                     }
                                     configuredMetaSectionItems(
@@ -1575,6 +1610,10 @@ fun MetaDetailsScreen(
                                                             shuffleEnabled = shuffleSettings.enabled,
                                                             primaryFocusRequester = detailPrimaryFocusRequester,
                                                             onPrimaryFocusAttached = { primaryActionsAttached = it },
+                                                            onPrimaryFocusChanged = { focused ->
+                                                                primaryActionsHasFocus = focused
+                                                                ContentEntry.updateHasFocus(detailPrimaryEntryKey, focused)
+                                                            },
                                                             onPlayClick = onPrimaryPlayClick,
                                                             onPlayLongClick = if (showManualPlayOption) onPrimaryPlayLongClick else null,
                                                             onShuffleClick = onShuffleClick,
@@ -1658,6 +1697,10 @@ fun MetaDetailsScreen(
                                         isFavorite = isFavorite,
                                         primaryActionFocusRequester = detailPrimaryFocusRequester,
                                         onPrimaryActionFocusAttached = { primaryActionsAttached = it },
+                                        onPrimaryActionFocusChanged = { focused ->
+                                            primaryActionsHasFocus = focused
+                                            ContentEntry.updateHasFocus(detailPrimaryEntryKey, focused)
+                                        },
                                         onShuffleClick = if (showShuffleButton) ({
                                             if (shuffleSettings.enabled) saveShuffle(shuffleSettings.copy(enabled = false)) else showShuffle = true
                                         }) else null,
@@ -1849,7 +1892,7 @@ fun MetaDetailsScreen(
                                 },
                                 onBack = onBackFromDetails,
                                 onToggleSaved = toggleSaved,
-                                contentFocusRequester = detailContentRequester,
+                                contentFocusRequester = heroBackDownTarget,
                                 modifier = Modifier.zIndex(2f),
                             )
                         }
@@ -2461,6 +2504,7 @@ private fun LazyListScope.configuredMetaSectionItems(
     isFavorite: Boolean = false,
     primaryActionFocusRequester: FocusRequester? = null,
     onPrimaryActionFocusAttached: ((Boolean) -> Unit)? = null,
+    onPrimaryActionFocusChanged: ((Boolean) -> Unit)? = null,
     onPrimaryPlayClick: () -> Unit,
     onShuffleClick: (() -> Unit)?,
     shuffleEnabled: Boolean,
@@ -2551,6 +2595,7 @@ private fun LazyListScope.configuredMetaSectionItems(
                     isFavorite = isFavorite,
                     primaryActionFocusRequester = primaryActionFocusRequester,
                     onPrimaryActionFocusAttached = onPrimaryActionFocusAttached,
+                    onPrimaryActionFocusChanged = onPrimaryActionFocusChanged,
                     onPrimaryPlayClick = onPrimaryPlayClick,
                     onShuffleClick = onShuffleClick,
                     shuffleEnabled = shuffleEnabled,
@@ -2785,6 +2830,7 @@ private fun ConfiguredMetaSections(
     isFavorite: Boolean = false,
     primaryActionFocusRequester: FocusRequester? = null,
     onPrimaryActionFocusAttached: ((Boolean) -> Unit)? = null,
+    onPrimaryActionFocusChanged: ((Boolean) -> Unit)? = null,
     onPrimaryPlayClick: () -> Unit,
     onShuffleClick: (() -> Unit)?,
     shuffleEnabled: Boolean,
@@ -2860,6 +2906,7 @@ private fun ConfiguredMetaSections(
                     shuffleEnabled = shuffleEnabled,
                     primaryFocusRequester = primaryActionFocusRequester,
                     onPrimaryFocusAttached = onPrimaryActionFocusAttached,
+                    onPrimaryFocusChanged = onPrimaryActionFocusChanged,
                     onPlayClick = onPrimaryPlayClick,
                     onPlayLongClick = if (showManualPlayOption) onPrimaryPlayLongClick else null,
                     onShuffleClick = onShuffleClick,
@@ -3050,6 +3097,7 @@ private fun TabbedSectionGroup(
                         )
                     }
 
+                    val tabShape = RoundedCornerShape(8.dp)
                     Text(
                         text = title,
                         style = headerStyle,
@@ -3060,10 +3108,13 @@ private fun TabbedSectionGroup(
                         },
                         maxLines = 1,
                         modifier = Modifier
+                            .clip(tabShape)
+                            .nuvioFocusBorder(tabShape, borderWidth = 2.dp)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
-                            ) { selectedIndex = index },
+                            ) { selectedIndex = index }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
             }
@@ -3084,6 +3135,17 @@ private val tabletHeroSectionKeys = setOf(
     MetaScreenSectionKey.ACTIONS,
     MetaScreenSectionKey.OVERVIEW,
 )
+
+internal fun shouldUseTabletDetailLayout(
+    maxWidth: Dp,
+    maxHeight: Dp,
+    isDesktopPlatform: Boolean = isDesktop,
+    isAndroidTvPlatform: Boolean = isAndroidTv,
+): Boolean = !isDesktopPlatform && (
+    minOf(maxWidth, maxHeight) >= 600.dp ||
+        isAndroidTvPlatform ||
+        (maxWidth >= 720.dp && maxHeight >= 480.dp)
+    )
 
 private fun detailTabletContentMaxWidth(maxWidth: Dp, isTablet: Boolean): Dp =
     if (!isTablet) {
