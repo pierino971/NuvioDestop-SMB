@@ -26,6 +26,7 @@ fun HomePosterCard(
     focusId: String? = null,
     cardFocusRequester: FocusRequester? = null,
     onCardFocusChanged: ((Boolean) -> Unit)? = null,
+    registerAsPrimaryContentEntry: Boolean = false,
 ) {
     val posterCardStyle = rememberPosterCardStyleUiState()
     val isLandscapeMode = useLandscapeBackdropMode || posterCardStyle.catalogLandscapeModeEnabled
@@ -78,6 +79,7 @@ fun HomePosterCard(
             focusId = focusId,
             cardFocusRequester = cardFocusRequester,
             onCardFocusChanged = onCardFocusChanged,
+            registerAsPrimaryContentEntry = registerAsPrimaryContentEntry,
         )
     }
 }

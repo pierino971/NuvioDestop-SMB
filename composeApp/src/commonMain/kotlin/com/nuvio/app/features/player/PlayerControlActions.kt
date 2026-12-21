@@ -48,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
@@ -143,6 +144,7 @@ internal fun PlayerControlActions(
     onSubmitIntroClick: (() -> Unit)?,
     onStopClick: (() -> Unit)? = null,
     stopFocusRequester: FocusRequester? = null,
+    onStopFocusChanged: ((Boolean) -> Unit)? = null,
     onInteraction: () -> Unit,
 ) {
     val actions = playerControlActions(
@@ -193,8 +195,22 @@ internal fun PlayerControlActions(
                         icon = action.icon,
                         painter = action.painter,
                         iconSize = action.iconSize,
-                        modifier = if (index == 0 && onStopClick != null && stopFocusRequester != null) {
-                            Modifier.focusRequester(stopFocusRequester)
+                        modifier = if (index == 0 && onStopClick != null) {
+                            Modifier
+                                .then(
+                                    if (onStopFocusChanged != null) {
+                                        Modifier.onFocusChanged { onStopFocusChanged(it.isFocused) }
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .then(
+                                    if (stopFocusRequester != null) {
+                                        Modifier.focusRequester(stopFocusRequester)
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                         } else {
                             Modifier
                         },

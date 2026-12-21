@@ -104,6 +104,7 @@ internal fun PlayerScreenContent(args: PlayerScreenArgs) {
             handler = { command -> runtime.handlePlayerControllerCommand(command) },
             isControlsOrModalOpen = {
                 runtime.controlsVisible ||
+                    runtime.lockedOverlayVisible ||
                     runtime.isPanelOpen ||
                     runtime.showChaptersPanel ||
                     runtime.showSwitchEngineConfirm ||

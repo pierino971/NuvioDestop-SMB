@@ -9,6 +9,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,7 +59,9 @@ import com.nuvio.app.isDesktop
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,15 +94,20 @@ internal fun PlayerSidePanel(
     val slideDirection = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
     val panelFocusRequester = remember { FocusRequester() }
     var panelHasFocus by remember { mutableStateOf(false) }
+    val inputModeManager = LocalInputModeManager.current
+    val controllerNavActive = com.nuvio.app.controller.rememberIsControllerNavigationActive()
 
     PlatformBackHandler(enabled = visible, onBack = onDismiss)
 
-    LaunchedEffect(visible) {
+    LaunchedEffect(visible, controllerNavActive) {
         if (!visible) {
             panelHasFocus = false
             return@LaunchedEffect
         }
-        if (isDesktop || !ControllerManager.isNavigationActive.value) return@LaunchedEffect
+        val remoteNavActive = inputModeManager.inputMode == InputMode.Keyboard ||
+            controllerNavActive ||
+            ControllerManager.isNavigationActive.value
+        if (isDesktop || !remoteNavActive) return@LaunchedEffect
         repeat(6) {
             withFrameNanos { }
             runCatching { panelFocusRequester.requestFocus() }
@@ -142,8 +150,13 @@ internal fun PlayerSidePanel(
                     .fillMaxHeight()
                     .onFocusChanged { panelHasFocus = it.hasFocus }
                     .focusRequester(panelFocusRequester)
-                    .focusProperties { canFocus = false }
-                    .focusTarget()
+                    .focusProperties {
+                        canFocus = false
+                        if (!isDesktop && visible) {
+                            onExit = { cancelFocusChange() }
+                        }
+                    }
+                    .focusGroup()
                     .clip(shape)
                     .background(tokens.colors.surfaceElevated)
                     .pointerInput(Unit) {

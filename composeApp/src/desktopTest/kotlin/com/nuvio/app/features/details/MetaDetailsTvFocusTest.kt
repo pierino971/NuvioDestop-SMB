@@ -1271,4 +1271,109 @@ class MetaDetailsTvFocusTest {
         assertFalse(shouldReusePendingOrLoadedSearch(null, "matrix", isLoading = false, hasSections = true))
         assertFalse(shouldReusePendingOrLoadedSearch("matrix", "", isLoading = false, hasSections = true))
     }
+
+    @Test
+    fun tabletDetailHeroWithFullMetadataFitsCompact854x480TvWithoutScrollingActorsIntoView() {
+        var listStateRef: androidx.compose.foundation.lazy.LazyListState? = null
+        val sampleMeta = MetaDetails(
+            id = "tt9990002",
+            type = "movie",
+            name = "Blade Runner 2049: Final Director's Cut",
+            description = "Young Blade Runner K's discovery of a long-buried secret leads him to track down former Blade Runner Rick Deckard, who's been missing for thirty years. ".repeat(3),
+            genres = listOf("Sci-Fi", "Thriller", "Mystery", "Drama"),
+            releaseInfo = "2017",
+            runtime = "164 min",
+            imdbRating = "8.0",
+            ageRating = "R",
+            director = listOf("Denis Villeneuve"),
+        )
+
+        compose.setContent {
+            NuvioTheme {
+                Box(
+                    modifier = Modifier
+                        .size(854.dp, 480.dp)
+                        .nuvioTrackFocusPresence(),
+                ) {
+                    val listState = rememberLazyListState()
+                    listStateRef = listState
+                    val detailPrimaryFocusRequester = remember { FocusRequester() }
+                    val primaryEntryKey = remember { Any() }
+                    var primaryActionsAttached by remember { mutableStateOf(false) }
+
+                    DisposableEffect(primaryEntryKey, primaryActionsAttached) {
+                        if (primaryActionsAttached) {
+                            ContentEntry.register(primaryEntryKey, detailPrimaryFocusRequester, priority = 1)
+                        }
+                        onDispose { ContentEntry.unregister(primaryEntryKey) }
+                    }
+
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nuvioContentEntry(forScrollableContainer = true),
+                    ) {
+                        item(key = "hero") {
+                            TabletDetailHero(
+                                meta = sampleMeta,
+                                showOverview = true,
+                                showOverallRatings = true,
+                                isMdbListActive = false,
+                                horizontalPadding = 32.dp,
+                                viewportHeight = 480.dp,
+                                heroTrailerSourceUrl = null,
+                                heroTrailerReady = false,
+                                heroTrailerMuted = true,
+                                onHeroTrailerMuteToggle = {},
+                                onHeightChanged = {},
+                                actions = {
+                                    DetailActionButtons(
+                                        playLabel = "Play",
+                                        playEnabled = true,
+                                        secondaryActions = listOf(
+                                            DetailSecondaryAction(
+                                                label = "Add to Library",
+                                                icon = Icons.Default.Add,
+                                                onClick = {},
+                                            ),
+                                        ),
+                                        actionsMenuLabel = "More actions",
+                                        isTablet = true,
+                                        primaryFocusRequester = detailPrimaryFocusRequester,
+                                        onPrimaryFocusAttached = { primaryActionsAttached = it },
+                                        onPrimaryFocusChanged = { focused ->
+                                            ContentEntry.updateHasFocus(primaryEntryKey, focused)
+                                        },
+                                        onPlayClick = {},
+                                    )
+                                },
+                            )
+                        }
+                        item(key = "actors") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(220.dp)
+                                    .clickable {},
+                            ) {
+                                Text("Actors Section")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        compose.waitForIdle()
+        compose.runOnIdle { assertTrue(ContentEntry.request()) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Play", useUnmergedTree = false).assertIsFocused()
+        compose.runOnIdle {
+            val state = checkNotNull(listStateRef)
+            assertEquals(0, state.firstVisibleItemIndex)
+            assertEquals(0, state.firstVisibleItemScrollOffset, "Focusing Play at 854x480dp must not trigger BringIntoView scroll")
+            assertFalse(state.layoutInfo.visibleItemsInfo.any { it.key == "actors" })
+        }
+    }
 }

@@ -1071,8 +1071,8 @@ fun HomeScreen(
         val isNavigationActive by ControllerManager.isNavigationActive.collectAsState()
         val homeHeroEntryRequester = remember { FocusRequester() }
         val firstShelfEntryRequester = remember { FocusRequester() }
-        val firstShelfEntryKey = remember { Any() }
         val hasHeroEntry = showHeroSlot && !showHeroSkeleton && homeUiState.heroItems.isNotEmpty()
+        val hasVisibleContinueWatching = continueWatchingPreferences.isVisible && hasContinueWatchingRows
         val firstCatalogSectionKey = remember(keyedEnabledHomeItems, sectionsMap) {
             keyedEnabledHomeItems.firstNotNullOfOrNull { keyedItem ->
                 val settingsItem = keyedItem.value
@@ -1080,15 +1080,10 @@ fun HomeScreen(
                 else sectionsMap[settingsItem.key]?.takeIf { it.items.isNotEmpty() }?.let { keyedItem.lazyKey }
             }
         }
-        val registerFirstShelfAsPrimary = !hasHeroEntry && !isInitialHomeContentLoading && firstCatalogSectionKey != null
-        DisposableEffect(firstShelfEntryKey, firstShelfEntryRequester, registerFirstShelfAsPrimary, screenActive) {
-            if (screenActive && registerFirstShelfAsPrimary) {
-                ContentEntry.register(firstShelfEntryKey, firstShelfEntryRequester, priority = 1)
-            } else {
-                ContentEntry.unregister(firstShelfEntryKey)
-            }
-            onDispose { ContentEntry.unregister(firstShelfEntryKey) }
-        }
+        val registerFirstShelfAsPrimary = !hasHeroEntry &&
+            !isInitialHomeContentLoading &&
+            !hasVisibleContinueWatching &&
+            firstCatalogSectionKey != null
 
         // One-shot post-load focus seed once home skeletons resolve into real rows/hero on TV.
         var hasSeededHomeFocus by remember(activeProfileId) { mutableStateOf(false) }
@@ -1346,11 +1341,7 @@ fun HomeScreen(
                                         onPosterClick = onPosterClick,
                                         onPosterLongClick = onPosterLongClick,
                                         firstItemFocusRequester = if (isFirstCatalogRow) firstShelfEntryRequester else null,
-                                        onFirstItemFocusChanged = if (isFirstCatalogRow) { focused ->
-                                            ContentEntry.updateHasFocus(firstShelfEntryKey, focused)
-                                        } else {
-                                            null
-                                        },
+                                        registerFirstItemAsPrimaryContentEntry = isFirstCatalogRow && registerFirstShelfAsPrimary,
                                     )
                                 }
                             }

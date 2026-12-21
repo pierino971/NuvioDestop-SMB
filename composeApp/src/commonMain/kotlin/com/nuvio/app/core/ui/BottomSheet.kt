@@ -22,6 +22,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,7 +102,12 @@ fun NuvioModalBottomSheet(
             content = {
                 var sheetHasFocus by remember { mutableStateOf(false) }
                 BindSheetPopupFocus(sheetHasFocus = { sheetHasFocus })
-                Column(modifier = Modifier.onFocusChanged { sheetHasFocus = it.hasFocus }, content = content)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { sheetHasFocus = it.hasFocus },
+                    content = content,
+                )
             },
         )
     } else {
@@ -152,12 +158,13 @@ private fun BindSheetPopupFocus(
     // Capture LocalFocusManager *inside* the ModalBottomSheet / Dialog composition so Android TV
     // routes D-pad focus and seeds initial focus inside the sheet window instead of behind it.
     val sheetFocusManager = LocalFocusManager.current
+    val isNavigationActive by ControllerManager.isNavigationActive.collectAsState()
     DisposableEffect(sheetFocusManager) {
         ComposePopupFocus.push(sheetFocusManager)
         onDispose { ComposePopupFocus.pop(sheetFocusManager) }
     }
-    LaunchedEffect(sheetFocusManager) {
-        if (!ControllerManager.isNavigationActive.value) return@LaunchedEffect
+    LaunchedEffect(sheetFocusManager, isNavigationActive) {
+        if (!isNavigationActive) return@LaunchedEffect
         delay(160)
         // On Desktop, sheets made of action rows are driven by the spatial engine; on Android
         // (and form sheets like SmbSignInSheet / AppBrandingSheet), seed Compose focus directly.

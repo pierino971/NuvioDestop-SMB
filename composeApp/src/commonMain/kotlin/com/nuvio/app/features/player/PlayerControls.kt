@@ -205,6 +205,8 @@ internal fun PlayerControlsShell(
     val playPauseFocusRequester = remember { FocusRequester() }
     val stopFocusRequester = remember { FocusRequester() }
     var playPauseFocused by remember { mutableStateOf(false) }
+    var stopFocused by remember { mutableStateOf(false) }
+    var skipNextPauseSeed by remember { mutableStateOf(false) }
     var previousShouldPlay by remember { mutableStateOf(shouldPlay) }
     var previousModalOpen by remember { mutableStateOf(isModalOpen) }
     var focusSeedTrigger by remember { mutableStateOf(0) }
@@ -216,7 +218,13 @@ internal fun PlayerControlsShell(
         val modalClosed = previousModalOpen && !isModalOpen
         previousShouldPlay = shouldPlay
         previousModalOpen = isModalOpen
-        if (showPlaybackControls && !isModalOpen && (pausedNow || modalClosed)) {
+        val shouldSeedForPause = pausedNow && !skipNextPauseSeed && !playPauseFocused && !stopFocused
+        if (pausedNow) {
+            skipNextPauseSeed = false
+        }
+        // Only re-seed Play/Pause on pause if it wasn't triggered from Play/Pause itself and focus
+        // is not already on Play/Pause or Stop (so Pause -> immediate Down to Stop is never yanked).
+        if (showPlaybackControls && !isModalOpen && (shouldSeedForPause || modalClosed)) {
             focusSeedTrigger += 1
         }
     }
@@ -226,8 +234,10 @@ internal fun PlayerControlsShell(
             controllerNavActive ||
             ControllerManager.isNavigationActive.value
         if (showPlaybackControls && !isModalOpen && !isDesktop && remoteNavActive) {
-            repeat(4) {
+            if (playPauseFocused) return@LaunchedEffect
+            repeat(6) {
                 withFrameNanos { }
+                if (playPauseFocused) return@LaunchedEffect
                 runCatching { playPauseFocusRequester.requestFocus() }
                 if (playPauseFocused) return@LaunchedEffect
             }
@@ -349,6 +359,9 @@ internal fun PlayerControlsShell(
                             onSeekForward()
                         },
                         onTogglePlayback = {
+                            if (playPauseFocused && shouldPlay) {
+                                skipNextPauseSeed = true
+                            }
                             if (!useLegacyLayout) onInteraction()
                             onTogglePlayback()
                         },
@@ -372,6 +385,7 @@ internal fun PlayerControlsShell(
                     onScrubFinished = onScrubFinished,
                     onStopClick = onBack,
                     stopFocusRequester = stopFocusRequester,
+                    onStopFocusChanged = { stopFocused = it },
                     onResizeModeClick = onResizeModeClick,
                     onSpeedClick = onSpeedClick,
                     onSubtitleClick = onSubtitleClick,
@@ -439,6 +453,7 @@ internal fun PlayerControlsShell(
                         onSubmitIntroClick = onSubmitIntroClick,
                         onStopClick = onBack,
                         stopFocusRequester = stopFocusRequester,
+                        onStopFocusChanged = { stopFocused = it },
                         onInteraction = onInteraction,
                     )
                 }
@@ -792,6 +807,7 @@ private fun ProgressControls(
     onScrubFinished: (Long) -> Unit,
     onStopClick: () -> Unit,
     stopFocusRequester: FocusRequester? = null,
+    onStopFocusChanged: ((Boolean) -> Unit)? = null,
     onResizeModeClick: () -> Unit,
     onSpeedClick: () -> Unit,
     onSubtitleClick: () -> Unit,
@@ -844,11 +860,21 @@ private fun ProgressControls(
                         label = stringResource(Res.string.compose_player_stop),
                         icon = Icons.Rounded.Stop,
                         onClick = onStopClick,
-                        modifier = if (stopFocusRequester != null) {
-                            Modifier.focusRequester(stopFocusRequester)
-                        } else {
-                            Modifier
-                        },
+                        modifier = Modifier
+                            .then(
+                                if (onStopFocusChanged != null) {
+                                    Modifier.onFocusChanged { onStopFocusChanged(it.isFocused) }
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .then(
+                                if (stopFocusRequester != null) {
+                                    Modifier.focusRequester(stopFocusRequester)
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     )
                     PlayerActionPillButton(
                         label = stringResource(resizeMode.labelRes),

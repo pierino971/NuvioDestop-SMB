@@ -1,5 +1,6 @@
 package com.nuvio.app.core.ui.jelly
 
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -127,7 +129,29 @@ internal fun JellyTabTargets(
     val inputModeManager = LocalInputModeManager.current
     val composeOwnsTopNav = !isDesktop && screenActive
     val directTopBarSwitch = composeOwnsTopNav && isTopBar
-    Row(modifier.padding(horizontal = 4.dp).selectableGroup()) {
+    Row(
+        modifier
+            .padding(horizontal = 4.dp)
+            .then(
+                if (directTopBarSwitch) {
+                    Modifier
+                        .focusProperties {
+                            onExit = {
+                                if (requestedFocusDirection == FocusDirection.Down) {
+                                    // Uses ContentEntry.request() so priority-1 -> priority-0 fallback
+                                    // runs inside runCatching and an unattached/unfocusable requester
+                                    // can never crash or strand focus in the Top Bar.
+                                    ContentEntry.request()
+                                }
+                            }
+                        }
+                        .focusGroup()
+                } else {
+                    Modifier
+                },
+            )
+            .selectableGroup(),
+    ) {
         items.forEachIndexed { index, item ->
             val visualIndex = visualNavIndex(index, items.size, isRtl)
             val onClick = {
@@ -170,7 +194,6 @@ internal fun JellyTabTargets(
                             if (visualIndex == items.lastIndex) right = FocusRequester.Cancel
                             if (isTopBar) {
                                 up = FocusRequester.Cancel
-                                down = ContentEntry.requester
                             }
                         }
                     }

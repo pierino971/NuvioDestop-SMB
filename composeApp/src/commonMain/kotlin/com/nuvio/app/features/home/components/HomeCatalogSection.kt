@@ -44,6 +44,7 @@ fun HomeCatalogRowSection(
     onPosterLongClick: ((MetaPreview) -> Unit)? = null,
     firstItemFocusRequester: FocusRequester? = null,
     onFirstItemFocusChanged: ((Boolean) -> Unit)? = null,
+    registerFirstItemAsPrimaryContentEntry: Boolean = false,
 ) {
     if (sectionPadding != null) {
         HomeCatalogRowSectionContent(
@@ -58,6 +59,7 @@ fun HomeCatalogRowSection(
             onPosterLongClick = onPosterLongClick,
             firstItemFocusRequester = firstItemFocusRequester,
             onFirstItemFocusChanged = onFirstItemFocusChanged,
+            registerFirstItemAsPrimaryContentEntry = registerFirstItemAsPrimaryContentEntry,
         )
     } else {
         BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
@@ -73,6 +75,7 @@ fun HomeCatalogRowSection(
                 onPosterLongClick = onPosterLongClick,
                 firstItemFocusRequester = firstItemFocusRequester,
                 onFirstItemFocusChanged = onFirstItemFocusChanged,
+                registerFirstItemAsPrimaryContentEntry = registerFirstItemAsPrimaryContentEntry,
             )
         }
     }
@@ -91,6 +94,7 @@ private fun HomeCatalogRowSectionContent(
     onPosterLongClick: ((MetaPreview) -> Unit)?,
     firstItemFocusRequester: FocusRequester?,
     onFirstItemFocusChanged: ((Boolean) -> Unit)?,
+    registerFirstItemAsPrimaryContentEntry: Boolean,
 ) {
     val posterCardStyle = rememberPosterCardStyleUiState()
     val rowState = rememberLazyListState()
@@ -148,6 +152,7 @@ private fun HomeCatalogRowSectionContent(
             focusId = "shelf:${section.key}:${item.stableKey()}",
             cardFocusRequester = if (index == 0) firstItemFocusRequester else null,
             onCardFocusChanged = if (index == 0) onFirstItemFocusChanged else null,
+            registerAsPrimaryContentEntry = index == 0 && registerFirstItemAsPrimaryContentEntry,
         )
     }
 }

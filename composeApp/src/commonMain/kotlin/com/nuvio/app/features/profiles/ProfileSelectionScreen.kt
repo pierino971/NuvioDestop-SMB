@@ -273,7 +273,7 @@ fun ProfileSelectionScreen(
                                         },
                                         modifier = if (isEntryProfile) {
                                             Modifier
-                                                .onFocusChanged { entryProfileFocused = it.isFocused }
+                                                .onFocusChanged { entryProfileFocused = it.hasFocus }
                                                 .nuvioPrimaryContentEntry(entryProfileFocusRequester, priority = 1)
                                         } else {
                                             Modifier
@@ -318,7 +318,7 @@ fun ProfileSelectionScreen(
                                                 },
                                                 modifier = if (isEntryProfile) {
                                                     Modifier
-                                                        .onFocusChanged { entryProfileFocused = it.isFocused }
+                                                        .onFocusChanged { entryProfileFocused = it.hasFocus }
                                                         .nuvioPrimaryContentEntry(entryProfileFocusRequester, priority = 1)
                                                 } else {
                                                     Modifier
@@ -388,8 +388,10 @@ fun ProfileSelectionScreen(
                     .padding(LocalVerticalBarPadding.current)
                     .padding(start = 16.dp, top = statusBarTop + 8.dp)
                     .focusProperties {
-                        down = entryProfileFocusRequester
-                        right = entryProfileFocusRequester
+                        if (entryProfileIndex != null) {
+                            down = entryProfileFocusRequester
+                            right = entryProfileFocusRequester
+                        }
                     },
             )
         }

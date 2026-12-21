@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.HorizontalDivider
@@ -41,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.runtime.getValue
@@ -53,6 +56,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -1105,6 +1109,17 @@ internal fun TabletSettingsScreen(
             val tabletScreenActive = LocalScreenActive.current
             var headerBackFocused by remember(page) { mutableStateOf(false) }
             var rightPaneHasFocus by remember(page) { mutableStateOf(false) }
+            val subPageItemRequesters = remember(page) { mutableMapOf<Int, FocusRequester>() }
+            fun requestSubPageFirstSetting(): Boolean {
+                for (index in subPageItemRequesters.keys.sorted()) {
+                    val requester = subPageItemRequesters[index] ?: continue
+                    val ok = runCatching { requester.requestFocus() }.isSuccess
+                    if (ok && rightPaneHasFocus && !headerBackFocused) {
+                        return true
+                    }
+                }
+                return false
+            }
             LaunchedEffect(page, tabletScreenActive) {
                 if (page == SettingsPage.Root || !tabletScreenActive) return@LaunchedEffect
                 if (TopBarFocus.hasFocus || ComposePopupFocus.active != null) return@LaunchedEffect
@@ -1112,9 +1127,10 @@ internal fun TabletSettingsScreen(
                 repeat(6) {
                     withFrameNanos { }
                     if (TopBarFocus.hasFocus || ComposePopupFocus.active != null) return@LaunchedEffect
+                    if (requestSubPageFirstSetting()) return@LaunchedEffect
                     runCatching { rightPaneRequester.requestFocus() }
                     if (headerBackFocused) {
-                        // Skip TabletPageHeader's Back button so sub-pages start on the first real setting.
+                        // Fallback if the first real setting was not yet registered in subPageItemRequesters.
                         if (!tabletFocusManager.moveFocus(FocusDirection.Down)) {
                             tabletFocusManager.moveFocus(FocusDirection.Next)
                         }
@@ -1122,13 +1138,33 @@ internal fun TabletSettingsScreen(
                     if (rightPaneHasFocus && !headerBackFocused) return@LaunchedEffect
                 }
             }
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onFocusChanged { rightPaneHasFocus = it.hasFocus }
+                    .nuvioContentEntry(entryRequester = rightPaneRequester),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .focusProperties {
+                            onEnter = {
+                                if (page != SettingsPage.Root &&
+                                    (requestedFocusDirection == FocusDirection.Down ||
+                                        requestedFocusDirection == FocusDirection.Right ||
+                                        requestedFocusDirection == FocusDirection.Enter)
+                                ) {
+                                    requestSubPageFirstSetting()
+                                }
+                            }
+                        }
+                        .focusGroup(),
+                ) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .onFocusChanged { rightPaneHasFocus = it.hasFocus }
-                        .nuvioContentEntry(entryRequester = rightPaneRequester, forScrollableContainer = true)
+                        .focusProperties { canFocus = false }
                         .then(scrollViewportModifier)
                         .nestedScroll(rootSearchRevealConnection)
                         .nuvioDesktopDragScroll(listState, Orientation.Vertical),
@@ -1159,6 +1195,15 @@ internal fun TabletSettingsScreen(
                             )
                         }
                     }
+                    val contentScope: LazyListScope = if (page != SettingsPage.Root) {
+                        SubPageEntryLazyListScope(
+                            delegate = this,
+                            itemRequesters = subPageItemRequesters,
+                        )
+                    } else {
+                        this
+                    }
+                    with(contentScope) {
                     when (page) {
                         SettingsPage.Root -> {
                             settingsSearchRootContent(
@@ -1347,6 +1392,8 @@ internal fun TabletSettingsScreen(
                             onCommentsEnabledChange = TraktCommentsSettings::setEnabled,
                         )
                     }
+                    }
+                }
                 }
                 if (isDesktop) {
                     NuvioDesktopVerticalScrollbar(
@@ -1359,5 +1406,73 @@ internal fun TabletSettingsScreen(
                 }
             }
         }
+    }
+}
+
+private class SubPageEntryLazyListScope(
+    private val delegate: LazyListScope,
+    private val itemRequesters: MutableMap<Int, FocusRequester>,
+) : LazyListScope by delegate {
+    private var nextSlotIndex = 0
+
+    override fun item(
+        key: Any?,
+        contentType: Any?,
+        content: @Composable LazyItemScope.() -> Unit,
+    ) {
+        val slotIndex = nextSlotIndex++
+        val requesters = itemRequesters
+        delegate.item(key = key, contentType = contentType) {
+            SubPageEntrySlot(
+                slotIndex = slotIndex,
+                itemRequesters = requesters,
+            ) {
+                content()
+            }
+        }
+    }
+
+    override fun items(
+        count: Int,
+        key: ((index: Int) -> Any)?,
+        contentType: (index: Int) -> Any?,
+        itemContent: @Composable LazyItemScope.(index: Int) -> Unit,
+    ) {
+        val baseSlot = nextSlotIndex
+        nextSlotIndex += count
+        val requesters = itemRequesters
+        delegate.items(count = count, key = key, contentType = contentType) { index ->
+            SubPageEntrySlot(
+                slotIndex = baseSlot + index,
+                itemRequesters = requesters,
+            ) {
+                itemContent(index)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubPageEntrySlot(
+    slotIndex: Int,
+    itemRequesters: MutableMap<Int, FocusRequester>,
+    content: @Composable () -> Unit,
+) {
+    val requester = remember { FocusRequester() }
+    DisposableEffect(slotIndex, requester, itemRequesters) {
+        itemRequesters[slotIndex] = requester
+        onDispose {
+            if (itemRequesters[slotIndex] === requester) {
+                itemRequesters.remove(slotIndex)
+            }
+        }
+    }
+    Box(
+        modifier = Modifier
+            .focusRequester(requester)
+            .focusProperties { canFocus = false }
+            .focusTarget(),
+    ) {
+        content()
     }
 }

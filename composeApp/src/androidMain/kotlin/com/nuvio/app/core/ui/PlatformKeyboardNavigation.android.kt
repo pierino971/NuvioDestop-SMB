@@ -118,6 +118,7 @@ internal object AndroidTvNavigationBridge {
             if (gates.isNotEmpty()) {
                 gates.forEach { it.lockAndHideIme() }
             } else {
+                setImeEditingGateActive(false)
                 val activity = boundActivityRef?.get()
                 hideAndroidSoftInput(activity?.currentFocus ?: activity?.window?.decorView)
             }

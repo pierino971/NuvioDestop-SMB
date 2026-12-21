@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,12 +75,13 @@ fun DialogSurface(
     ) {
         val dialogFocusManager = LocalFocusManager.current
         var dialogHasFocus by remember { mutableStateOf(false) }
+        val isNavigationActive by ControllerManager.isNavigationActive.collectAsState()
         DisposableEffect(dialogFocusManager) {
             ComposePopupFocus.push(dialogFocusManager)
             onDispose { ComposePopupFocus.pop(dialogFocusManager) }
         }
-        LaunchedEffect(dialogFocusManager) {
-            if (!ControllerManager.isNavigationActive.value) return@LaunchedEffect
+        LaunchedEffect(dialogFocusManager, isNavigationActive) {
+            if (!isNavigationActive) return@LaunchedEffect
             delay(120)
             repeat(6) {
                 if (dialogHasFocus) return@LaunchedEffect

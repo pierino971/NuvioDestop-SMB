@@ -1119,10 +1119,16 @@ fun MetaDetailsScreen(
                     onDispose { ContentEntry.unregister(detailPrimaryEntryKey) }
                 }
                 var hasSeededMetaFocus by remember(meta.id) { mutableStateOf(false) }
+                var hasSeededEnabledPlay by remember(meta.id) { mutableStateOf(false) }
                 LaunchedEffect(meta.id, screenActive, primaryActionsAttached, isPrimaryPlayEnabled, isNavigationActive) {
                     if (!screenActive || !isNavigationActive) return@LaunchedEffect
                     if (ComposePopupFocus.active != null) return@LaunchedEffect
-                    if (hasSeededMetaFocus && FocusPresence.hasAnyFocus && (primaryActionsHasFocus || listState.firstVisibleItemIndex > 0)) {
+                    // Once Play/primary actions have been seeded for this item and something holds
+                    // focus, never yank focus away if the user moved to Back, Description, or Cast.
+                    // Allow a one-time upgrade onto Play if Play just became enabled while focus
+                    // is still inside the primary actions row.
+                    val upgradeToEnabledPlay = isPrimaryPlayEnabled && !hasSeededEnabledPlay && primaryActionsHasFocus
+                    if (hasSeededMetaFocus && FocusPresence.hasAnyFocus && !upgradeToEnabledPlay) {
                         return@LaunchedEffect
                     }
                     if (primaryActionsAttached) {
@@ -1132,6 +1138,9 @@ fun MetaDetailsScreen(
                             runCatching { detailPrimaryFocusRequester.requestFocus() }
                             if (primaryActionsHasFocus) {
                                 hasSeededMetaFocus = true
+                                if (isPrimaryPlayEnabled) {
+                                    hasSeededEnabledPlay = true
+                                }
                                 return@LaunchedEffect
                             }
                         }

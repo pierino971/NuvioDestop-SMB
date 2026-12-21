@@ -1434,7 +1434,15 @@ internal fun PlayerScreenRuntime.handlePlayerControllerCommand(command: PlayerCo
             true
         }
         PlayerCommand.ToggleChrome -> {
-            controlsVisible = !controlsVisible
+            if (playerControlsLocked) {
+                if (lockedOverlayVisible) {
+                    lockedOverlayVisible = false
+                } else {
+                    revealLockedOverlay()
+                }
+            } else {
+                controlsVisible = !controlsVisible
+            }
             true
         }
         PlayerCommand.Back -> {

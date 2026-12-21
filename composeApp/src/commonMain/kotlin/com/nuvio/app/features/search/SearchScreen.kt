@@ -85,7 +85,6 @@ import com.nuvio.app.features.home.components.homeSectionHorizontalPaddingForWid
 import com.nuvio.app.features.home.components.HomeSkeletonRow
 import com.nuvio.app.core.ui.posterGridColumnCountForCatalogWidth
 import com.nuvio.app.features.home.components.posterGridColumnCountForWidth
-import com.nuvio.app.isDesktop
 import com.nuvio.app.features.watched.WatchedRepository
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -218,8 +217,14 @@ fun SearchScreen(
         if (!isDesktop && !isNavigationActive) return@LaunchedEffect
         if (ComposePopupFocus.active != null) return@LaunchedEffect
 
-        firstResultFocused = false
-        repeat(6) {
+        if (firstResultFocused) {
+            pendingAutoFocusQuery = null
+            return@LaunchedEffect
+        }
+        if (listState.firstVisibleItemIndex > 0) {
+            listState.scrollToItem(0)
+        }
+        repeat(10) {
             withFrameNanos { }
             if (ComposePopupFocus.active != null || isKeyboardActive) return@LaunchedEffect
             runCatching { firstResultFocusRequester.requestFocus() }
@@ -422,7 +427,7 @@ fun SearchScreen(
                                     },
                                 )
                                 .onFocusChanged {
-                                    isSearchFocused = it.isFocused
+                                    isSearchFocused = it.hasFocus
                                     if (isDesktop && query.isNotBlank()) focusRequester.captureFocus()
                                 },
                             trailingContent = if (query.isNotBlank()) {
@@ -458,7 +463,12 @@ fun SearchScreen(
                             val normalized = recentQuery.trim()
                             query = recentQuery
                             if (normalized.isNotBlank()) {
+                                lastRequestedQuery = normalized
                                 pendingAutoFocusQuery = normalized
+                                SearchRepository.search(
+                                    query = normalized,
+                                    addons = addonsUiState.addons,
+                                )
                             }
                             PlatformVirtualKeyboard.hide()
                         },

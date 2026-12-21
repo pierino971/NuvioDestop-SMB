@@ -726,6 +726,7 @@ fun NuvioPosterCard(
     focusId: String? = null,
     cardFocusRequester: FocusRequester? = null,
     onCardFocusChanged: ((Boolean) -> Unit)? = null,
+    registerAsPrimaryContentEntry: Boolean = false,
 ) {
     val posterCardStyle = rememberPosterCardStyleUiState()
     val tokens = MaterialTheme.nuvio
@@ -762,7 +763,13 @@ fun NuvioPosterCard(
                     },
                 )
                 .then(
-                    if (cardFocusRequester != null) {
+                    if (registerAsPrimaryContentEntry) {
+                        Modifier.nuvioPrimaryContentEntry(
+                            entryRequester = cardFocusRequester,
+                            enabled = true,
+                            priority = 1,
+                        )
+                    } else if (cardFocusRequester != null) {
                         Modifier.focusRequester(cardFocusRequester)
                     } else {
                         Modifier

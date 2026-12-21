@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -27,7 +28,9 @@ import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalInputModeManager
 import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.core.ui.PlatformBackHandler
 import com.nuvio.app.isDesktop
@@ -45,13 +48,18 @@ internal fun PlayerOverlayScaffold(
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     val contentFocusRequester = remember { FocusRequester() }
     var contentHasFocus by remember { mutableStateOf(false) }
+    val inputModeManager = LocalInputModeManager.current
+    val controllerNavActive = com.nuvio.app.controller.rememberIsControllerNavigationActive()
 
-    LaunchedEffect(visible) {
+    LaunchedEffect(visible, controllerNavActive) {
         if (!visible) {
             contentHasFocus = false
             return@LaunchedEffect
         }
-        if (isDesktop || !ControllerManager.isNavigationActive.value) return@LaunchedEffect
+        val remoteNavActive = inputModeManager.inputMode == InputMode.Keyboard ||
+            controllerNavActive ||
+            ControllerManager.isNavigationActive.value
+        if (isDesktop || !remoteNavActive) return@LaunchedEffect
         repeat(6) {
             withFrameNanos { }
             runCatching { contentFocusRequester.requestFocus() }
@@ -77,8 +85,13 @@ internal fun PlayerOverlayScaffold(
                     .fillMaxSize()
                     .onFocusChanged { contentHasFocus = it.hasFocus }
                     .focusRequester(contentFocusRequester)
-                    .focusProperties { canFocus = false }
-                    .focusTarget()
+                    .focusProperties {
+                        canFocus = false
+                        if (!isDesktop && visible) {
+                            onExit = { cancelFocusChange() }
+                        }
+                    }
+                    .focusGroup()
                     .drawWithCache {
                         val horizontalGradient = Brush.horizontalGradient(
                             listOf(Color.Black.copy(alpha = 0.88f), Color.Transparent),

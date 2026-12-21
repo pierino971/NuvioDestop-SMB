@@ -37,11 +37,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.AppScreenTab
 import com.nuvio.app.RootTabHost
@@ -62,6 +65,12 @@ import com.nuvio.app.features.player.PlayerOverlayScaffold
 import com.nuvio.app.features.player.PlayerPlaybackSnapshot
 import com.nuvio.app.features.player.PlayerResizeMode
 import com.nuvio.app.features.player.PlayerSidePanel
+import com.nuvio.app.features.search.SearchRepository
+import com.nuvio.app.features.search.SearchScreen
+import com.nuvio.app.features.servers.FakeServerProvider
+import com.nuvio.app.features.servers.ServerProviders
+import com.nuvio.app.features.servers.ServerRepository
+import com.nuvio.app.features.servers.ServerSignIn
 import com.nuvio.app.features.settings.AppIconSettingsState
 import com.nuvio.app.features.settings.AppLanguage
 import com.nuvio.app.features.settings.SettingsPage
@@ -73,6 +82,7 @@ import com.nuvio.app.features.tracking.TrackingSettingsUiState
 import com.nuvio.app.features.trakt.TraktAuthUiState
 import com.nuvio.app.features.watchprogress.ContinueWatchingPreferencesUiState
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
 import dev.chrisbanes.haze.rememberHazeState
 import org.junit.After
 import org.junit.Before
@@ -730,5 +740,461 @@ class MilestoneBTvFocusAndNavigationTest {
         compose.waitForIdle()
         compose.onNodeWithContentDescription("Back").assertIsNotFocused()
         assertTrue(FocusPresence.hasAnyFocus, "Opening a settings sub-page must seed focus onto its first real setting")
+    }
+
+    @Test
+    fun topBarDownSafelyFallsBackWhenPriorityOneEntryIsUnattachedOrUnfocusable() {
+        var focusManagerRef: FocusManager? = null
+        val staleKey = Any()
+        val unattachedRequester = FocusRequester()
+        // Register an unattached priority-1 requester (simulating a recycled LazyRow/LazyColumn item)
+        ContentEntry.register(staleKey, unattachedRequester, priority = 1)
+        try {
+            compose.setContent {
+                NuvioTheme {
+                    Box(
+                        modifier = Modifier
+                            .size(960.dp, 540.dp)
+                            .nuvioTrackFocusPresence(),
+                    ) {
+                        focusManagerRef = LocalFocusManager.current
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(top = 110.dp, start = 32.dp)
+                                .nuvioContentEntry(),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(220.dp, 52.dp)
+                                    .testTag("fallback_content_item")
+                                    .clickable {},
+                            ) {
+                                Text("Fallback Item")
+                            }
+                        }
+
+                        val navItems = listOf(
+                            FloatingNavigationItem("Home", true, {}, icon = Icons.Filled.Home),
+                            FloatingNavigationItem("Library", false, {}, icon = Icons.Filled.Home),
+                        )
+                        FloatingNavigationBar(
+                            items = navItems,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .widthIn(max = 416.dp),
+                            contentPadding = PaddingValues(top = 10.dp, bottom = 8.dp),
+                            compactSize = true,
+                            isTopBar = true,
+                        )
+                    }
+                }
+            }
+
+            compose.waitForIdle()
+            compose.runOnIdle { assertTrue(TopBarEntry.request()) }
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("Home").assertIsFocused()
+
+            // Pressing Down from Top Bar MUST NOT throw IllegalStateException and MUST fall back cleanly to priority-0 content!
+            compose.runOnIdle {
+                assertTrue(
+                    focusManagerRef!!.moveFocus(FocusDirection.Down),
+                    "Down from Top Bar must safely fall back from an unattached priority-1 entry to priority-0 content",
+                )
+            }
+            compose.waitForIdle()
+            compose.onNodeWithTag("fallback_content_item").assertIsFocused()
+        } finally {
+            ContentEntry.unregister(staleKey)
+        }
+    }
+
+    @Test
+    fun playerPauseThenImmediateNextFrameDownStaysOnStopWithoutBeingYankedBackToPlayPause() {
+        var focusManagerRef: FocusManager? = null
+        var shouldPlay by mutableStateOf(true)
+
+        compose.setContent {
+            NuvioTheme {
+                Box(
+                    modifier = Modifier
+                        .size(960.dp, 540.dp)
+                        .nuvioTrackFocusPresence(),
+                ) {
+                    focusManagerRef = LocalFocusManager.current
+                    PlayerControlsShell(
+                        title = "Immediate Down Race",
+                        streamTitle = "1080p",
+                        providerName = "SMB",
+                        seasonNumber = null,
+                        episodeNumber = null,
+                        episodeTitle = null,
+                        playbackSnapshot = PlayerPlaybackSnapshot(
+                            isLoading = false,
+                            isPlaying = true,
+                            durationMs = 600_000L,
+                            positionMs = 120_000L,
+                        ),
+                        displayedPositionMs = 120_000L,
+                        metrics = PlayerLayoutMetrics.fromWidth(960.dp),
+                        resizeMode = PlayerResizeMode.Fit,
+                        isLocked = false,
+                        useLegacyLayout = false,
+                        showPlaybackControls = true,
+                        shouldPlay = shouldPlay,
+                        isModalOpen = false,
+                        onLockToggle = {},
+                        onBack = {},
+                        onTogglePlayback = { shouldPlay = !shouldPlay },
+                        onSeekBack = {},
+                        onSeekForward = {},
+                        onResizeModeClick = {},
+                        onSpeedClick = {},
+                        onSubtitleClick = {},
+                        onAudioClick = {},
+                        onScrubChange = {},
+                        onScrubFinished = {},
+                        horizontalSafePadding = 0.dp,
+                    )
+                }
+            }
+        }
+
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Pause").assertIsFocused()
+
+        // Pause playback and immediately move Down on the very next frame (before any multi-frame LaunchedEffect settles).
+        compose.mainClock.autoAdvance = false
+        shouldPlay = false
+        compose.mainClock.advanceTimeByFrame()
+        compose.runOnIdle {
+            assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Down), "Immediate Down after Pause must focus Stop")
+        }
+        // Advance 10 more frames: the pause effect MUST NOT yank focus off Stop back onto Play/Pause!
+        repeat(10) {
+            compose.mainClock.advanceTimeByFrame()
+        }
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Stop").assertIsFocused()
+    }
+
+    @Test
+    fun playerSidePanelAndOverlayScaffoldTrapDirectionalFocusAndRestorePlayPauseOnClose() {
+        var focusManagerRef: FocusManager? = null
+        var panelVisible by mutableStateOf(false)
+        var overlayVisible by mutableStateOf(false)
+
+        compose.setContent {
+            NuvioTheme {
+                Box(
+                    modifier = Modifier
+                        .size(960.dp, 540.dp)
+                        .nuvioTrackFocusPresence(),
+                ) {
+                    focusManagerRef = LocalFocusManager.current
+                    PlayerControlsShell(
+                        title = "Modal Trap Test",
+                        streamTitle = "1080p",
+                        providerName = "SMB",
+                        seasonNumber = null,
+                        episodeNumber = null,
+                        episodeTitle = null,
+                        playbackSnapshot = PlayerPlaybackSnapshot(
+                            isLoading = false,
+                            isPlaying = true,
+                            durationMs = 600_000L,
+                            positionMs = 120_000L,
+                        ),
+                        displayedPositionMs = 120_000L,
+                        metrics = PlayerLayoutMetrics.fromWidth(960.dp),
+                        resizeMode = PlayerResizeMode.Fit,
+                        isLocked = false,
+                        useLegacyLayout = false,
+                        showPlaybackControls = true,
+                        shouldPlay = true,
+                        isModalOpen = panelVisible || overlayVisible,
+                        onLockToggle = {},
+                        onBack = {},
+                        onTogglePlayback = {},
+                        onSeekBack = {},
+                        onSeekForward = {},
+                        onResizeModeClick = {},
+                        onSpeedClick = {},
+                        onSubtitleClick = {},
+                        onAudioClick = {},
+                        onScrubChange = {},
+                        onScrubFinished = {},
+                        horizontalSafePadding = 0.dp,
+                    )
+                    PlayerSidePanel(
+                        visible = panelVisible,
+                        onDismiss = { panelVisible = false },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(200.dp, 48.dp)
+                                .testTag("side_panel_item")
+                                .clickable {},
+                        ) {
+                            Text("Episode 1")
+                        }
+                    }
+                    PlayerOverlayScaffold(
+                        visible = overlayVisible,
+                        onDismiss = { overlayVisible = false },
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(200.dp, 48.dp)
+                                .testTag("overlay_item")
+                                .clickable {},
+                        ) {
+                            Text("English Audio")
+                        }
+                    }
+                }
+            }
+        }
+
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Pause").assertIsFocused()
+
+        // Open side panel -> focus enters panel, and pressing Left/Up/Down/Right CANNOT escape behind scrim to Pause!
+        panelVisible = true
+        compose.waitForIdle()
+        compose.onNodeWithTag("side_panel_item").assertIsFocused()
+        compose.runOnIdle {
+            val fm = checkNotNull(focusManagerRef)
+            fm.moveFocus(FocusDirection.Left)
+            fm.moveFocus(FocusDirection.Up)
+            fm.moveFocus(FocusDirection.Down)
+            fm.moveFocus(FocusDirection.Right)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("side_panel_item").assertIsFocused()
+        compose.onNodeWithContentDescription("Pause").assertIsNotFocused()
+
+        // Close side panel -> Play/Pause regains focus cleanly!
+        panelVisible = false
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Pause").assertIsFocused()
+
+        // Open overlay scaffold -> focus trapped inside overlay even with PlayerControlsShell active behind it!
+        overlayVisible = true
+        compose.waitForIdle()
+        compose.onNodeWithTag("overlay_item").assertIsFocused()
+        compose.runOnIdle {
+            val fm = checkNotNull(focusManagerRef)
+            fm.moveFocus(FocusDirection.Right)
+            fm.moveFocus(FocusDirection.Down)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("overlay_item").assertIsFocused()
+        compose.onNodeWithContentDescription("Pause").assertIsNotFocused()
+    }
+
+    @Test
+    fun settingsSubPageReEntryFromTopBarAndRightFromSidebarSkipBackButtonWhileUpReachesBack() {
+        var page by mutableStateOf(SettingsPage.Playback)
+        var focusManagerRef: FocusManager? = null
+
+        compose.setContent {
+            NuvioTheme {
+                Box(
+                    modifier = Modifier
+                        .size(960.dp, 540.dp)
+                        .nuvioTrackFocusPresence(),
+                ) {
+                    focusManagerRef = LocalFocusManager.current
+                    TabletSettingsScreen(
+                        page = page,
+                        topChromePadding = 72.dp,
+                        scrollToTopRequests = emptyFlow(),
+                        onPageChange = { page = it },
+                        onNavigateBack = { page = SettingsPage.Root },
+                        showInternalHeader = true,
+                        rememberLastProfileEnabled = true,
+                        selectedTheme = AppTheme.GOLD,
+                        onThemeSelected = {},
+                        amoledEnabled = false,
+                        onAmoledToggle = {},
+                        liquidGlassNativeTabBarSupported = false,
+                        appIconState = AppIconSettingsState(),
+                        onAppIconSelected = {},
+                        onAppIconFailureDismissed = {},
+                        selectedAppLanguage = AppLanguage.DEVICE,
+                        onAppLanguageSelected = {},
+                        episodeReleaseNotificationsUiState = EpisodeReleaseNotificationsUiState(),
+                        tmdbSettings = TmdbSettings(),
+                        mdbListSettings = MdbListSettings(),
+                        debridSettings = DebridSettings(),
+                        traktAuthUiState = TraktAuthUiState(),
+                        simklAuthUiState = SimklAuthUiState(),
+                        traktCommentsEnabled = false,
+                        mdbListConnected = false,
+                        trackingSettingsUiState = TrackingSettingsUiState(),
+                        homescreenHeroEnabled = true,
+                        homescreenShowCatalogType = false,
+                        homescreenHideUnreleasedContent = false,
+                        homescreenItems = emptyList(),
+                        homescreenCatalogLoading = false,
+                        homescreenCatalogErrorMessage = null,
+                        metaScreenSettingsUiState = MetaScreenSettingsUiState(),
+                        continueWatchingPreferencesUiState = ContinueWatchingPreferencesUiState(),
+                        posterCardStyleUiState = PosterCardStyleUiState(),
+                    )
+                    FloatingNavigationBar(
+                        items = listOf(
+                            FloatingNavigationItem("Home", false, {}, icon = Icons.Filled.Home),
+                            FloatingNavigationItem("Settings", true, {}, icon = Icons.Filled.Home),
+                        ),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .widthIn(max = 416.dp),
+                        contentPadding = PaddingValues(top = 10.dp, bottom = 8.dp),
+                        compactSize = true,
+                        isTopBar = true,
+                    )
+                }
+            }
+        }
+
+        compose.waitForIdle()
+        // 1. Initial sub-page open focuses first real setting, NOT Back button
+        compose.onNodeWithContentDescription("Back").assertIsNotFocused()
+        assertTrue(FocusPresence.hasAnyFocus)
+
+        // 2. Move focus to Top Bar, then press Down -> MUST skip Back button and land on first real setting!
+        compose.runOnIdle { assertTrue(TopBarEntry.request()) }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Settings").assertIsFocused()
+
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Down)) }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Back").assertIsNotFocused()
+        assertFalse(TopBarFocus.hasFocus)
+        assertTrue(FocusPresence.hasAnyFocus)
+
+        // 3. Move Left to Sidebar, then Right back into sub-page -> MUST skip Back button!
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Left)) }
+        compose.waitForIdle()
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Right)) }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Back").assertIsNotFocused()
+        assertTrue(FocusPresence.hasAnyFocus)
+
+        // 4. From the first real setting, pressing Up MUST still reach the Back button naturally!
+        compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Up)) }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Back").assertIsFocused()
+    }
+
+    @Test
+    fun dropdownMenuSeedsFirstItemFocusOnAndroidTv() {
+        var expanded by mutableStateOf(true)
+        compose.setContent {
+            NuvioTheme {
+                Box(
+                    modifier = Modifier
+                        .size(640.dp, 360.dp)
+                        .nuvioTrackFocusPresence(),
+                ) {
+                    Menu(
+                        expanded = expanded,
+                        onDismissRequest = { expanded = false },
+                    ) {
+                        MenuItem(text = "Play Now", onClick = {})
+                        MenuItem(text = "File Details", onClick = {})
+                    }
+                }
+            }
+        }
+
+        compose.mainClock.advanceTimeBy(250L)
+        compose.waitForIdle()
+        compose.onNodeWithText("Play Now").assertIsFocused()
+    }
+
+    @Test
+    fun realSearchScreenAutoFocusesFirstFilmFoundAfterSubmitAndImeDismissal() {
+        val provider = FakeServerProvider()
+        val conn = runBlocking {
+            ServerProviders.registered.removeAll { it.id == provider.id }
+            ServerProviders.registered += provider
+            ServerRepository.connect(provider) {
+                ServerSignIn(
+                    address = "smb://nas.local/Movies",
+                    serverName = "Test NAS",
+                    serverId = "search-focus-test",
+                    userId = "guest",
+                    userName = "Guest",
+                    token = "tok",
+                )
+            }
+        }
+        SearchRepository.clear()
+        try {
+            compose.setContent {
+                NuvioTheme {
+                    PlatformTvImeGate {
+                        Box(
+                            modifier = Modifier
+                                .size(960.dp, 540.dp)
+                                .nuvioTrackFocusPresence(),
+                        ) {
+                            SearchScreen(
+                                topChromePadding = 72.dp,
+                                onPosterClick = {},
+                            )
+                        }
+                    }
+                }
+            }
+
+            compose.waitForIdle()
+            // Type a search query and press IME Search action on the real SearchScreen composable.
+            AndroidTvNavigationBridge.setImeEditingGateActive(true)
+            compose.onNode(hasSetTextAction()).performTextInput("Item")
+            compose.onNode(hasSetTextAction()).performImeAction()
+            AndroidTvNavigationBridge.setImeEditingGateActive(false)
+
+            // Wait for SearchRepository async server search + SearchScreen auto-focus effect.
+            var focused = false
+            val firstFilmCard = hasText("Item 7") and hasClickAction()
+            for (attempt in 0 until 60) {
+                compose.mainClock.advanceTimeBy(50L)
+                compose.waitForIdle()
+                val matches = compose.onAllNodes(firstFilmCard).fetchSemanticsNodes()
+                if (matches.isNotEmpty()) {
+                    val isFocusedNow = runCatching {
+                        compose.onAllNodes(firstFilmCard)[0].assertIsFocused()
+                        true
+                    }.getOrDefault(false)
+                    if (isFocusedNow) {
+                        focused = true
+                        break
+                    }
+                }
+                Thread.sleep(20L)
+            }
+            val ui = SearchRepository.uiState.value
+            val matchedNodes = compose.onAllNodes(firstFilmCard).fetchSemanticsNodes()
+            assertTrue(
+                focused,
+                "Real SearchScreen must auto-focus first film 'Item 7' after submit/IME close. " +
+                    "searchUiState=(loading=${ui.isLoading}, sections=${ui.sections.size}, items=${ui.sections.flatMap { it.items }.map { it.name }}, reason=${ui.emptyStateReason}, err=${ui.errorMessage}), " +
+                    "matchedNodes=${matchedNodes.size}, kbActive=${PlatformVirtualKeyboard.isKeyboardActiveFlow.value}, hasAnyFocus=${FocusPresence.hasAnyFocus}",
+            )
+            compose.onNode(hasSetTextAction()).assertIsNotFocused()
+            if (matchedNodes.size > 1) {
+                compose.onAllNodes(firstFilmCard)[1].assertIsNotFocused()
+            }
+        } finally {
+            SearchRepository.clear()
+            ServerRepository.remove(conn.id)
+            ServerProviders.registered.removeAll { it.id == provider.id }
+        }
     }
 }
