@@ -50,6 +50,7 @@ import com.nuvio.app.controller.ControllerFocusEngine
 import com.nuvio.app.controller.ControllerManager
 import com.nuvio.app.core.ui.ContentEntry
 import com.nuvio.app.core.ui.FocusPresence
+import com.nuvio.app.core.ui.MediaFileDetailsDialog
 import com.nuvio.app.core.ui.NuvioBackButton
 import com.nuvio.app.core.ui.NuvioInputField
 import com.nuvio.app.core.ui.NuvioTheme
@@ -61,6 +62,16 @@ import com.nuvio.app.features.details.components.DetailActionButtons
 import com.nuvio.app.features.details.components.DetailFloatingHeader
 import com.nuvio.app.features.details.components.DetailHero
 import com.nuvio.app.features.details.components.DetailSecondaryAction
+import com.nuvio.app.features.servers.FakeServerProvider
+import com.nuvio.app.features.servers.MediaFileDetailsRequest
+import com.nuvio.app.features.servers.ServerFileDetailEntry
+import com.nuvio.app.features.servers.ServerItemFileDetails
+import com.nuvio.app.features.servers.ServerItemRef
+import com.nuvio.app.features.servers.ServerMediaKind
+import com.nuvio.app.features.servers.ServerProviders
+import com.nuvio.app.features.servers.ServerRepository
+import com.nuvio.app.features.servers.ServerSession
+import kotlinx.coroutines.runBlocking
 import com.nuvio.app.features.details.components.TabletDetailHero
 import org.junit.After
 import org.junit.Before
@@ -205,9 +216,13 @@ class MetaDetailsTvFocusTest {
         compose.waitForIdle()
         assertEquals(1, saveClicked, "Pressing Enter on Add to Library should invoke onClick")
 
-        // Back on DetailActionButtons, Play can be re-focused and activated via Enter
+        // Closing the labeled menu dialog restores TV focus directly to More actions, so Left returns to Play
+        compose.mainClock.advanceTimeBy(50L)
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("More actions").assertIsFocused()
+
         compose.runOnIdle {
-            assertTrue(ContentEntry.request(), "ContentEntry.request() should return to Play after closing menu")
+            assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Left), "Left from More actions should return to Play")
         }
         compose.waitForIdle()
         compose.onNodeWithText("Play", useUnmergedTree = false).assertIsFocused()
@@ -900,5 +915,99 @@ class MetaDetailsTvFocusTest {
         compose.runOnIdle { assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Up)) }
         compose.waitForIdle()
         compose.onNodeWithTag("top_nav_settings").assertIsFocused()
+    }
+
+    @Test
+    fun mediaFileDetailsDialogRendersDuplicatePathsAndFocusesCloseOnTv() {
+        val dupPath = "Series/Dark/1° Serie/S01E01.mkv"
+        val fileDetailsCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val customProvider = object : com.nuvio.app.features.servers.ServerProvider by FakeServerProvider() {
+            override val id: String = "fake_dup_details"
+            override val displayName: String = "FakeSMB"
+            override suspend fun fileDetails(
+                session: ServerSession,
+                itemId: String,
+                season: Int?,
+                episode: Int?,
+            ): ServerItemFileDetails {
+                fileDetailsCalls.incrementAndGet()
+                return ServerItemFileDetails(
+                    serverName = "Home NAS",
+                    providerName = "SMB",
+                    shareOrServerUrl = "smb://nas.local/Series",
+                    libraryName = "Series",
+                    libraryKind = ServerMediaKind.SERIES,
+                    folderPaths = listOf("Series/Dark/1° Serie", "Series/Dark/2° Serie"),
+                    displayTitle = "Dark",
+                    parsedTitle = "Dark",
+                    parsedYear = 2017,
+                    tmdbMatched = true,
+                    files = listOf(
+                        ServerFileDetailEntry(fileName = "S01E01.mkv", relativePath = dupPath, sizeBytes = 1_048_576L, season = 1, episode = 1),
+                        // Duplicate relativePath + season + episode MUST NOT crash LazyColumn key uniqueness.
+                        ServerFileDetailEntry(fileName = "S01E01.mkv", relativePath = dupPath, sizeBytes = 1_048_576L, season = 1, episode = 1),
+                        ServerFileDetailEntry(fileName = "S02E01.mkv", relativePath = "Series/Dark/2° Serie/S02E01.mkv", sizeBytes = 2_097_152L, season = 2, episode = 1),
+                    ),
+                )
+            }
+        }
+        val conn = runBlocking {
+            ServerProviders.registered.removeAll { it.id == customProvider.id }
+            ServerProviders.registered += customProvider
+            ServerRepository.connect(customProvider) {
+                com.nuvio.app.features.servers.ServerSignIn(
+                    address = "smb://nas.local/Series",
+                    serverName = "Home NAS",
+                    serverId = "nas-dup-test",
+                    userId = "guest",
+                    userName = "Guest",
+                    token = "tok",
+                )
+            }
+        }
+        var dismissed = false
+        try {
+            val request = MediaFileDetailsRequest.ServerItem(
+                ref = ServerItemRef(conn.id, "show-dark"),
+            )
+            compose.setContent {
+                NuvioTheme {
+                    MediaFileDetailsDialog(
+                        request = request,
+                        onDismiss = { dismissed = true },
+                    )
+                }
+            }
+
+            var loadedInUi = false
+            for (attempt in 0 until 50) {
+                compose.waitForIdle()
+                if (compose.onAllNodes(androidx.compose.ui.test.hasText("Home NAS (SMB)"))
+                        .fetchSemanticsNodes()
+                        .isNotEmpty()
+                ) {
+                    loadedInUi = true
+                    break
+                }
+                Thread.sleep(20L)
+                compose.mainClock.advanceTimeBy(50L)
+            }
+            assertTrue(loadedInUi, "MediaFileDetailsDialog should render loaded server details after async IO load")
+            compose.mainClock.advanceTimeBy(300L)
+            compose.waitForIdle()
+            assertEquals(1, fileDetailsCalls.get(), "fileDetails should load once per request")
+
+            compose.onNodeWithText("Home NAS (SMB)").fetchSemanticsNode()
+            compose.onNodeWithText("Copy details").fetchSemanticsNode()
+            compose.onNodeWithText("Close").assertIsFocused()
+            compose.onNodeWithText("Close").performKeyInput {
+                pressKey(Key.Enter)
+            }
+            compose.waitForIdle()
+            assertTrue(dismissed, "Pressing Enter on Close should dismiss MediaFileDetailsDialog")
+        } finally {
+            ServerRepository.remove(conn.id)
+            ServerProviders.registered.removeAll { it.id == customProvider.id }
+        }
     }
 }

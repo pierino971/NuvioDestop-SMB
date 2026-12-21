@@ -61,7 +61,7 @@ internal object SmbFilenameParser {
         """(?:X{1,3}(?:IX|IV|V?I{0,3})|IX|IV|V?I{1,3}|V)"""
 
     private val SEASON_DIR_REGEX = Regex(
-        """^(?:$SEASON_KEYWORDS|s)[\s._-]*(0*\d{1,3}|$ROMAN_NUMERAL_TOKEN)(?=$|[\s._\-(\[])(?![\s._-]*e\d)""",
+        """^(?:(?:$SEASON_KEYWORDS|s)[\s._-]*0*(\d{1,3})|(?:$SEASON_KEYWORDS)[\s._-]+($ROMAN_NUMERAL_TOKEN))(?=$|[\s._\-(\[])(?![\s._-]*e\d)""",
         RegexOption.IGNORE_CASE,
     )
     private val ORDINAL_SEASON_DIR_REGEX = Regex(
@@ -89,7 +89,7 @@ internal object SmbFilenameParser {
         RegexOption.IGNORE_CASE,
     )
     private val SHOW_NAMED_SEASON_SUFFIX = Regex(
-        """(?:^|[\s._\-(\[:]+)(?:$SEASON_KEYWORDS)[\s._-]*(0*\d{1,3}|$ROMAN_NUMERAL_TOKEN)(?=$|[\s._\-\])(\[{]).*$""",
+        """(?:^|[\s._\-(\[:]+)(?:(?:$SEASON_KEYWORDS)[\s._-]*0*(\d{1,3})|(?:$SEASON_KEYWORDS)[\s._-]+($ROMAN_NUMERAL_TOKEN))(?=$|[\s._\-\])(\[{]).*$""",
         RegexOption.IGNORE_CASE,
     )
     private val SHOW_ORDINAL_SEASON_SUFFIX = Regex(
@@ -323,7 +323,10 @@ internal object SmbFilenameParser {
     fun parseSeasonFolderNumber(folderName: String): Int? {
         val trimmed = folderName.trim()
         if (SPECIALS_DIR_REGEX.matches(trimmed)) return 0
-        SEASON_DIR_REGEX.find(trimmed)?.groupValues?.get(1)?.let(::parseSeasonNumberToken)?.let { return it }
+        SEASON_DIR_REGEX.find(trimmed)?.let { match ->
+            val token = match.groupValues[1].ifEmpty { match.groupValues[2] }
+            parseSeasonNumberToken(token)
+        }?.let { return it }
         ORDINAL_SEASON_DIR_REGEX.find(trimmed)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
         CARDINAL_SEASON_DIR_REGEX.find(trimmed)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
         return null
@@ -347,7 +350,8 @@ internal object SmbFilenameParser {
         for (pattern in listOf(SHOW_NAMED_SEASON_SUFFIX, SHOW_ORDINAL_SEASON_SUFFIX, SHOW_SHORT_SEASON_SUFFIX, SHOW_PART_SEASON_SUFFIX)) {
             pattern.find(trimmed)?.let { match ->
                 val prefix = cleanPrefix(match)
-                val season = parseSeasonNumberToken(match.groupValues[1])
+                val token = match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }.orEmpty()
+                val season = parseSeasonNumberToken(token)
                 if (prefix.isNotEmpty() && season != null) return prefix to season
             }
         }

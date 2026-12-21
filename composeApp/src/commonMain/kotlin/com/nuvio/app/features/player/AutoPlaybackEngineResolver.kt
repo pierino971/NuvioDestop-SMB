@@ -73,7 +73,7 @@ internal fun isExoIncompatibleLegacyVideo(
 ): Boolean {
     val fileCandidates = listOfNotNull(
         streamFilename?.trim()?.takeIf { it.isNotEmpty() },
-        sourceFilenameFromUrl(sourceUrl),
+        sourceFilenameFromUrl(sourceUrl)?.let(::decodeUrlPercentEncoding),
     )
     if (fileCandidates.any { name ->
             val ext = name.substringAfterLast('.', "").lowercase()
@@ -104,3 +104,32 @@ private fun isJapan(country: String?): Boolean =
         val value = token.trim()
         value.equals("japan", ignoreCase = true) || value.equals("jp", ignoreCase = true)
     } == true
+
+private fun decodeUrlPercentEncoding(raw: String): String {
+    if ('%' !in raw) return raw
+    val bytes = ByteArray(raw.length)
+    var outLen = 0
+    var i = 0
+    while (i < raw.length) {
+        if (raw[i] == '%' && i + 2 < raw.length) {
+            val hi = raw[i + 1].digitToIntOrNull(16)
+            val lo = raw[i + 2].digitToIntOrNull(16)
+            if (hi != null && lo != null) {
+                bytes[outLen++] = ((hi shl 4) or lo).toByte()
+                i += 3
+                continue
+            }
+        }
+        val ch = raw[i]
+        if (ch.code < 0x80) {
+            bytes[outLen++] = ch.code.toByte()
+        } else {
+            val encoded = ch.toString().encodeToByteArray()
+            if (outLen + encoded.size > bytes.size) return raw
+            encoded.copyInto(bytes, outLen)
+            outLen += encoded.size
+        }
+        i++
+    }
+    return bytes.decodeToString(0, outLen)
+}

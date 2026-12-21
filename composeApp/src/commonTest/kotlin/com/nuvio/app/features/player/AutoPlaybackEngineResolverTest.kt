@@ -273,6 +273,14 @@ class AutoPlaybackEngineResolverTest {
                 autoSwitchPlaybackEngineOnError = true,
             ),
         )
+        assertEquals(
+            AndroidPlaybackEngine.Libmpv,
+            resolve(
+                setting = AndroidPlaybackEngine.ExoPlayer,
+                sourceUrl = "http://127.0.0.1:41234/smb/tok/My%20Movie%20%5BXviD%5D.mkv",
+                autoSwitchPlaybackEngineOnError = true,
+            ),
+        )
 
         // Under ExoPlayer mode with autoSwitchPlaybackEngineOnError = false: explicit setting is respected.
         assertNull(

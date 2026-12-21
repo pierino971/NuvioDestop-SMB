@@ -8,6 +8,7 @@ import com.nuvio.app.features.servers.smb.SmbPlatformBackend
 import com.nuvio.app.features.servers.smb.SmbProvider
 import com.nuvio.app.features.servers.tailscale.TailnetPlatformService
 import com.nuvio.app.features.tracking.TrackingExternalIds
+import kotlinx.coroutines.CancellationException
 
 enum class ServerCapability {
     SEARCH,
@@ -160,14 +161,30 @@ internal suspend fun ServerProvider.fileDetailsFromCandidates(
     episode: Int? = null,
 ): ServerItemFileDetails? {
     val resolvedItemId = if (season != null && episode != null) {
-        runCatching { findEpisode(session, itemId, season, episode)?.itemId }
-            .getOrNull()
-            ?: itemId
+        try {
+            findEpisode(session, itemId, season, episode)?.itemId ?: itemId
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            itemId
+        }
     } else {
         itemId
     }
-    val itemDetails = runCatching { details(session, itemId) }.getOrNull()
-    val items = runCatching { candidates(session, resolvedItemId) }.getOrDefault(emptyList())
+    val itemDetails = try {
+        details(session, itemId)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        null
+    }
+    val items = try {
+        candidates(session, resolvedItemId)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Throwable) {
+        emptyList()
+    }
     if (items.isEmpty() && itemDetails == null) return null
     val files = items.map { candidate ->
         val rawPath = candidate.filename?.takeIf { it.isNotBlank() }

@@ -1104,7 +1104,7 @@ internal fun PlayerScreenRuntime.tryRefreshExpiredLinkAfterError(
 
             val candidate = refreshedStream
             if (candidate == null) {
-                showErrorUnlessSourceFallback(message)
+                finishPlaybackErrorAfterRefresh(message, resolvedAutoEngine)
                 return@launch
             }
             // Debrid links are always requested anew; a prepared or in-memory one may be the expired link.
@@ -1119,14 +1119,14 @@ internal fun PlayerScreenRuntime.tryRefreshExpiredLinkAfterError(
             ) {
                 is DirectDebridPlayableResult.Success -> resolved.stream
                 else -> {
-                    showErrorUnlessSourceFallback(message)
+                    finishPlaybackErrorAfterRefresh(message, resolvedAutoEngine)
                     return@launch
                 }
             }
 
             val refreshedUrl = stream.playableDirectUrl
             if (refreshedUrl.isNullOrBlank() || refreshedUrl == failedUrl) {
-                showErrorUnlessSourceFallback(message)
+                finishPlaybackErrorAfterRefresh(message, resolvedAutoEngine)
                 return@launch
             }
 

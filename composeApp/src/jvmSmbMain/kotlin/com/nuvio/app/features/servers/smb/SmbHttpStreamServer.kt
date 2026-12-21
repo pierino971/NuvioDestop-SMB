@@ -16,6 +16,7 @@ import java.security.SecureRandom
 import java.util.Locale
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -468,7 +469,7 @@ internal class SmbHttpStreamServer(
 
     companion object {
         private const val MAX_WORKER_THREADS = 8
-        private const val MAX_PREFETCH_THREADS = 4
+        private const val MAX_PREFETCH_THREADS = MAX_WORKER_THREADS
         private const val OUTPUT_BUFFER_SIZE = 64 * 1024
         private const val SMALL_STREAM_CHUNK_SIZE = 64 * 1024
         private const val SMALL_ASSET_THRESHOLD_BYTES = 1024L * 1024L
@@ -566,18 +567,25 @@ internal class SmbSequentialReadAhead(
     private val readyChunks = ArrayBlockingQueue<PrefetchChunk>(bufferCount + 1)
     private val cancelled = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
+    private val producerStarted = AtomicBoolean(false)
+    private val producerDone = CountDownLatch(1)
     private val producerFuture: Future<*>
 
     init {
         producerFuture = executor.submit {
+            if (cancelled.get()) {
+                producerDone.countDown()
+                return@submit
+            }
+            producerStarted.set(true)
             var offset = startOffset
             var remaining = length
             var failure: Throwable? = null
             try {
                 while (!cancelled.get() && remaining > 0L && offset < totalSize) {
                     val buf = freeBuffers.take()
-                    if (cancelled.get()) {
-                        freeBuffers.offer(buf)
+                    if (buf.isEmpty() || cancelled.get()) {
+                        if (buf.isNotEmpty()) freeBuffers.offer(buf)
                         break
                     }
                     val toRead = minOf(remaining, chunkSize.toLong(), totalSize - offset).toInt()
@@ -591,6 +599,10 @@ internal class SmbSequentialReadAhead(
                     }
                     offset += read
                     remaining -= read
+                    if (cancelled.get()) {
+                        freeBuffers.offer(buf)
+                        break
+                    }
                     readyChunks.put(PrefetchChunk(buf, read, null))
                 }
             } catch (_: InterruptedException) {
@@ -601,6 +613,7 @@ internal class SmbSequentialReadAhead(
                 }
             } finally {
                 readyChunks.offer(PrefetchChunk(EMPTY_BYTES, -1, failure))
+                producerDone.countDown()
             }
         }
     }
@@ -616,7 +629,6 @@ internal class SmbSequentialReadAhead(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         cancelled.set(true)
-        producerFuture.cancel(true)
         val drained = mutableListOf<PrefetchChunk>()
         readyChunks.drainTo(drained)
         for (chunk in drained) {
@@ -624,7 +636,14 @@ internal class SmbSequentialReadAhead(
                 freeBuffers.offer(chunk.buffer)
             }
         }
-        runCatching { producerFuture.get(CANCEL_JOIN_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+        // Wake a producer blocked on freeBuffers.take() even if all buffers were checked out.
+        freeBuffers.offer(EMPTY_BYTES)
+        producerFuture.cancel(true)
+        // Await producerDone directly: calling producerFuture.get() after cancel(true) throws
+        // CancellationException immediately without waiting for the producer thread to unwind.
+        if (producerStarted.get()) {
+            runCatching { producerDone.await(CANCEL_JOIN_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+        }
     }
 
     companion object {

@@ -1223,7 +1223,11 @@ private fun ExoPlayerSurface(
                     val videoDecoder = activeVideoDecoderName.get()
                     val audioDecoder = activeAudioDecoderName.get()
                         ?: ffmpegAudioRenderer.get()?.takeIf { it.isAudioPathActive() }?.name
-                    val droppedFrames = exoPlayer.videoDecoderCounters?.droppedBufferCount?.toLong()?.coerceAtLeast(0L)
+                    val droppedFrames = exoPlayer.videoDecoderCounters?.let { counters ->
+                        counters.ensureUpdated()
+                        (counters.droppedBufferCount.toLong() + counters.droppedInputBufferCount.toLong())
+                            .coerceAtLeast(0L)
+                    }
                     val displayHz = context.findActivity()?.activeDisplayRefreshRateHz()
                     return PlayerMediaInfo(
                         videoCodec = exoVideoCodec(video),

@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -58,6 +58,7 @@ import com.nuvio.app.features.servers.formatExternalIdsSummary
 import com.nuvio.app.features.servers.formatFileSizeWithBytes
 import com.nuvio.app.features.servers.formatMediaFileDetailsReport
 import com.nuvio.app.features.servers.loadMediaFileDetails
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.media_file_details_close
@@ -89,6 +90,12 @@ import nuvio.composeapp.generated.resources.media_file_details_tmdb_unmatched
 import nuvio.composeapp.generated.resources.media_file_details_unavailable
 import org.jetbrains.compose.resources.stringResource
 
+private data class MediaFileDetailsUiState(
+    val isLoading: Boolean = true,
+    val detailsList: List<ServerItemFileDetails> = emptyList(),
+    val expandedSeasons: Set<String> = emptySet(),
+)
+
 @Composable
 fun MediaFileDetailsDialog(
     request: MediaFileDetailsRequest?,
@@ -101,14 +108,17 @@ fun MediaFileDetailsDialog(
     val copiedToast = stringResource(Res.string.media_file_details_copied)
     val closeFocusRequester = remember { FocusRequester() }
 
-    var isLoading by remember(request) { mutableStateOf(true) }
-    var detailsList by remember(request) { mutableStateOf<List<ServerItemFileDetails>>(emptyList()) }
-    var expandedSeasons by remember(request) { mutableStateOf<Set<String>>(emptySet()) }
+    var uiState by remember(request) { mutableStateOf(MediaFileDetailsUiState()) }
 
     LaunchedEffect(request) {
-        isLoading = true
-        val loaded = loadMediaFileDetails(request)
-        detailsList = loaded
+        uiState = MediaFileDetailsUiState(isLoading = true)
+        val loaded = try {
+            loadMediaFileDetails(request)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            emptyList()
+        }
         // Expand the first season by default for multi-season series so the dialog opens cleanly.
         val initialExpanded = buildSet {
             loaded.forEachIndexed { idx, details ->
@@ -124,8 +134,11 @@ fun MediaFileDetailsDialog(
                 }
             }
         }
-        expandedSeasons = initialExpanded
-        isLoading = false
+        uiState = MediaFileDetailsUiState(
+            isLoading = false,
+            detailsList = loaded,
+            expandedSeasons = initialExpanded,
+        )
     }
 
     LaunchedEffect(request) {
@@ -134,6 +147,10 @@ fun MediaFileDetailsDialog(
         runCatching { closeFocusRequester.requestFocus() }
     }
 
+    val currentState = uiState
+    val detailsList = currentState.detailsList
+    val expandedSeasons = currentState.expandedSeasons
+
     DialogSurface(
         onDismissRequest = onDismiss,
         title = stringResource(Res.string.media_file_details_title),
@@ -141,7 +158,7 @@ fun MediaFileDetailsDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         when {
-            isLoading -> {
+            currentState.isLoading -> {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -300,37 +317,38 @@ fun MediaFileDetailsDialog(
                                             },
                                             expanded = isExpanded,
                                             onToggle = {
-                                                expandedSeasons = if (isExpanded) {
-                                                    expandedSeasons - seasonKey
+                                                val nextExpanded = if (isExpanded) {
+                                                    uiState.expandedSeasons - seasonKey
                                                 } else {
-                                                    expandedSeasons + seasonKey
+                                                    uiState.expandedSeasons + seasonKey
                                                 }
+                                                uiState = uiState.copy(expandedSeasons = nextExpanded)
                                             },
                                         )
                                     }
                                     if (isExpanded) {
-                                        items(
+                                        itemsIndexed(
                                             items = seasonFiles,
-                                            key = { file -> "file-$sourceIndex-$seasonNum-${file.episode}-${file.relativePath}" },
-                                        ) { file ->
+                                            key = { fileIndex, file -> "file-$sourceIndex-$seasonNum-$fileIndex-${file.episode}-${file.relativePath}" },
+                                        ) { _, file ->
                                             FileEntryCard(file = file)
                                         }
                                     }
                                 }
                                 val ungrouped = grouped[-1].orEmpty()
                                 if (ungrouped.isNotEmpty()) {
-                                    items(
+                                    itemsIndexed(
                                         items = ungrouped,
-                                        key = { file -> "file-$sourceIndex-other-${file.relativePath}" },
-                                    ) { file ->
+                                        key = { fileIndex, file -> "file-$sourceIndex-other-$fileIndex-${file.relativePath}" },
+                                    ) { _, file ->
                                         FileEntryCard(file = file)
                                     }
                                 }
                             } else {
-                                items(
+                                itemsIndexed(
                                     items = details.files,
-                                    key = { file -> "file-$sourceIndex-${file.season}-${file.episode}-${file.relativePath}" },
-                                ) { file ->
+                                    key = { fileIndex, file -> "file-$sourceIndex-$fileIndex-${file.season}-${file.episode}-${file.relativePath}" },
+                                ) { _, file ->
                                     FileEntryCard(file = file)
                                 }
                             }

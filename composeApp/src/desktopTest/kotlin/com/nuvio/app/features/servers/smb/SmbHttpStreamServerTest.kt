@@ -326,16 +326,23 @@ class SmbHttpStreamServerTest {
         assertEquals(206, ranged.status)
         assertContentEquals(payload.copyOfRange(rangeStart, rangeEnd + 1), ranged.body)
 
-        // 3. Direct SmbSequentialReadAhead cancellation closes promptly and bounds prefetch slots
+        // 3. Direct SmbSequentialReadAhead cancellation waits for in-flight readAt to unwind cleanly
         val prefetchPool = Executors.newFixedThreadPool(2)
         try {
-            val startedReads = java.util.concurrent.atomic.AtomicInteger(0)
-            val gate = java.util.concurrent.CountDownLatch(1)
+            val enteredSlowRead = java.util.concurrent.CountDownLatch(1)
+            val producerUnwound = java.util.concurrent.atomic.AtomicBoolean(false)
             val slowReader = object : SmbByteReader {
                 override fun readAt(offset: Long, buffer: ByteArray, length: Int): Int {
-                    val call = startedReads.incrementAndGet()
-                    if (call == 4) {
-                        gate.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                    if (offset > 0L) {
+                        enteredSlowRead.countDown()
+                        try {
+                            Thread.sleep(5_000L)
+                        } catch (interrupted: InterruptedException) {
+                            // Simulate brief cleanup before returning (reproduces Future.cancel + get race).
+                            Thread.sleep(25L)
+                            producerUnwound.set(true)
+                            throw interrupted
+                        }
                     }
                     if (offset >= payload.size) return -1
                     val count = minOf(length, payload.size - offset.toInt())
@@ -359,12 +366,26 @@ class SmbHttpStreamServerTest {
                 assertEquals(256 * 1024, first.length)
                 assertContentEquals(payload.copyOfRange(0, 256 * 1024), first.buffer.copyOf(first.length))
                 readAhead.recycle(first.buffer)
-                // Closing mid-stream interrupts the producer without hanging
-                gate.countDown()
+                assertTrue(enteredSlowRead.await(2, java.util.concurrent.TimeUnit.SECONDS))
+                // Exiting .use calls close() while producer is actively blocked inside readAt().
             }
+            assertTrue(
+                producerUnwound.get(),
+                "SmbSequentialReadAhead.close() must await producer unwind instead of returning immediately on cancel()",
+            )
         } finally {
             prefetchPool.shutdownNow()
         }
+
+        // 4. Prefetch interruption (e.g. SMBJ TransportException(InterruptedException)) MUST NOT be treated
+        //    as a stale SMB session that evicts the healthy pooled share during seeking.
+        assertEquals(
+            false,
+            JvmSmbTransport.isStaleSessionError(java.io.IOException("Interrupted SMB read", InterruptedException())),
+        )
+        assertEquals(false, JvmSmbTransport.isStaleSessionError(InterruptedException()))
+        assertEquals(true, JvmSmbTransport.isStaleSessionError(java.io.IOException("Broken pipe")))
+        assertEquals(true, JvmSmbTransport.isStaleSessionError(java.util.concurrent.TimeoutException("SMB timeout")))
         assertTrue(closedCount.get() >= 2)
     }
 

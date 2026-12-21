@@ -28,7 +28,7 @@ internal class TailscaleAwareSocketFactory(
     private val isOverlayHost: (String) -> Boolean = { TailscaleRepository.isTailscaleOverlayHost(it) },
 ) : SocketFactory() {
 
-    override fun createSocket(): Socket = Socket()
+    override fun createSocket(): Socket = Socket().apply { tcpNoDelay = true }
 
     override fun createSocket(host: String, port: Int): Socket =
         connectWithRouting(host, port)

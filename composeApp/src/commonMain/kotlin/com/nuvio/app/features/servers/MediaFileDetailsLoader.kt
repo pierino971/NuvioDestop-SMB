@@ -96,7 +96,13 @@ suspend fun loadMediaFileDetails(
             val directVideoRef = ServerItemRef.parse(request.videoId)
             val directMetaRef = ServerItemRef.parse(request.metaId)
             when {
-                directVideoRef != null -> addUnique(fetchServerFileDetails(directVideoRef, request.season, request.episode))
+                directVideoRef != null -> {
+                    val loaded = fetchServerFileDetails(directVideoRef, request.season, request.episode)
+                    addUnique(loaded)
+                    if (loaded == null && directMetaRef != null && directMetaRef != directVideoRef) {
+                        addUnique(fetchServerFileDetails(directMetaRef, request.season, request.episode))
+                    }
+                }
                 directMetaRef != null -> addUnique(fetchServerFileDetails(directMetaRef, request.season, request.episode))
                 else -> {
                     val kind = ServerMediaKind.fromContentType(request.type)

@@ -590,19 +590,7 @@ internal class JvmSmbTransport(
     }
 
     private fun isStaleSessionError(error: Throwable): Boolean =
-        generateSequence(error) { it.cause }.any { cause ->
-            when (cause) {
-                is SMBApiException -> cause.status == NtStatus.STATUS_USER_SESSION_DELETED ||
-                    cause.status == NtStatus.STATUS_NETWORK_SESSION_EXPIRED ||
-                    cause.status == NtStatus.STATUS_NETWORK_NAME_DELETED ||
-                    cause.status == NtStatus.STATUS_FILE_CLOSED ||
-                    cause.status == NtStatus.STATUS_CONNECTION_DISCONNECTED ||
-                    cause.status == NtStatus.STATUS_CONNECTION_RESET ||
-                    cause.statusCode == 0xC0000008L // STATUS_INVALID_HANDLE
-                is IOException, is TimeoutException -> true
-                else -> false
-            }
-        }
+        Companion.isStaleSessionError(error)
 
     private fun openShareHandle(
         location: SmbLocation,
@@ -780,7 +768,11 @@ internal class JvmSmbTransport(
                         return try {
                             currentFile.read(buffer, offset, 0, length)
                         } catch (error: Throwable) {
-                            if (isStaleSessionError(error) && !readerClosed.get()) {
+                            if (
+                                isStaleSessionError(error) &&
+                                !readerClosed.get() &&
+                                !Thread.currentThread().isInterrupted
+                            ) {
                                 evictPooledShare(key, currentPooled)
                                 runCatching { currentFile.close() }
                                 releasePooledShare(currentPooled)
@@ -942,6 +934,27 @@ internal class JvmSmbTransport(
                 credentials.domain.ifBlank { null },
             )
             return authenticateBlock(auth)
+        }
+
+        internal fun isStaleSessionError(error: Throwable): Boolean {
+            if (Thread.currentThread().isInterrupted) return false
+            val chain = generateSequence(error) { it.cause }.toList()
+            if (chain.any { it is InterruptedException || it is CancellationException }) {
+                return false
+            }
+            return chain.any { cause ->
+                when (cause) {
+                    is SMBApiException -> cause.status == NtStatus.STATUS_USER_SESSION_DELETED ||
+                        cause.status == NtStatus.STATUS_NETWORK_SESSION_EXPIRED ||
+                        cause.status == NtStatus.STATUS_NETWORK_NAME_DELETED ||
+                        cause.status == NtStatus.STATUS_FILE_CLOSED ||
+                        cause.status == NtStatus.STATUS_CONNECTION_DISCONNECTED ||
+                        cause.status == NtStatus.STATUS_CONNECTION_RESET ||
+                        cause.statusCode == 0xC0000008L // STATUS_INVALID_HANDLE
+                    is IOException, is TimeoutException -> true
+                    else -> false
+                }
+            }
         }
 
         internal fun isTimeoutError(error: Throwable): Boolean =

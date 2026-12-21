@@ -1040,6 +1040,7 @@ internal fun MainAppContent(
                     profileId = activePlaybackProfileId,
                     title = file.parsedTitle.ifBlank { file.name },
                     sourceUrl = playback.url,
+                    sourceFilename = file.name,
                     sourceHeaders = playback.headers,
                     externalSubtitles = playback.subtitles,
                     streamTitle = file.name,

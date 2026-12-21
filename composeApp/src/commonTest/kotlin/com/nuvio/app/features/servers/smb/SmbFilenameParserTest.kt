@@ -523,10 +523,28 @@ class SmbFilenameParserTest {
             assertEquals(expected.second, parsed.episode, "Episode mismatch for $path")
         }
 
-        // Bare generic folder names MUST NOT be treated as season folders
+        // Bare generic folder names and real show titles starting with S/St + Roman letters MUST NOT match season folders
         assertNull(SmbFilenameParser.parseSeasonFolderNumber("Serie TV"))
         assertNull(SmbFilenameParser.parseSeasonFolderNumber("Series"))
         assertNull(SmbFilenameParser.parseSeasonFolderNumber("Telefilm"))
+        assertNull(SmbFilenameParser.parseSeasonFolderNumber("Six"))
+        assertNull(SmbFilenameParser.parseSeasonFolderNumber("Six Feet Under"))
+        assertNull(SmbFilenameParser.parseSeasonFolderNumber("Si può fare"))
+        assertNull(SmbFilenameParser.parseSeasonFolderNumber("Stix"))
+        assertEquals(1, SmbFilenameParser.parseSeasonFolderNumber("S01"))
+        assertEquals(2, SmbFilenameParser.parseSeasonFolderNumber("Season II"))
+        assertEquals(3, SmbFilenameParser.parseSeasonFolderNumber("Serie III"))
+        assertEquals(4, SmbFilenameParser.parseSeasonFolderNumber("Stagione IV"))
+        assertEquals(2, SmbFilenameParser.parseSeasonFolderNumber("St.II"))
+
+        val sixFeetUnder = SmbFilenameParser.parseMediaFile(
+            relativePath = "Series/Six Feet Under/S01E01.mkv",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertTrue(sixFeetUnder.isEpisode)
+        assertEquals("Six Feet Under", sixFeetUnder.title)
+        assertEquals(1, sixFeetUnder.season)
+        assertEquals(1, sixFeetUnder.episode)
 
         // Telefilm folder infers SERIES kind and is treated as generic library container dir
         assertEquals(ServerMediaKind.SERIES, SmbFilenameParser.inferLibraryKindFromFolderName("Telefilm"))
