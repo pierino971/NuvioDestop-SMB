@@ -8,6 +8,8 @@ import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
 import com.nuvio.app.features.servers.ServerIndexEntry
 import com.nuvio.app.features.servers.ServerItemDetails
+import com.nuvio.app.features.servers.ServerItemFileDetails
+import com.nuvio.app.features.servers.fileDetailsFromCandidates
 import com.nuvio.app.features.servers.ServerLibrary
 import com.nuvio.app.features.servers.ServerMediaKind
 import com.nuvio.app.features.servers.ServerPage
@@ -583,6 +585,13 @@ internal class SiloProvider(
 
     override suspend fun candidates(session: ServerSession, itemId: String): List<ServerCandidate> =
         mapper(session).candidates(itemId, watchState(session, itemId).versions)
+
+    override suspend fun fileDetails(
+        session: ServerSession,
+        itemId: String,
+        season: Int?,
+        episode: Int?,
+    ): ServerItemFileDetails? = fileDetailsFromCandidates(session, itemId, season, episode)
 
     override suspend fun preparePlayback(session: ServerSession, request: ServerPlaybackRequest): ServerPlaybackSession {
         val credential = credential(session)

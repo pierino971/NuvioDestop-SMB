@@ -110,6 +110,40 @@ internal class ServerMatcher(
         }
     }
 
+    /**
+     * Resolves a catalog title (movie or whole series, without requiring a specific episode)
+     * to matching [ServerItemRef]s on [connection], reusing the same lookup/index pipeline as [match].
+     */
+    suspend fun matchTitle(
+        connection: ServerConnection,
+        type: String,
+        parentId: String,
+        forceRefresh: Boolean = false,
+        fallbackName: String? = null,
+    ): List<ServerItemRef> {
+        if (ServerItemRef.isServerId(parentId)) return emptyList()
+        val kind = ServerMediaKind.fromContentType(type) ?: return emptyList()
+        if (!supports(connection, kind)) return emptyList()
+        val meta = cachedMeta(type, parentId)
+        val metaImdb = meta?.imdbId?.takeIf { it.startsWith("tt") }
+        val ids = parseTrackingExternalIds(parentId).mergeMissing(TrackingExternalIds(imdb = metaImdb))
+        if (ids.catalogIds().isEmpty()) return emptyList()
+        val nameKey = "${kind.contentType}:$parentId"
+        val title = synchronized(lock) {
+            (meta?.titleName() ?: titleNames.remove(nameKey))?.also {
+                titleNames.putBounded(nameKey, it, TITLE_NAME_CACHE_SIZE)
+            }
+        }
+        val req = MatchRequest(
+            kind = kind,
+            parentId = parentId,
+            ids = ids,
+            name = title?.name ?: fallbackName?.trim()?.takeIf { it.isNotEmpty() },
+            year = title?.year,
+        )
+        return titleItemIds(connection, req, forceRefresh).map { ServerItemRef(connection.id, it) }
+    }
+
     private suspend fun titleItemIds(connection: ServerConnection, request: MatchRequest, forceRefresh: Boolean): List<String> {
         val ids = withConvertedIds(request)
         val libraries = connection.selectedLibraries(request.kind)

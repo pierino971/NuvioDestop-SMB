@@ -2,7 +2,14 @@ package com.nuvio.app.features.player
 
 import android.app.Application
 import androidx.compose.ui.Modifier
+import com.nuvio.app.features.servers.FakeServerProvider
+import com.nuvio.app.features.servers.ServerItemRef
+import com.nuvio.app.features.servers.ServerPlayback
+import com.nuvio.app.features.servers.ServerStreams
+import com.nuvio.app.features.servers.installFakeServer
+import com.nuvio.app.features.servers.removeFakeServer
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -358,6 +365,85 @@ class PlayerEngineSwitchTrackPreferenceTest {
         assertFalse(runtime.engineFailoverTriggered)
         assertTrue(runtime.maybeFailoverPlaybackEngine(resolvedAutoEngine = AndroidPlaybackEngine.ExoPlayer))
         assertEquals(AndroidPlaybackEngine.Libmpv, runtime.playbackEngineOverride)
+    }
+
+    @Test
+    fun libraryServerWithoutTranscodingFailsOverToLibmpvWithoutLooping() = runBlocking {
+        val provider = FakeServerProvider(transcodes = false)
+        val connection = installFakeServer(provider)
+        try {
+            val stream = ServerStreams.candidates(ServerItemRef(connection.id, "42")).single()
+            val prepared = ServerPlayback.prepare(stream)
+            val url = assertNotNull(prepared.playableDirectUrl)
+            assertFalse(ServerPlayback.canFallback(url))
+
+            val runtime = failoverRuntime().apply {
+                activeSourceUrl = url
+                activeProviderAddonId = stream.addonId
+                playerController = FakeController(playbackEngine = AndroidPlaybackEngine.ExoPlayer)
+                resetIdentityStateIfNeeded()
+            }
+
+            // First ExoPlayer error (e.g. Xvid/AC3 on indexed SMB): skips non-transcoding server fallback
+            // and switches directly to Libmpv without requesting a new stream URL.
+            runtime.handlePlaybackError(
+                message = "MediaCodecVideoRenderer error",
+                resolvedAutoEngine = AndroidPlaybackEngine.ExoPlayer,
+            )
+            assertEquals(AndroidPlaybackEngine.Libmpv, runtime.playbackEngineOverride)
+            assertNull(runtime.errorMessage)
+            assertEquals(url, runtime.activeSourceUrl)
+            assertEquals(1, provider.playbackRequests.size)
+
+            // Second error after failover does NOT loop: surfaces the error and stops.
+            runtime.playerController = FakeController(playbackEngine = AndroidPlaybackEngine.Libmpv)
+            runtime.handlePlaybackError(
+                message = "Libmpv failed too",
+                resolvedAutoEngine = AndroidPlaybackEngine.ExoPlayer,
+            )
+            assertEquals("Libmpv failed too", runtime.errorMessage)
+            assertEquals(1, provider.playbackRequests.size)
+
+            ServerPlayback.stop(url)
+        } finally {
+            removeFakeServer()
+        }
+    }
+
+    @Test
+    fun transcodingServerWhoseFallbackReturnsNullStillFailsOverToLibmpv() = runBlocking {
+        // Provider advertises TRANSCODING so canFallback() is true, but preparePlayback throws UNSUPPORTED
+        // when allowDirectPlay = false so async ServerPlayback.fallback() returns null.
+        val provider = FakeServerProvider(
+            transcodes = false,
+            supportsTranscoding = true,
+        )
+        val connection = installFakeServer(provider)
+        try {
+            val stream = ServerStreams.candidates(ServerItemRef(connection.id, "42")).single()
+            val prepared = ServerPlayback.prepare(stream)
+            val url = assertNotNull(prepared.playableDirectUrl)
+            assertTrue(ServerPlayback.canFallback(url))
+
+            val runtime = failoverRuntime().apply {
+                activeSourceUrl = url
+                activeProviderAddonId = stream.addonId
+                playerController = FakeController(playbackEngine = AndroidPlaybackEngine.ExoPlayer)
+                resetIdentityStateIfNeeded()
+            }
+
+            runtime.handlePlaybackError(
+                message = "Decoder error",
+                resolvedAutoEngine = AndroidPlaybackEngine.ExoPlayer,
+            )
+            runtime.credentialRefreshJob?.join()
+
+            assertEquals(AndroidPlaybackEngine.Libmpv, runtime.playbackEngineOverride)
+            assertNull(runtime.errorMessage)
+            ServerPlayback.stop(url)
+        } finally {
+            removeFakeServer()
+        }
     }
 
     @Test

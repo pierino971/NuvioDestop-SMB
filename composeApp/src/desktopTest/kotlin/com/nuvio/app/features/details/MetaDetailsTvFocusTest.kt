@@ -183,7 +183,7 @@ class MetaDetailsTvFocusTest {
         compose.waitForIdle()
         compose.onNodeWithText("Play", useUnmergedTree = false).assertIsFocused()
 
-        // 4. Press RIGHT from Play -> reaches More actions; Enter expands secondary action
+        // 4. Press RIGHT from Play -> reaches More actions; Enter opens labeled actions dialog
         compose.runOnIdle {
             assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Right), "Right from Play should move to More actions")
         }
@@ -195,21 +195,19 @@ class MetaDetailsTvFocusTest {
         }
         compose.waitForIdle()
 
-        // Left from More actions reaches expanded "Add to Library" action and activates it
-        compose.runOnIdle {
-            assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Left), "Left from More actions should reach Add to Library")
-        }
+        // Labeled menu dialog opens and auto-focuses the first labeled action ("Add to Library"); Enter activates & closes it
+        compose.mainClock.advanceTimeBy(250L)
         compose.waitForIdle()
-        compose.onNodeWithContentDescription("Add to Library").assertIsFocused()
-        compose.onNodeWithContentDescription("Add to Library").performKeyInput {
+        compose.onNodeWithText("Add to Library").assertIsFocused()
+        compose.onNodeWithText("Add to Library").performKeyInput {
             pressKey(Key.Enter)
         }
         compose.waitForIdle()
         assertEquals(1, saveClicked, "Pressing Enter on Add to Library should invoke onClick")
 
-        // Left again returns to Play and Enter activates Play
+        // Back on DetailActionButtons, Play can be re-focused and activated via Enter
         compose.runOnIdle {
-            assertTrue(focusManagerRef!!.moveFocus(FocusDirection.Left), "Left from Add to Library should return to Play")
+            assertTrue(ContentEntry.request(), "ContentEntry.request() should return to Play after closing menu")
         }
         compose.waitForIdle()
         compose.onNodeWithText("Play", useUnmergedTree = false).assertIsFocused()

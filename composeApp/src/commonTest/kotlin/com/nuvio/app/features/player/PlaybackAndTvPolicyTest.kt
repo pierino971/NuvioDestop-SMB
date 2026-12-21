@@ -87,8 +87,8 @@ class PlaybackAndTvPolicyTest {
         assertFalse(defaultExoNativeMemoryEnabledFor(sdkInt = 25, isLowRam = true))
         assertFalse(defaultExoNativeMemoryEnabledFor(sdkInt = ANDROID_API_P, isLowRam = false))
 
-        assertTrue(defaultAndroidLibmpvYuv420pEnabledFor(sdkInt = ANDROID_API_P, isAmlogic = false))
-        assertTrue(defaultAndroidLibmpvYuv420pEnabledFor(sdkInt = 30, isAmlogic = true))
+        assertFalse(defaultAndroidLibmpvYuv420pEnabledFor(sdkInt = ANDROID_API_P, isAmlogic = false))
+        assertFalse(defaultAndroidLibmpvYuv420pEnabledFor(sdkInt = 30, isAmlogic = true))
         assertFalse(defaultAndroidLibmpvYuv420pEnabledFor(sdkInt = 30, isAmlogic = false))
 
         assertTrue(shouldApplyLegacyGlesColorOptionsFor(sdkInt = ANDROID_API_P, isAmlogic = false))

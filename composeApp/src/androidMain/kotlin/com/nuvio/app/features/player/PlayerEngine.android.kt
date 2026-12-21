@@ -334,6 +334,8 @@ private fun ExoPlayerSurface(
     val centerMixLevelDb = remember { AtomicInteger(0) }
     // The current player's FFmpeg audio renderer, for center mix changes during playback.
     val ffmpegAudioRenderer = remember { AtomicReference<FfmpegAudioRenderer?>(null) }
+    val activeVideoDecoderName = remember(playerSourceKey) { AtomicReference<String?>(null) }
+    val activeAudioDecoderName = remember(playerSourceKey) { AtomicReference<String?>(null) }
     val latestExternalSubtitleMimeType = rememberUpdatedState(selectedExternalSubtitleMimeType)
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
     var videoAspectRatio by remember(playerSourceKey) { mutableStateOf(0f) }
@@ -1045,6 +1047,38 @@ private fun ExoPlayerSurface(
             ) {
                 applyExoVideoFrameRate(format.frameRate)
             }
+
+            override fun onVideoDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                activeVideoDecoderName.set(decoderName.takeIf { it.isNotBlank() })
+            }
+
+            override fun onVideoDisabled(
+                eventTime: AnalyticsListener.EventTime,
+                decoderCounters: androidx.media3.exoplayer.DecoderCounters,
+            ) {
+                activeVideoDecoderName.set(null)
+            }
+
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long,
+            ) {
+                activeAudioDecoderName.set(decoderName.takeIf { it.isNotBlank() })
+            }
+
+            override fun onAudioDisabled(
+                eventTime: AnalyticsListener.EventTime,
+                decoderCounters: androidx.media3.exoplayer.DecoderCounters,
+            ) {
+                activeAudioDecoderName.set(null)
+            }
         }
         exoPlayer.addListener(listener)
         exoPlayer.addAnalyticsListener(analyticsListener)
@@ -1186,18 +1220,27 @@ private fun ExoPlayerSurface(
                 override suspend fun getMediaInfo(): PlayerMediaInfo {
                     val video = exoPlayer.videoFormat
                     val audio = exoPlayer.audioFormat
+                    val videoDecoder = activeVideoDecoderName.get()
+                    val audioDecoder = activeAudioDecoderName.get()
+                        ?: ffmpegAudioRenderer.get()?.takeIf { it.isAudioPathActive() }?.name
+                    val droppedFrames = exoPlayer.videoDecoderCounters?.droppedBufferCount?.toLong()?.coerceAtLeast(0L)
+                    val displayHz = context.findActivity()?.activeDisplayRefreshRateHz()
                     return PlayerMediaInfo(
                         videoCodec = exoVideoCodec(video),
                         videoWidth = video?.width?.takeIf { it > 0 },
                         videoHeight = video?.height?.takeIf { it > 0 },
                         videoFrameRate = video?.frameRate?.takeIf { it > 0f },
                         videoBitrate = video?.bitrate?.takeIf { it > 0 },
+                        videoDecoderName = videoDecoder,
                         audioCodec = CustomDefaultTrackNameProvider.formatNameFromMime(audio?.sampleMimeType),
                         audioChannels = audio?.channelCount?.takeIf { it > 0 },
                         audioSampleRate = audio?.sampleRate?.takeIf { it > 0 },
+                        audioDecoderName = audioDecoder,
                         audioProfiles = exoAudioProfiles(audio),
                         hdr = video?.hdrFormats().orEmpty(),
                         bitDepth = video?.exoBitDepth(),
+                        displayRefreshRateHz = displayHz,
+                        droppedVideoFrames = droppedFrames,
                     )
                 }
 
@@ -2016,10 +2059,11 @@ private class NuvioLibmpvView(
             mpv.setOptionString("gpu-api", "opengl").logIfMpvError("gpu-api")
         }
         if (shouldApplyLegacyGlesColorOptions(sdkInt = Build.VERSION.SDK_INT, isAmlogic = isAmlogicDevice())) {
-            mpv.setOptionString("tone-mapping", "reinhard").logIfMpvError("tone-mapping")
-            mpv.setOptionString("target-prim", "bt.709").logIfMpvError("target-prim")
-            mpv.setOptionString("target-trc", "bt.1886").logIfMpvError("target-trc")
-            mpv.setOptionString("dither-depth", "8").logIfMpvError("dither-depth")
+            // Keep Mali-450 / GLES2 fragment shaders lean: disable dithering and heavy HDR
+            // tone-mapping/color-management passes so SDR 1080p runs zero-copy without frame drops.
+            mpv.setOptionString("dither-depth", "no").logIfMpvError("dither-depth")
+            mpv.setOptionString("tone-mapping", "clip").logIfMpvError("tone-mapping")
+            mpv.setOptionString("scaler-resizes-only", "yes").logIfMpvError("scaler-resizes-only")
         }
         mpv.setOptionString(
             "hwdec",
@@ -2180,11 +2224,19 @@ private class NuvioLibmpvView(
 
     suspend fun mediaInfo(): PlayerMediaInfo {
         if (released.get()) return PlayerMediaInfo()
+        val activityDisplayHz = context.findActivity()?.activeDisplayRefreshRateHz()
         return withContext(mpvDispatcher) {
             if (released.get()) {
                 PlayerMediaInfo()
             } else {
-                runCatching { mpvMediaInfo(mpv::getPropertyString) }.getOrDefault(PlayerMediaInfo())
+                runCatching {
+                    val info = mpvMediaInfo(mpv::getPropertyString)
+                    if (info.displayRefreshRateHz != null || activityDisplayHz == null) {
+                        info
+                    } else {
+                        info.copy(displayRefreshRateHz = activityDisplayHz)
+                    }
+                }.getOrDefault(PlayerMediaInfo())
             }
         }
     }

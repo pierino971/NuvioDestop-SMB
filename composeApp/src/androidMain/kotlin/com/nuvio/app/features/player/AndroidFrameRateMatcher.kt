@@ -25,7 +25,8 @@ internal class AndroidFrameRateMatcher(
     fun applyFrameRate(videoFps: Float, surface: Surface? = null): Boolean {
         if (!videoFps.isFinite() || videoFps < 10f || videoFps > 120f) return false
         val previousFps = lastAppliedFps
-        if (previousFps != null && abs(previousFps - videoFps) < 0.01f && surface === lastHintedSurface) {
+        val surfaceAlreadyHinted = Build.VERSION.SDK_INT < Build.VERSION_CODES.R || surface === lastHintedSurface
+        if (previousFps != null && abs(previousFps - videoFps) < 0.01f && surfaceAlreadyHinted) {
             return false
         }
         return runCatching {
@@ -45,19 +46,25 @@ internal class AndroidFrameRateMatcher(
                         val window = activity.window
                         val attrs = window?.attributes
                         if (window != null && attrs != null) {
-                            if (originalPreferredDisplayModeId == null) {
-                                originalPreferredDisplayModeId = attrs.preferredDisplayModeId
-                            }
-                            if (best.modeId != activeCandidate.modeId || attrs.preferredDisplayModeId != best.modeId) {
-                                attrs.preferredDisplayModeId = best.modeId
-                                window.attributes = attrs
+                            if (best.modeId == activeCandidate.modeId && attrs.preferredDisplayModeId == 0) {
+                                // Already running at the best refresh rate (e.g. system/slimboxTV AFR);
+                                // avoid touching WindowManager attributes needlessly.
                                 lastAppliedModeId = best.modeId
-                                changed = true
-                                Log.i(
-                                    AFR_TAG,
-                                    "Switched display mode ${activeCandidate.refreshRateHz}Hz -> ${best.refreshRateHz}Hz " +
-                                        "(modeId=${best.modeId}) for videoFps=$videoFps",
-                                )
+                            } else {
+                                if (originalPreferredDisplayModeId == null) {
+                                    originalPreferredDisplayModeId = attrs.preferredDisplayModeId
+                                }
+                                if (best.modeId != activeCandidate.modeId || attrs.preferredDisplayModeId != best.modeId) {
+                                    attrs.preferredDisplayModeId = best.modeId
+                                    window.attributes = attrs
+                                    lastAppliedModeId = best.modeId
+                                    changed = true
+                                    Log.i(
+                                        AFR_TAG,
+                                        "Switched display mode ${activeCandidate.refreshRateHz}Hz -> ${best.refreshRateHz}Hz " +
+                                            "(modeId=${best.modeId}) for videoFps=$videoFps",
+                                    )
+                                }
                             }
                         }
                     }
@@ -114,3 +121,18 @@ internal class AndroidFrameRateMatcher(
         refreshRateHz = refreshRate,
     )
 }
+
+internal fun Activity.activeDisplayRefreshRateHz(): Float? = runCatching {
+    val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        display
+    } else {
+        @Suppress("DEPRECATION")
+        windowManager?.defaultDisplay
+    } ?: return null
+    val rate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        display.mode?.refreshRate ?: display.refreshRate
+    } else {
+        display.refreshRate
+    }
+    rate.takeIf { it.isFinite() && it > 0f }
+}.getOrNull()

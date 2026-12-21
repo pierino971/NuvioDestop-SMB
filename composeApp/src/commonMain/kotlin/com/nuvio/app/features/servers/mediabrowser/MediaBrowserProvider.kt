@@ -7,6 +7,8 @@ import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
 import com.nuvio.app.features.servers.ServerIndexEntry
 import com.nuvio.app.features.servers.ServerItemDetails
+import com.nuvio.app.features.servers.ServerItemFileDetails
+import com.nuvio.app.features.servers.fileDetailsFromCandidates
 import com.nuvio.app.features.servers.ServerLibrary
 import com.nuvio.app.features.servers.ServerMediaKind
 import com.nuvio.app.features.servers.ServerPage
@@ -280,6 +282,13 @@ internal abstract class MediaBrowserProvider(
 
     override suspend fun candidates(session: ServerSession, itemId: String): List<ServerCandidate> =
         mapper(session).candidates(item(session, itemId, "MediaSources"))
+
+    override suspend fun fileDetails(
+        session: ServerSession,
+        itemId: String,
+        season: Int?,
+        episode: Int?,
+    ): ServerItemFileDetails? = fileDetailsFromCandidates(session, itemId, season, episode)
 
     override suspend fun setPlayed(session: ServerSession, itemId: String, played: Boolean) {
         val endpoint = playedEndpoint(session.userId, itemId)

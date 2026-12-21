@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAddCheckCircle
 import androidx.compose.material.icons.rounded.Star
@@ -67,6 +68,7 @@ fun EpisodeWatchedActionSheet(
     showPlayManually: Boolean = false,
     onPlayManually: (() -> Unit)? = null,
     ratingMedia: TrackingMediaReference? = null,
+    onFileDetailsClick: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val coroutineScope = rememberCoroutineScope()
@@ -180,6 +182,16 @@ fun EpisodeWatchedActionSheet(
                                 },
                             )
                         }
+                        if (onFileDetailsClick != null) {
+                            NuvioBottomSheetActionRow(
+                                icon = Icons.Default.Folder,
+                                title = stringResource(Res.string.media_file_details_action),
+                                onClick = {
+                                    onFileDetailsClick()
+                                    dismiss()
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -196,6 +208,7 @@ fun SeasonWatchedActionSheet(
     onDismiss: () -> Unit,
     onToggleSeasonWatched: () -> Unit,
     onMarkPreviousSeasonsWatched: () -> Unit,
+    onFileDetailsClick: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val coroutineScope = rememberCoroutineScope()
@@ -243,6 +256,18 @@ fun SeasonWatchedActionSheet(
                     title = stringResource(Res.string.episode_mark_previous_seasons_watched),
                     onClick = {
                         onMarkPreviousSeasonsWatched()
+                        coroutineScope.launch {
+                            dismissNuvioBottomSheet(sheetState = sheetState, onDismiss = onDismiss)
+                        }
+                    },
+                )
+            }
+            if (onFileDetailsClick != null) {
+                NuvioBottomSheetActionRow(
+                    icon = Icons.Default.Folder,
+                    title = stringResource(Res.string.media_file_details_action),
+                    onClick = {
+                        onFileDetailsClick()
                         coroutineScope.launch {
                             dismissNuvioBottomSheet(sheetState = sheetState, onDismiss = onDismiss)
                         }

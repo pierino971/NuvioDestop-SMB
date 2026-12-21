@@ -854,7 +854,7 @@ internal class JvmSmbTransport(
         private const val SHARE_ENUM_TOTAL_TIMEOUT_MS = 55_000L
         private const val SHARE_ENUM_RETRY_MIN_REMAINING_MS = 8_000L
         private const val DESKTOP_READ_BUFFER_BYTES = 1024 * 1024
-        private const val ANDROID_READ_BUFFER_BYTES = 256 * 1024
+        private const val ANDROID_READ_BUFFER_BYTES = 512 * 1024
         private val AUTH_NT_STATUS_CODES = setOf(
             0xC0000064L, // STATUS_NO_SUCH_USER
             0xC000006AL, // STATUS_WRONG_PASSWORD

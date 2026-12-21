@@ -350,6 +350,11 @@ internal class NuvioTailnetHostServer(
                     },
                     castNames = movie.metadata.cast.map { it.name },
                     directorNames = movie.metadata.directors,
+                    parsedTitle = movie.parsedTitle,
+                    parsedYear = movie.parsedYear,
+                    tmdbEnriched = movie.metadata.tmdbEnriched,
+                    libraryName = lib.name,
+                    libraryKind = lib.kind,
                 )
                 writeJsonResponse(output, 200, "OK", json.encodeToString(details), headOnly)
                 return
@@ -438,6 +443,11 @@ internal class NuvioTailnetHostServer(
                     castNames = combined.metadata.cast.map { it.name },
                     directorNames = combined.metadata.directors,
                     status = combined.metadata.status,
+                    parsedTitle = combined.parsedTitle,
+                    parsedYear = combined.parsedYear,
+                    tmdbEnriched = combined.metadata.tmdbEnriched,
+                    libraryName = lib.name,
+                    libraryKind = lib.kind,
                 )
                 writeJsonResponse(output, 200, "OK", json.encodeToString(details), headOnly)
                 return
@@ -477,6 +487,11 @@ internal class NuvioTailnetHostServer(
                     castNames = series.metadata.cast.map { it.name },
                     directorNames = series.metadata.directors,
                     status = series.metadata.status,
+                    parsedTitle = series.parsedTitle,
+                    parsedYear = series.parsedYear,
+                    tmdbEnriched = series.metadata.tmdbEnriched,
+                    libraryName = lib.name,
+                    libraryKind = lib.kind,
                 )
                 writeJsonResponse(output, 200, "OK", json.encodeToString(epDetails), headOnly)
                 return
@@ -745,7 +760,6 @@ internal class NuvioTailnetHostServer(
                     val read = byteReader.readAt(offset, buffer, toRead)
                     if (read <= 0) break
                     output.write(buffer, 0, read)
-                    output.flush()
                     offset += read
                     remaining -= read
                 }
@@ -871,7 +885,7 @@ internal class NuvioTailnetHostServer(
 
     companion object {
         private const val MAX_WORKER_THREADS = 8
-        private const val OUTPUT_BUFFER_SIZE = 16 * 1024
+        private const val OUTPUT_BUFFER_SIZE = 64 * 1024
         private const val STREAM_CHUNK_SIZE = 256 * 1024
         private const val MAX_HEADER_LINE_LENGTH = 8192
         private const val MAX_HEADER_COUNT = 100

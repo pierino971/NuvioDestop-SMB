@@ -1078,6 +1078,13 @@ tasks.withType<KotlinCompilationTask<*>>().configureEach {
 
 tasks.withType<org.gradle.api.tasks.testing.Test>().matching { it.name == "desktopTest" }.configureEach {
     jvmArgs("--add-opens=java.desktop/java.awt.event=ALL-UNNAMED")
+    val testHome = layout.buildDirectory.dir("tmp/desktopTestHome")
+    systemProperty("user.home", testHome.get().asFile.absolutePath)
+    doFirst {
+        val dir = testHome.get().asFile
+        dir.deleteRecursively()
+        dir.mkdirs()
+    }
 }
 
 kotlin {

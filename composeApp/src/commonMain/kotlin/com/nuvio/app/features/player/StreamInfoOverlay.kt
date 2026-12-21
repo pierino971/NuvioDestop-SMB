@@ -96,10 +96,18 @@ internal fun StreamInfoOverlay(
                 }
             }
 
-            if (mediaInfo.videoCodec != null || mediaInfo.videoWidth != null || mediaInfo.videoFrameRate != null) {
+            if (
+                mediaInfo.videoCodec != null ||
+                mediaInfo.videoWidth != null ||
+                mediaInfo.videoFrameRate != null ||
+                mediaInfo.videoDecoderName != null ||
+                mediaInfo.displayRefreshRateHz != null ||
+                mediaInfo.droppedVideoFrames != null
+            ) {
                 StreamInfoSection(stringResource(Res.string.stream_info_section_video)) {
                     StreamInfoRow {
                         StreamInfoItem(stringResource(Res.string.stream_info_codec), mediaInfo.videoCodec)
+                        StreamInfoItem(stringResource(Res.string.stream_info_decoder), mediaInfo.videoDecoderName)
                         StreamInfoItem(
                             stringResource(Res.string.stream_info_resolution),
                             if (mediaInfo.videoWidth != null && mediaInfo.videoHeight != null) {
@@ -108,20 +116,30 @@ internal fun StreamInfoOverlay(
                         )
                         StreamInfoItem(
                             stringResource(Res.string.stream_info_frame_rate),
-                            mediaInfo.videoFrameRate?.let { "${formatDecimal(it.toDouble(), 3)} fps" },
+                            formatFrameRateVsDisplay(mediaInfo.videoFrameRate, mediaInfo.displayRefreshRateHz),
                         )
                         StreamInfoItem(
                             stringResource(Res.string.stream_info_bitrate),
                             mediaInfo.videoBitrate?.let(::formatBitrate),
                         )
+                        StreamInfoItem(
+                            stringResource(Res.string.stream_info_dropped_frames),
+                            mediaInfo.droppedVideoFrames?.toString(),
+                        )
                     }
                 }
             }
 
-            if (mediaInfo.audioCodec != null || mediaInfo.audioChannels != null || audioTrack?.language != null) {
+            if (
+                mediaInfo.audioCodec != null ||
+                mediaInfo.audioChannels != null ||
+                mediaInfo.audioDecoderName != null ||
+                audioTrack?.language != null
+            ) {
                 StreamInfoSection(stringResource(Res.string.stream_info_section_audio)) {
                     StreamInfoRow {
                         StreamInfoItem(stringResource(Res.string.stream_info_codec), mediaInfo.audioCodec)
+                        StreamInfoItem(stringResource(Res.string.stream_info_decoder), mediaInfo.audioDecoderName)
                         StreamInfoItem(
                             stringResource(Res.string.stream_info_channels),
                             mediaInfo.audioChannels?.let(::formatChannelLayout),
@@ -264,6 +282,20 @@ private fun formatChannelLayout(channels: Int): String =
         else -> "${channels}ch"
     }
 
+private fun formatFrameRateVsDisplay(
+    videoFps: Float?,
+    displayRefreshRateHz: Float?,
+): String? {
+    val fpsPart = videoFps?.takeIf { it.isFinite() && it > 0f }?.let { "${formatDecimal(it.toDouble(), 3)} fps" }
+    val hzPart = displayRefreshRateHz?.takeIf { it.isFinite() && it > 0f }?.let { "${formatDecimal(it.toDouble(), 3)} Hz" }
+    return when {
+        fpsPart != null && hzPart != null -> "$fpsPart / $hzPart"
+        fpsPart != null -> fpsPart
+        hzPart != null -> hzPart
+        else -> null
+    }
+}
+
 private fun formatDecimal(value: Double, decimals: Int): String {
     var factor = 1.0
     repeat(decimals) { factor *= 10 }
@@ -297,26 +329,41 @@ internal fun rememberStreamInfoSections(
             stringResource(Res.string.stream_info_server) to serverPlayback,
         ),
     )
-    val video = if (mediaInfo.videoCodec != null || mediaInfo.videoWidth != null || mediaInfo.videoFrameRate != null) {
+    val video = if (
+        mediaInfo.videoCodec != null ||
+        mediaInfo.videoWidth != null ||
+        mediaInfo.videoFrameRate != null ||
+        mediaInfo.videoDecoderName != null ||
+        mediaInfo.displayRefreshRateHz != null ||
+        mediaInfo.droppedVideoFrames != null
+    ) {
         PlayerControlInfoSection(
             title = stringResource(Res.string.stream_info_section_video),
             items = items(
                 stringResource(Res.string.stream_info_codec) to mediaInfo.videoCodec,
+                stringResource(Res.string.stream_info_decoder) to mediaInfo.videoDecoderName,
                 stringResource(Res.string.stream_info_resolution) to
                     if (mediaInfo.videoWidth != null && mediaInfo.videoHeight != null) {
                         formatResolution(mediaInfo.videoWidth, mediaInfo.videoHeight)
                     } else null,
                 stringResource(Res.string.stream_info_frame_rate) to
-                    mediaInfo.videoFrameRate?.let { "${formatDecimal(it.toDouble(), 3)} fps" },
+                    formatFrameRateVsDisplay(mediaInfo.videoFrameRate, mediaInfo.displayRefreshRateHz),
                 stringResource(Res.string.stream_info_bitrate) to mediaInfo.videoBitrate?.let(::formatBitrate),
+                stringResource(Res.string.stream_info_dropped_frames) to mediaInfo.droppedVideoFrames?.toString(),
             ),
         )
     } else null
-    val audio = if (mediaInfo.audioCodec != null || mediaInfo.audioChannels != null || audioTrack?.language != null) {
+    val audio = if (
+        mediaInfo.audioCodec != null ||
+        mediaInfo.audioChannels != null ||
+        mediaInfo.audioDecoderName != null ||
+        audioTrack?.language != null
+    ) {
         PlayerControlInfoSection(
             title = stringResource(Res.string.stream_info_section_audio),
             items = items(
                 stringResource(Res.string.stream_info_codec) to mediaInfo.audioCodec,
+                stringResource(Res.string.stream_info_decoder) to mediaInfo.audioDecoderName,
                 stringResource(Res.string.stream_info_channels) to mediaInfo.audioChannels?.let(::formatChannelLayout),
                 stringResource(Res.string.stream_info_sample_rate) to
                     mediaInfo.audioSampleRate?.let { "${formatDecimal(it / 1000.0, 1)} kHz" },

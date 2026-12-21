@@ -146,6 +146,35 @@ data class ServerCandidate(
     val sizeBytes: Long?,
 )
 
+data class ServerFileDetailEntry(
+    val fileName: String,
+    val relativePath: String,
+    val sizeBytes: Long? = null,
+    val lastModifiedEpochMs: Long? = null,
+    val qualityTags: List<String> = emptyList(),
+    val season: Int? = null,
+    val episode: Int? = null,
+    val episodeTitle: String? = null,
+    val sidecarSubtitles: List<String> = emptyList(),
+)
+
+data class ServerItemFileDetails(
+    val serverName: String,
+    val providerName: String,
+    val shareOrServerUrl: String,
+    val libraryName: String? = null,
+    val libraryKind: ServerMediaKind? = null,
+    val folderPaths: List<String> = emptyList(),
+    val displayTitle: String,
+    val parsedTitle: String? = null,
+    val parsedYear: Int? = null,
+    val externalIds: TrackingExternalIds = TrackingExternalIds(),
+    val tmdbMatched: Boolean? = null,
+    val localArtworkPaths: List<String> = emptyList(),
+    val files: List<ServerFileDetailEntry> = emptyList(),
+    val note: String? = null,
+)
+
 data class ServerPlaybackRequest(
     val target: ServerPlaybackTarget,
     val capabilities: ServerPlayerCapabilities,

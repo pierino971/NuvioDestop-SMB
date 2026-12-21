@@ -1,7 +1,13 @@
 package com.nuvio.app.features.servers.smb
 
 import com.nuvio.app.features.catalog.CatalogTarget
+import com.nuvio.app.features.downloads.DownloadItem
+import com.nuvio.app.features.downloads.DownloadStatus
 import com.nuvio.app.features.library.LibraryItem
+import com.nuvio.app.features.servers.downloadItemToFileDetails
+import com.nuvio.app.features.servers.formatExternalIdsSummary
+import com.nuvio.app.features.servers.formatFileSizeWithBytes
+import com.nuvio.app.features.servers.formatMediaFileDetailsReport
 import com.nuvio.app.features.library.LibraryRepository
 import com.nuvio.app.features.library.libraryItemKey
 import com.nuvio.app.features.library.reconcileLibrarySnapshot
@@ -1423,6 +1429,227 @@ class SmbProviderIntegrationTest {
         val sevId1 = ServerItemRef.parse(p1.items.single().preview.id)!!.itemId
         val foundS2E1 = multiProvider.findEpisode(multiSession, sevId1, season = 2, episode = 1)
         assertNotNull(foundS2E1)
+    }
+
+    @Test
+    fun smbPreparePlaybackRejectsTranscodeAndIndexerAutoHealsStaleSeasonTitles() = runTest {
+        val transport = FakeSmbTransport(
+            files = linkedMapOf(
+                "Breaking Bad/1° Serie/01.avi" to FakeFile(size = 700_000_000L),
+                "Breaking Bad/2' Season/02.avi" to FakeFile(size = 710_000_000L),
+                "Healthy Show/Season 01/S01E01.mkv" to FakeFile(size = 1_500_000_000L),
+            ),
+        )
+        val enricher = SmbMetadataEnricher(
+            httpGet = { url -> mockTmdbResponse(url) },
+            apiKeyProvider = { "test-tmdb-key" },
+            languageProvider = { "en" },
+        )
+        val storage = mutableMapOf<String, String>()
+        val provider = SmbProvider(
+            transport = transport,
+            enricher = enricher,
+            indexStorageRead = storage::get,
+            indexStorageWrite = { k, v -> if (v == null) storage.remove(k) else storage[k] = v },
+            indexStorageClear = storage::clear,
+            nowMs = { 1_700_000_000_000L },
+        )
+        ServerProviders.registered.removeAll { it.id == SmbProvider.ID }
+        ServerProviders.registered += provider
+
+        val conn = ServerRepository.connect(provider) {
+            provider.signIn(
+                address = "smb://nas.local/Series",
+                username = "",
+                password = "",
+                domain = "",
+                guest = true,
+                displayName = "NAS",
+                customFolders = listOf(SmbFolderConfig("", "Series", ServerMediaKind.SERIES, selected = true)),
+            )
+        }
+        installedConnectionIds += conn.id
+        val session = ServerRepository.session(conn.id)!!
+        val lib = conn.libraries.single()
+
+        // 1. preparePlayback MUST reject allowDirectPlay = false with ServerFailure.UNSUPPORTED (no transcode loop)
+        val page = provider.libraryPage(session, lib, start = 0, limit = 20)
+        val bbItem = page.items.first { it.preview.name == "Breaking Bad" }
+        val bbRef = ServerItemRef.parse(bbItem.preview.id)!!
+        val bbEp1 = provider.findEpisode(session, bbRef.itemId, season = 1, episode = 1)!!
+        val epCandidates = provider.candidates(session, bbEp1.itemId)
+        val err = assertFailsWith<ServerException> {
+            provider.preparePlayback(
+                session,
+                ServerPlaybackRequest(
+                    target = epCandidates.first().target,
+                    capabilities = ServerPlayerCapabilities(directPlayAll = true, allowDirectPlay = false),
+                ),
+            )
+        }
+        assertEquals(ServerFailure.UNSUPPORTED, err.failure)
+
+        // 2. Simulate a pre-fix stale cache where "Breaking Bad/ 1° Serie/01.avi" was wrongly stored as
+        // parsedTitle="1° Serie" with bogus metadata, while Healthy Show has valid cached metadata.
+        val location = SmbLocation.parse(conn.address).location
+        val creds = SmbCredentials.decode(session.token)
+        val indexer = SmbIndexer(transport = transport, enricher = enricher, nowMs = { 1_700_000_000_000L })
+        val freshIndex = indexer.indexLibrary(
+            connectionId = conn.id,
+            location = location,
+            credentials = creds,
+            library = lib,
+            previous = null,
+            forceRefresh = false,
+        )
+        val healthyBefore = freshIndex.series.first { it.parsedTitle == "Healthy Show" }
+            .copy(
+                metadata = SmbRichMetadata(title = "Healthy Cached Title", tmdbEnriched = true),
+                externalIds = SmbExternalIds(tmdb = 77777L),
+            )
+        val staleBreakingBad = freshIndex.series.first { it.parsedTitle == "Breaking Bad" }
+            .copy(
+                id = "s:stale-1-serie",
+                parsedTitle = "1° Serie",
+                externalIds = SmbExternalIds(tmdb = 999999L),
+                metadata = SmbRichMetadata(title = "Wrong Bogus Show", tmdbEnriched = true),
+            )
+        val stalePrevious = freshIndex.copy(series = listOf(staleBreakingBad, healthyBefore))
+
+        // Routine reindex with identical fingerprints (forceRefresh = false, forceRebuildMetadata = false)
+        // MUST auto-bypass fast path because of stale "1° Serie" parsedTitle, heal Breaking Bad without
+        // carrying over bogus metadata/tmdb ID, and preserve Healthy Show's cached metadata!
+        val healed = indexer.indexLibrary(
+            connectionId = conn.id,
+            location = location,
+            credentials = creds,
+            library = lib,
+            previous = stalePrevious,
+            forceRefresh = false,
+            forceRebuildMetadata = false,
+        )
+        val healedBb = healed.series.firstOrNull { it.parsedTitle == "Breaking Bad" }
+        assertNotNull(healedBb, "Stale '1° Serie' entry should auto-heal into 'Breaking Bad'")
+        assertTrue(healed.series.none { it.parsedTitle == "1° Serie" })
+        assertTrue(healedBb.externalIds.tmdb != 999999L, "Stale bogus TMDB id must NOT carry over when parsedTitle changes")
+        assertEquals(listOf(1 to 1, 2 to 2), healedBb.episodes.map { it.season to it.episode }.sortedBy { it.first })
+
+        val keptHealthy = healed.series.firstOrNull { it.parsedTitle == "Healthy Show" }
+        assertNotNull(keptHealthy)
+        assertEquals("Healthy Cached Title", keptHealthy.displayTitle)
+        assertEquals(77777L, keptHealthy.externalIds.tmdb)
+    }
+
+    @Test
+    fun smbProviderFileDetailsCoversMovieMergedSeriesEpisodeAndPlainTextReport() = runTest {
+        val transport = FakeSmbTransport(
+            files = linkedMapOf(
+                "Movies/The Matrix (1999)/The.Matrix.1999.1080p.BluRay.x264.AC3.mkv" to FakeFile(size = 8_589_934_592L),
+                "Movies/The Matrix (1999)/The.Matrix.1999.1080p.BluRay.x264.AC3.it.srt" to FakeFile(size = 42_000L),
+                "Movies/The Matrix (1999)/poster.jpg" to FakeFile(size = 50_000L),
+                "Part1/Severance/Season 01/S01E01.mkv" to FakeFile(size = 2_000_000_000L),
+                "Part2/Severance/Season 02/S02E01.mkv" to FakeFile(size = 2_500_000_000L),
+            ),
+        )
+        val storage = mutableMapOf<String, String>()
+        val provider = SmbProvider(
+            transport = transport,
+            enricher = SmbMetadataEnricher(apiKeyProvider = { "" }),
+            indexStorageRead = storage::get,
+            indexStorageWrite = { k, v -> if (v == null) storage.remove(k) else storage[k] = v },
+            indexStorageClear = storage::clear,
+            nowMs = { 1_700_000_000_000L },
+        )
+        ServerProviders.registered.removeAll { it.id == SmbProvider.ID }
+        ServerProviders.registered += provider
+
+        val conn = ServerRepository.connect(provider) {
+            provider.signIn(
+                address = "smb://nas.local/Media",
+                username = "",
+                password = "",
+                domain = "",
+                guest = true,
+                displayName = "Home NAS",
+                customFolders = listOf(
+                    SmbFolderConfig("Movies", "Movies", ServerMediaKind.MOVIE, selected = true),
+                    SmbFolderConfig("Part1", "Part1", ServerMediaKind.SERIES, selected = true),
+                    SmbFolderConfig("Part2", "Part2", ServerMediaKind.SERIES, selected = true),
+                ),
+            )
+        }
+        installedConnectionIds += conn.id
+        val session = ServerRepository.session(conn.id)!!
+
+        // Trigger initial index across all 3 libraries
+        val moviePage = provider.libraryPage(session, conn.libraries[0], start = 0, limit = 10)
+        val s1Page = provider.libraryPage(session, conn.libraries[1], start = 0, limit = 10)
+        provider.libraryPage(session, conn.libraries[2], start = 0, limit = 10)
+
+        val movieRef = ServerItemRef.parse(moviePage.items.single().preview.id)!!
+        val movieDetails = assertNotNull(provider.fileDetails(session, movieRef.itemId))
+        assertEquals("Home NAS", movieDetails.serverName)
+        assertEquals("SMB", movieDetails.providerName)
+        assertEquals("The Matrix", movieDetails.parsedTitle)
+        assertEquals(1999, movieDetails.parsedYear)
+        assertEquals(listOf("Movies/The Matrix (1999)"), movieDetails.folderPaths)
+        assertEquals(1, movieDetails.files.size)
+        assertEquals("The.Matrix.1999.1080p.BluRay.x264.AC3.mkv", movieDetails.files.single().fileName)
+        assertEquals(8_589_934_592L, movieDetails.files.single().sizeBytes)
+        assertTrue(movieDetails.files.single().sidecarSubtitles.any { "Italian" in it })
+        assertTrue(movieDetails.localArtworkPaths.any { "poster.jpg" in it })
+
+        // Merged series across Part1 + Part2 returns both seasons; episode-scoped returns only S02E01
+        val seriesRef = ServerItemRef.parse(s1Page.items.single().preview.id)!!
+        val mergedSeries = assertNotNull(provider.fileDetails(session, seriesRef.itemId))
+        assertEquals(listOf(1 to 1, 2 to 1), mergedSeries.files.map { it.season to it.episode })
+        assertEquals(listOf("Part1/Severance/Season 01", "Part2/Severance/Season 02"), mergedSeries.folderPaths)
+
+        val episodeScoped = assertNotNull(provider.fileDetails(session, seriesRef.itemId, season = 2, episode = 1))
+        assertEquals(1, episodeScoped.files.size)
+        assertEquals("S02E01.mkv", episodeScoped.files.single().fileName)
+
+        // Plain-text report formatting + size/IDs/download formatting
+        val report = formatMediaFileDetailsReport(listOf(movieDetails, episodeScoped))
+        assertTrue("Title: The Matrix" in report)
+        assertTrue("Path: Movies/The Matrix (1999)/The.Matrix.1999.1080p.BluRay.x264.AC3.mkv" in report)
+        assertTrue("8.0 GB (8,589,934,592 bytes)" in report)
+        assertTrue("S02E01 S02E01.mkv" in report)
+        assertEquals("TMDB:603 · IMDb:tt0133093", formatExternalIdsSummary(TrackingExternalIds(tmdb = 603L, imdb = "tt0133093")))
+        assertEquals("1.0 KB (1,024 bytes)", formatFileSizeWithBytes(1024L))
+
+        val downloadDetails = downloadItemToFileDetails(
+            DownloadItem(
+                id = "dl-1",
+                contentType = "movie",
+                parentMetaId = "tt0133093",
+                parentMetaType = "movie",
+                videoId = "tt0133093",
+                title = "The Matrix",
+                poster = null,
+                background = null,
+                logo = null,
+                seasonNumber = null,
+                episodeNumber = null,
+                episodeTitle = null,
+                episodeThumbnail = null,
+                sourceUrl = "https://example.com/matrix.mkv",
+                fileName = "The.Matrix.mkv",
+                localFileUri = "/downloads/Movies/The.Matrix.mkv",
+                providerName = "SMB",
+                streamTitle = "1080p BluRay",
+                streamSubtitle = "AC3 5.1",
+                status = DownloadStatus.Completed,
+                downloadedBytes = 2_000_000_000L,
+                totalBytes = 2_000_000_000L,
+                createdAtEpochMs = 1_700_000_000_000L,
+                updatedAtEpochMs = 1_700_000_000_000L,
+            ),
+        )
+        assertEquals("Download", downloadDetails.providerName)
+        assertEquals(listOf("/downloads/Movies"), downloadDetails.folderPaths)
+        assertEquals("The.Matrix.mkv", downloadDetails.files.single().fileName)
+        assertTrue(downloadDetails.note.orEmpty().contains("Completed"))
     }
 
     private data class FakeFile(

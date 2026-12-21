@@ -1,6 +1,7 @@
 package com.nuvio.app.features.library
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -41,13 +43,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.diagnostics.AppDiagnostics
 import com.nuvio.app.core.i18n.localizedByteUnit
+import com.nuvio.app.core.ui.MediaFileDetailsDialog
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import com.nuvio.app.core.ui.NuvioScreen
 import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.PlatformBackHandler
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.nuvioFocusBorder
+import com.nuvio.app.core.ui.secondaryClick
 import com.nuvio.app.features.home.components.HomeEmptyStateCard
+import com.nuvio.app.features.servers.MediaFileDetailsRequest
 import com.nuvio.app.features.servers.ServerProviders
 import com.nuvio.app.features.servers.ServerRepository
 import com.nuvio.app.features.servers.smb.SmbBrowseItem
@@ -60,6 +65,7 @@ import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_back
 import nuvio.composeapp.generated.resources.action_play
 import nuvio.composeapp.generated.resources.action_retry
+import nuvio.composeapp.generated.resources.media_file_details_action
 import nuvio.composeapp.generated.resources.smb_browser_empty_message
 import nuvio.composeapp.generated.resources.smb_browser_empty_title
 import nuvio.composeapp.generated.resources.smb_browser_load_failed
@@ -91,6 +97,7 @@ internal fun SmbFolderBrowserScreen(
     var isLoading by remember { mutableStateOf(true) }
     var entries by remember { mutableStateOf<List<SmbBrowseItem>>(emptyList()) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var inspectedItem by remember { mutableStateOf<SmbBrowseItem?>(null) }
 
     val smbProvider = remember {
         (ServerProviders.forId(SmbProvider.ID) as? SmbProvider) ?: SmbProvider.shared
@@ -278,6 +285,7 @@ internal fun SmbFolderBrowserScreen(
                                 onPlayFile(connectionId, entry)
                             }
                         },
+                        onInspectDetails = { inspectedItem = entry },
                     )
                 }
                 item(key = "smb-browser-bottom-spacer") {
@@ -286,12 +294,24 @@ internal fun SmbFolderBrowserScreen(
             }
         }
     }
+
+    MediaFileDetailsDialog(
+        request = inspectedItem?.let { item ->
+            MediaFileDetailsRequest.DirectSmbBrowse(
+                connectionId = connectionId,
+                item = item,
+            )
+        },
+        onDismiss = { inspectedItem = null },
+    )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SmbBrowseItemRow(
     item: SmbBrowseItem,
     onClick: () -> Unit,
+    onInspectDetails: () -> Unit,
 ) {
     val tokens = MaterialTheme.nuvio
     val shape = RoundedCornerShape(12.dp)
@@ -310,14 +330,18 @@ private fun SmbBrowseItemRow(
             .padding(vertical = 4.dp)
             .clip(shape)
             .nuvioFocusBorder(shape, borderWidth = 2.dp)
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onInspectDetails,
+            )
+            .secondaryClick(onInspectDetails),
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -362,6 +386,16 @@ private fun SmbBrowseItemRow(
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
                     contentDescription = stringResource(Res.string.action_play),
+                    tint = tokens.colors.textSecondary,
+                )
+            }
+            IconButton(
+                onClick = onInspectDetails,
+                modifier = Modifier.nuvioFocusBorder(CircleShape, borderWidth = 2.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = stringResource(Res.string.media_file_details_action),
                     tint = tokens.colors.textSecondary,
                 )
             }

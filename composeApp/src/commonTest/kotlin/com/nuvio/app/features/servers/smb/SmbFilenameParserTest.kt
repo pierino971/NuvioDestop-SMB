@@ -502,4 +502,64 @@ class SmbFilenameParserTest {
         assertEquals("Dune Part 1", moviePartPreserved.title)
         assertEquals(2021, moviePartPreserved.year)
     }
+
+    @Test
+    fun parsesItalianAndOrdinalSerieSeasonFoldersTelefilmAndXvidDivxCodecs() {
+        val variants = listOf(
+            "nome serie TV/ 1° Serie/ep01.avi" to (1 to 1),
+            "nome serie TV/ 1º Serie/ep02.avi" to (1 to 2),
+            "nome serie TV/ 1ª Serie/ep03.avi" to (1 to 3),
+            "nome serie TV/ 1' Serie/ep04.avi" to (1 to 4),
+            "nome serie TV/ 1' Season/ep05.avi" to (1 to 5),
+            "nome serie TV/ 2' Season/ep06.avi" to (2 to 6),
+            "nome serie TV/ 1 Season/ep07.avi" to (1 to 7),
+            "nome serie TV/ 1° Stagione/ep08.avi" to (1 to 8),
+        )
+        for ((path, expected) in variants) {
+            val parsed = SmbFilenameParser.parseMediaFile(path, ServerMediaKind.MIXED)
+            assertTrue(parsed.isEpisode, "Expected episode for $path")
+            assertEquals("nome serie TV", parsed.title, "Show title mismatch for $path")
+            assertEquals(expected.first, parsed.season, "Season mismatch for $path")
+            assertEquals(expected.second, parsed.episode, "Episode mismatch for $path")
+        }
+
+        // Bare generic folder names MUST NOT be treated as season folders
+        assertNull(SmbFilenameParser.parseSeasonFolderNumber("Serie TV"))
+        assertNull(SmbFilenameParser.parseSeasonFolderNumber("Series"))
+        assertNull(SmbFilenameParser.parseSeasonFolderNumber("Telefilm"))
+
+        // Telefilm folder infers SERIES kind and is treated as generic library container dir
+        assertEquals(ServerMediaKind.SERIES, SmbFilenameParser.inferLibraryKindFromFolderName("Telefilm"))
+        assertEquals(ServerMediaKind.SERIES, SmbFilenameParser.inferLibraryKindFromFolderName("Serie TV"))
+        val telefilmEp = SmbFilenameParser.parseMediaFile(
+            relativePath = "Telefilm/Breaking Bad/1° Serie/01.avi",
+            libraryKind = ServerMediaKind.SERIES,
+        )
+        assertTrue(telefilmEp.isEpisode)
+        assertEquals("Breaking Bad", telefilmEp.title)
+        assertEquals(1, telefilmEp.season)
+        assertEquals(1, telefilmEp.episode)
+
+        // Zero cross-show collision when two different shows both have "1° Serie" / "1' Season" folders
+        val showAlpha = SmbFilenameParser.parseMediaFile("Show Alpha/ 1° Serie/01.avi", ServerMediaKind.SERIES)
+        val showBeta = SmbFilenameParser.parseMediaFile("Show Beta/ 1° Serie/01.avi", ServerMediaKind.SERIES)
+        assertEquals("Show Alpha", showAlpha.title)
+        assertEquals("Show Beta", showBeta.title)
+        assertTrue(showAlpha.title != showBeta.title)
+
+        // Xvid / DivX video codec parsing
+        val xvidMovie = SmbFilenameParser.parseMediaFile(
+            relativePath = "Movies/Classic.Film.2006.DVDRip.XviD.AC3.avi",
+            libraryKind = ServerMediaKind.MOVIE,
+        )
+        assertEquals("Xvid", xvidMovie.quality.videoCodec)
+        assertEquals("AC3", xvidMovie.quality.audioCodec)
+        assertEquals("AVI", xvidMovie.quality.container)
+
+        val divxMovie = SmbFilenameParser.parseMediaFile(
+            relativePath = "Movies/Retro.2004.DivX.avi",
+            libraryKind = ServerMediaKind.MOVIE,
+        )
+        assertEquals("DivX", divxMovie.quality.videoCodec)
+    }
 }

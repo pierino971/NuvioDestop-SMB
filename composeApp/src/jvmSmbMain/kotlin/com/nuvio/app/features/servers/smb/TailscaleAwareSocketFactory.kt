@@ -127,7 +127,7 @@ internal class TailscaleAwareSocketFactory(
             val userBytes = "nuvio".encodeToByteArray()
             require(tokenBytes.size in 1..255) { "Invalid SOCKS5 auth token length" }
 
-            val socket = Socket()
+            val socket = Socket().apply { tcpNoDelay = true }
             try {
                 socket.connect(InetSocketAddress("127.0.0.1", proxyPort), connectTimeoutMs)
                 socket.soTimeout = connectTimeoutMs

@@ -74,14 +74,16 @@ class TailscaleAwareSocketFactoryTest {
                 directConnectTimeoutMs = 500,
             )
 
-            // 1. Tailscale IP must route through SOCKS5
+            // 1. Tailscale IP must route through SOCKS5 with TCP_NODELAY enabled (eliminates 40ms Nagle stalls)
             factory.createSocket("100.64.10.2", 445).use { sock ->
+                assertEquals(true, sock.tcpNoDelay, "SOCKS5 socket must enable tcpNoDelay")
                 val banner = sock.getInputStream().readAllBytes().decodeToString()
                 assertEquals("PROXY", banner)
             }
 
-            // 2. Reachable direct LAN socket connects directly
+            // 2. Reachable direct LAN socket connects directly with TCP_NODELAY enabled
             factory.createSocket("127.0.0.1", directServer.localPort).use { sock ->
+                assertEquals(true, sock.tcpNoDelay, "Direct LAN socket must enable tcpNoDelay")
                 val banner = sock.getInputStream().readAllBytes().decodeToString()
                 assertEquals("DIRECT", banner)
             }

@@ -98,10 +98,16 @@ internal fun defaultExoNativeMemoryEnabledFor(
     isLowRam: Boolean,
 ): Boolean = sdkInt >= ANDROID_API_O && isLowRam
 
+/**
+ * Keep libmpv zero-copy hardware `mediacodec` Surface rendering by default on all devices;
+ * forcing `vf=format=yuv420p` drops to CPU `mediacodec-copy` + `swscale` and causes continuous
+ * frame stutter on 1080p/4K content on Cortex-A53 / Mali-450 boxes. Users can still enable the
+ * setting toggle manually if a specific driver has swapped UV planes.
+ */
 internal fun defaultAndroidLibmpvYuv420pEnabledFor(
     sdkInt: Int,
     isAmlogic: Boolean,
-): Boolean = sdkInt <= ANDROID_API_P || isAmlogic
+): Boolean = false
 
 internal fun isLegacyPcmAudioDeviceFor(
     sdkInt: Int,

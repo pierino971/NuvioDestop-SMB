@@ -11,8 +11,10 @@ import com.nuvio.app.features.servers.ServerConnection
 import com.nuvio.app.features.servers.ServerEpisode
 import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
+import com.nuvio.app.features.servers.ServerFileDetailEntry
 import com.nuvio.app.features.servers.ServerIndexEntry
 import com.nuvio.app.features.servers.ServerItemDetails
+import com.nuvio.app.features.servers.ServerItemFileDetails
 import com.nuvio.app.features.servers.ServerItemRef
 import com.nuvio.app.features.servers.ServerLibrary
 import com.nuvio.app.features.servers.ServerMediaKind
@@ -839,11 +841,258 @@ internal class SmbProvider(
         throw ServerException(ServerFailure.NOT_FOUND, "No playable SMB files for $itemId")
     }
 
+    override suspend fun fileDetails(
+        session: ServerSession,
+        itemId: String,
+        season: Int?,
+        episode: Int?,
+    ): ServerItemFileDetails? = withContext(ioDispatcher) {
+        val index = cachedIndexOrLoad(session.connection.id) ?: return@withContext null
+        val shareUrl = runCatching { SmbLocation.parse(session.connection.address).location.canonicalUrl }
+            .getOrDefault(session.connection.address)
+        val selectedIds = activeSelectedLibraryIds(session.connection)
+        val librariesToScan = if (!selectedIds.isNullOrEmpty()) {
+            val selected = index.libraries.filterKeys { it in selectedIds }.values
+            selected.ifEmpty { index.libraries.values }
+        } else {
+            index.libraries.values
+        }
+
+        // 1. Movie match
+        for (lib in librariesToScan) {
+            lib.movies.firstOrNull { it.id == itemId }?.let { movie ->
+                val files = movie.files.map { file -> file.toDetailEntry() }
+                return@withContext ServerItemFileDetails(
+                    serverName = session.connection.name,
+                    providerName = displayName,
+                    shareOrServerUrl = shareUrl,
+                    libraryName = lib.name,
+                    libraryKind = lib.kind,
+                    folderPaths = extractFolderPaths(files.map { it.relativePath }),
+                    displayTitle = movie.displayTitle,
+                    parsedTitle = movie.parsedTitle,
+                    parsedYear = movie.parsedYear,
+                    externalIds = movie.externalIds.toTrackingExternalIds(),
+                    tmdbMatched = movie.metadata.tmdbEnriched || movie.externalIds.tmdb != null,
+                    localArtworkPaths = listOfNotNull(
+                        movie.localPosterPath?.let { "Poster: $it" },
+                        movie.localBackdropPath?.let { "Backdrop: $it" },
+                        movie.localLogoPath?.let { "Logo: $it" },
+                    ),
+                    files = files,
+                )
+            }
+        }
+
+        // 2. Series match (aggregate merged series across libraries in this connection without any SMB network I/O)
+        for (lib in librariesToScan) {
+            lib.series.firstOrNull { it.id == itemId }?.let { primarySeries ->
+                val matchedSeries = mutableListOf(lib to primarySeries)
+                val combinedSeasons = primarySeries.episodes.mapTo(mutableSetOf()) { it.season }
+                var combinedIds = primarySeries.externalIds
+                for (otherLib in librariesToScan) {
+                    if (otherLib.kind == ServerMediaKind.MOVIE) continue
+                    for (otherShow in otherLib.series) {
+                        if (otherShow.id == primarySeries.id && otherLib.libraryId == lib.libraryId) continue
+                        val otherSeasons = otherShow.episodes.mapTo(mutableSetOf()) { it.season }
+                        if (smbSeriesCanMerge(
+                                aIds = combinedIds,
+                                aTitle = primarySeries.displayTitle,
+                                aYear = primarySeries.displayYear,
+                                aSeasons = combinedSeasons,
+                                bIds = otherShow.externalIds,
+                                bTitle = otherShow.displayTitle,
+                                bYear = otherShow.displayYear,
+                                bSeasons = otherSeasons,
+                            )
+                        ) {
+                            matchedSeries += otherLib to otherShow
+                            combinedIds = combinedIds.mergeMissing(otherShow.externalIds)
+                            combinedSeasons += otherSeasons
+                        }
+                    }
+                }
+                val episodeEntries = linkedMapOf<String, ServerFileDetailEntry>()
+                matchedSeries
+                    .flatMap { (_, show) -> show.episodes }
+                    .filter { ep ->
+                        (season == null || ep.season == season) &&
+                            (episode == null || ep.episode == episode)
+                    }
+                    .sortedWith(compareBy<SmbIndexedEpisode> { it.season }.thenBy { it.episode })
+                    .forEach { ep ->
+                        ep.files.forEach { file ->
+                            val key = "${ep.season}:${ep.episode}:${normalizeSmbRelativePath(file.relativePath).lowercase()}"
+                            if (key !in episodeEntries) {
+                                episodeEntries[key] = file.toDetailEntry(
+                                    season = ep.season,
+                                    episode = ep.episode,
+                                    episodeTitle = ep.title,
+                                )
+                            }
+                        }
+                    }
+                val files = episodeEntries.values.toList()
+                val libNames = matchedSeries.map { it.first.name }.distinct().joinToString(" · ")
+                val localArt = buildList {
+                    matchedSeries.firstNotNullOfOrNull { it.second.localPosterPath }?.let { add("Poster: $it") }
+                    matchedSeries.firstNotNullOfOrNull { it.second.localBackdropPath }?.let { add("Backdrop: $it") }
+                    matchedSeries.firstNotNullOfOrNull { it.second.localLogoPath }?.let { add("Logo: $it") }
+                }
+                return@withContext ServerItemFileDetails(
+                    serverName = session.connection.name,
+                    providerName = displayName,
+                    shareOrServerUrl = shareUrl,
+                    libraryName = libNames.ifBlank { lib.name },
+                    libraryKind = lib.kind,
+                    folderPaths = extractFolderPaths(files.map { it.relativePath }),
+                    displayTitle = primarySeries.displayTitle,
+                    parsedTitle = primarySeries.parsedTitle,
+                    parsedYear = primarySeries.parsedYear,
+                    externalIds = combinedIds.toTrackingExternalIds(),
+                    tmdbMatched = matchedSeries.any { it.second.metadata.tmdbEnriched } || combinedIds.tmdb != null,
+                    localArtworkPaths = localArt,
+                    files = files,
+                )
+            }
+        }
+
+        // 3. Direct episode ID match
+        for (lib in librariesToScan) {
+            for (series in lib.series) {
+                val matchedEpisode = series.episodes.firstOrNull { it.id == itemId } ?: continue
+                val files = matchedEpisode.files.map { file ->
+                    file.toDetailEntry(
+                        season = matchedEpisode.season,
+                        episode = matchedEpisode.episode,
+                        episodeTitle = matchedEpisode.title,
+                    )
+                }
+                return@withContext ServerItemFileDetails(
+                    serverName = session.connection.name,
+                    providerName = displayName,
+                    shareOrServerUrl = shareUrl,
+                    libraryName = lib.name,
+                    libraryKind = lib.kind,
+                    folderPaths = extractFolderPaths(files.map { it.relativePath }),
+                    displayTitle = series.displayTitle,
+                    parsedTitle = series.parsedTitle,
+                    parsedYear = series.parsedYear,
+                    externalIds = series.externalIds.toTrackingExternalIds(),
+                    tmdbMatched = series.metadata.tmdbEnriched || series.externalIds.tmdb != null,
+                    localArtworkPaths = listOfNotNull(
+                        series.localPosterPath?.let { "Poster: $it" },
+                        series.localBackdropPath?.let { "Backdrop: $it" },
+                        series.localLogoPath?.let { "Logo: $it" },
+                    ),
+                    files = files,
+                )
+            }
+        }
+        null
+    }
+
+    internal fun fileDetailsForBrowseItem(
+        connectionId: String,
+        item: SmbBrowseItem,
+    ): ServerItemFileDetails {
+        val connection = ServerRepository.connection(connectionId)
+        val shareUrl = connection?.address?.let { raw ->
+            runCatching { SmbLocation.parse(raw).location.canonicalUrl }.getOrDefault(raw)
+        }.orEmpty()
+        val normalizedPath = normalizeSmbRelativePath(item.relativePath)
+        val parsed = if (!item.isDirectory) {
+            SmbFilenameParser.parseMediaFile(normalizedPath, ServerMediaKind.MIXED)
+        } else {
+            null
+        }
+        val qualityTags = if (parsed != null) {
+            listOfNotNull(
+                parsed.quality.resolution ?: item.resolution,
+                parsed.quality.hdr ?: item.hdr,
+                parsed.quality.source,
+                parsed.quality.videoCodec,
+                parsed.quality.audioCodec,
+                parsed.quality.container.takeIf { it.isNotBlank() } ?: item.container,
+                parsed.quality.edition,
+            ).distinct()
+        } else {
+            listOfNotNull(item.resolution, item.hdr, item.container)
+        }
+        val folderPath = if (item.isDirectory) {
+            normalizedPath
+        } else {
+            normalizedPath.substringBeforeLast('/', "")
+        }
+        return ServerItemFileDetails(
+            serverName = connection?.name ?: "SMB",
+            providerName = displayName,
+            shareOrServerUrl = shareUrl,
+            libraryName = "Unindexed folder",
+            folderPaths = listOf(folderPath.ifBlank { "/" }),
+            displayTitle = item.parsedTitle.ifBlank { item.name },
+            parsedTitle = parsed?.title ?: item.parsedTitle,
+            parsedYear = parsed?.year,
+            externalIds = parsed?.externalIds?.toTrackingExternalIds() ?: com.nuvio.app.features.tracking.TrackingExternalIds(),
+            tmdbMatched = null,
+            files = if (item.isDirectory) {
+                emptyList()
+            } else {
+                listOf(
+                    ServerFileDetailEntry(
+                        fileName = item.name,
+                        relativePath = normalizedPath,
+                        sizeBytes = item.sizeBytes.takeIf { it > 0L },
+                        lastModifiedEpochMs = item.lastModifiedEpochMs.takeIf { it > 0L },
+                        qualityTags = qualityTags,
+                        season = parsed?.season,
+                        episode = parsed?.episode,
+                        episodeTitle = parsed?.episodeTitle,
+                    ),
+                )
+            },
+            note = if (item.isDirectory) "Directory inside unindexed browse-only SMB folder" else null,
+        )
+    }
+
+    private fun SmbMediaFile.toDetailEntry(
+        season: Int? = null,
+        episode: Int? = null,
+        episodeTitle: String? = null,
+    ): ServerFileDetailEntry = ServerFileDetailEntry(
+        fileName = fileName,
+        relativePath = normalizeSmbRelativePath(relativePath),
+        sizeBytes = sizeBytes.takeIf { it > 0L },
+        lastModifiedEpochMs = lastModifiedEpochMs.takeIf { it > 0L },
+        qualityTags = listOfNotNull(
+            resolution,
+            hdr,
+            source,
+            videoCodec,
+            audioCodec,
+            container.takeIf { it.isNotBlank() },
+            edition,
+        ),
+        season = season,
+        episode = episode,
+        episodeTitle = episodeTitle,
+        sidecarSubtitles = subtitles.map { sub -> "${sub.label} (${sub.fileName})" },
+    )
+
+    private fun extractFolderPaths(relativePaths: List<String>): List<String> =
+        relativePaths.map { path ->
+            val norm = normalizeSmbRelativePath(path)
+            if ('/' in norm) norm.substringBeforeLast('/') else "/"
+        }.distinct().sorted()
+
     override suspend fun preparePlayback(
         session: ServerSession,
         request: ServerPlaybackRequest,
     ): ServerPlaybackSession {
         requireSupported()
+        if (!request.capabilities.allowDirectPlay) {
+            throw ServerException(ServerFailure.UNSUPPORTED, "Direct play only")
+        }
         val index = ensureAllSelectedLibrariesIndexed(session, forceRefresh = false)
         val itemId = request.target.item.itemId
         val mediaFile = findMediaFile(index, itemId, request.target.mediaSourceId)

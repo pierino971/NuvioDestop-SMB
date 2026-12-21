@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
@@ -75,6 +76,7 @@ import com.nuvio.app.core.sync.AppVisibility
 import com.nuvio.app.core.sync.ProfileSettingsSync
 import com.nuvio.app.core.sync.SyncManager
 import com.nuvio.app.core.ui.DisintegrationRequestController
+import com.nuvio.app.core.ui.MediaFileDetailsDialog
 import com.nuvio.app.core.ui.NativeTabBridge
 import com.nuvio.app.core.ui.NuvioCardDepthSurface
 import com.nuvio.app.core.ui.NuvioContinueWatchingActionSheet
@@ -138,6 +140,8 @@ import com.nuvio.app.features.library.showTrackingMembershipRewriteFeedback
 import com.nuvio.app.features.library.toLibraryItem
 import com.nuvio.app.features.library.toMetaPreview
 import com.nuvio.app.features.membership.MemberAccessRepository
+import com.nuvio.app.features.servers.MediaFileDetailsRequest
+import com.nuvio.app.features.servers.canInspectMediaFileDetails
 import com.nuvio.app.features.notifications.EpisodeReleaseNotificationsRepository
 import com.nuvio.app.features.p2p.P2pSettingsRepository
 import com.nuvio.app.features.cast.CastDevicePickerSheet
@@ -316,6 +320,7 @@ internal fun MainAppContent(
         val posterOverlayHazeState = rememberHazeState()
         var selectedContinueWatchingForActions by remember { mutableStateOf<ContinueWatchingItem?>(null) }
         var selectedContinueWatchingZoomAnchor by remember { mutableStateOf<PosterZoomAnchor?>(null) }
+        var fileDetailsRequest by remember { mutableStateOf<MediaFileDetailsRequest?>(null) }
         val libraryDisintegrationRequests = remember { DisintegrationRequestController<String>() }
         val continueWatchingDisintegrationRequests = remember { DisintegrationRequestController<String>() }
         var requestedSettingsPageName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -2202,6 +2207,21 @@ internal fun MainAppContent(
                                     },
                                 ),
                             )
+                            if (canInspectMediaFileDetails(id = preview.id, type = preview.type)) {
+                                add(
+                                    PosterZoomOverlayAction(
+                                        icon = Icons.Default.Folder,
+                                        label = stringResource(Res.string.media_file_details_action),
+                                        onSelected = {
+                                            fileDetailsRequest = MediaFileDetailsRequest.CatalogItem(
+                                                type = preview.type,
+                                                metaId = preview.id,
+                                                title = preview.name,
+                                            )
+                                        },
+                                    ),
+                                )
+                            }
                         },
                         hazeState = posterOverlayHazeState,
                         onDismissed = {
@@ -2273,6 +2293,29 @@ internal fun MainAppContent(
                                         ),
                                     )
                                 }
+                                if (canInspectMediaFileDetails(
+                                        id = item.parentMetaId,
+                                        type = item.parentMetaType,
+                                        videoId = item.videoId,
+                                    )
+                                ) {
+                                    add(
+                                        PosterZoomOverlayAction(
+                                            icon = Icons.Default.Folder,
+                                            label = stringResource(Res.string.media_file_details_action),
+                                            onSelected = {
+                                                fileDetailsRequest = MediaFileDetailsRequest.CatalogItem(
+                                                    type = item.parentMetaType,
+                                                    metaId = item.parentMetaId,
+                                                    videoId = item.videoId,
+                                                    season = item.seasonNumber,
+                                                    episode = item.episodeNumber,
+                                                    title = item.title,
+                                                )
+                                            },
+                                        ),
+                                    )
+                                }
                                 add(
                                     PosterZoomOverlayAction(
                                         icon = Icons.Default.DeleteOutline,
@@ -2317,9 +2360,34 @@ internal fun MainAppContent(
                 onMarkWatched = selectedContinueWatchingForActions
                     ?.takeIf { it.canMarkWatched() }
                     ?.let { item -> { onContinueWatchingMarkWatched(item) } },
+                onFileDetailsClick = selectedContinueWatchingForActions
+                    ?.takeIf { item ->
+                        canInspectMediaFileDetails(
+                            id = item.parentMetaId,
+                            type = item.parentMetaType,
+                            videoId = item.videoId,
+                        )
+                    }
+                    ?.let { item ->
+                        {
+                            fileDetailsRequest = MediaFileDetailsRequest.CatalogItem(
+                                type = item.parentMetaType,
+                                metaId = item.parentMetaId,
+                                videoId = item.videoId,
+                                season = item.seasonNumber,
+                                episode = item.episodeNumber,
+                                title = item.title,
+                            )
+                        }
+                    },
                 onRemove = {
                     selectedContinueWatchingForActions?.let(onContinueWatchingRemove)
                 },
+            )
+
+            MediaFileDetailsDialog(
+                request = fileDetailsRequest,
+                onDismiss = { fileDetailsRequest = null },
             )
 
             TrackingListPickerDialog(

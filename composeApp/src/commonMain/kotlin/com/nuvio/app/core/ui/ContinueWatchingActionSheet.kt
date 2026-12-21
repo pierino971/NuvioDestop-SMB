@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
@@ -36,6 +37,7 @@ import nuvio.composeapp.generated.resources.cw_action_go_to_details
 import nuvio.composeapp.generated.resources.cw_action_remove
 import nuvio.composeapp.generated.resources.cw_action_start_from_beginning
 import nuvio.composeapp.generated.resources.hero_mark_watched
+import nuvio.composeapp.generated.resources.media_file_details_action
 import nuvio.composeapp.generated.resources.play_manually
 import org.jetbrains.compose.resources.stringResource
 
@@ -50,6 +52,7 @@ fun NuvioContinueWatchingActionSheet(
     onStartFromBeginning: (() -> Unit)? = null,
     onPlayManually: (() -> Unit)? = null,
     onMarkWatched: (() -> Unit)? = null,
+    onFileDetailsClick: (() -> Unit)? = null,
     onRemove: () -> Unit,
 ) {
     if (item == null) return
@@ -105,6 +108,13 @@ fun NuvioContinueWatchingActionSheet(
                     icon = Icons.Default.CheckCircle,
                     title = stringResource(Res.string.hero_mark_watched),
                     onClick = { dismissAfter(onMarkWatched) },
+                )
+            }
+            if (onFileDetailsClick != null) {
+                NuvioBottomSheetActionRow(
+                    icon = Icons.Default.Folder,
+                    title = stringResource(Res.string.media_file_details_action),
+                    onClick = { dismissAfter(onFileDetailsClick) },
                 )
             }
             NuvioBottomSheetActionRow(

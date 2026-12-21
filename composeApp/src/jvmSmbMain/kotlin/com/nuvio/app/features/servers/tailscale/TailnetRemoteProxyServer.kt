@@ -267,8 +267,8 @@ internal class TailnetRemoteProxyServer(
                         val read = peerIn.read(buffer)
                         if (read <= 0) break
                         clientOut.write(buffer, 0, read)
-                        clientOut.flush()
                     }
+                    clientOut.flush()
                 } catch (_: SocketException) {
                 } catch (_: EOFException) {
                 } catch (_: IOException) {
@@ -326,8 +326,8 @@ internal class TailnetRemoteProxyServer(
     companion object {
         private const val MAX_WORKER_THREADS = 12
         private const val LOW_RAM_WORKER_THREADS = 6
-        private const val SOCKET_BUFFER_SIZE = 16 * 1024
-        private const val STREAM_CHUNK_SIZE = 64 * 1024
+        private const val SOCKET_BUFFER_SIZE = 64 * 1024
+        private const val STREAM_CHUNK_SIZE = 128 * 1024
         private const val MAX_HEADER_LINE_LENGTH = 8192
         private const val MAX_HEADER_COUNT = 100
 

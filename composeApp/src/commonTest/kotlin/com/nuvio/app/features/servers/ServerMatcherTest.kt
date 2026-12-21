@@ -111,4 +111,43 @@ class ServerMatcherTest {
         assertTrue(empty.streams.isEmpty())
         assertNull(empty.error)
     } }
+
+    @Test
+    fun matchTitleResolvesMoviesAndWholeSeriesWithoutEpisodeAndSupportsFallbackName() = runTest { withContext(Dispatchers.Default) {
+        val provider = FakeServerProvider().apply {
+            indexedIds["42"] = TrackingExternalIds(imdb = "tt0111161")
+            indexedIds[FakeServerProvider.SHOW_ID] = TrackingExternalIds(tmdb = 1399L)
+            titleLookup = { _, query ->
+                if (query.name == "Custom Unmatched Show") {
+                    listOf(ServerIndexEntry("custom-show-id", TrackingExternalIds(tmdb = 999999L)))
+                } else {
+                    null
+                }
+            }
+        }
+        val connection = installFakeServer(provider)
+
+        assertEquals(
+            listOf(ServerItemRef(connection.id, "42")),
+            ServerMatcher.shared.matchTitle(connection, "movie", "tt0111161"),
+        )
+        assertEquals(
+            listOf(ServerItemRef(connection.id, FakeServerProvider.SHOW_ID)),
+            ServerMatcher.shared.matchTitle(connection, "series", "tmdb:1399"),
+        )
+        // Native srv1: IDs return empty (callers fetch directly via ServerItemRef)
+        assertTrue(
+            ServerMatcher.shared.matchTitle(connection, "movie", ServerItemRef(connection.id, "42").encode()).isEmpty(),
+        )
+        // Fallback title matches when metadata isn't cached yet
+        assertEquals(
+            listOf(ServerItemRef(connection.id, "custom-show-id")),
+            ServerMatcher.shared.matchTitle(
+                connection = connection,
+                type = "series",
+                parentId = "tmdb:999999",
+                fallbackName = "Custom Unmatched Show",
+            ),
+        )
+    } }
 }

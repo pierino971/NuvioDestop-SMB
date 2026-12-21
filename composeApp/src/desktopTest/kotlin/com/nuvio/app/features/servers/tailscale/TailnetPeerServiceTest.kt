@@ -2,6 +2,8 @@ package com.nuvio.app.features.servers.tailscale
 
 import com.nuvio.app.features.library.LibraryItem
 import com.nuvio.app.features.servers.ServerConnection
+import com.nuvio.app.features.servers.ServerException
+import com.nuvio.app.features.servers.ServerFailure
 import com.nuvio.app.features.servers.ServerLibrary
 import com.nuvio.app.features.servers.ServerMediaKind
 import com.nuvio.app.features.servers.ServerPlaybackRequest
@@ -699,6 +701,38 @@ class TailnetPeerServiceTest {
             assertEquals("Dark", syncedItems.single().name)
             assertEquals("https://img.example/dark.jpg", syncedItems.single().poster)
             assertEquals(70523, syncedItems.single().tmdbId)
+
+            // preparePlayback with allowDirectPlay = false MUST throw UNSUPPORTED (no transcode loop).
+            val transcodeErr = assertFailsWith<ServerException> {
+                provider.preparePlayback(
+                    session,
+                    ServerPlaybackRequest(
+                        target = ServerPlaybackTarget(
+                            item = ServerItemRef(remoteConn.id, TailnetPeerProvider.encodeCompound(connId, "e:dark-s1e1")),
+                            mediaSourceId = "TV/Dark/S01E01.mkv",
+                        ),
+                        capabilities = ServerPlayerCapabilities(directPlayAll = true, allowDirectPlay = false),
+                    ),
+                )
+            }
+            assertEquals(ServerFailure.UNSUPPORTED, transcodeErr.failure)
+
+            // fileDetails returns series & episode-scoped metadata over Tailnet.
+            val seriesDetails = provider.fileDetails(session, TailnetPeerProvider.encodeCompound(connId, "s:show-1"))
+            assertTrue(seriesDetails != null)
+            assertEquals("Dark", seriesDetails.displayTitle)
+            assertEquals(2, seriesDetails.files.size)
+
+            val ep2Details = provider.fileDetails(
+                session,
+                TailnetPeerProvider.encodeCompound(connId, "s:show-1"),
+                season = 2,
+                episode = 1,
+            )
+            assertTrue(ep2Details != null)
+            assertEquals(1, ep2Details.files.size)
+            assertEquals(2, ep2Details.files.single().season)
+            assertEquals(1, ep2Details.files.single().episode)
         } finally {
             proxyServer.shutdown()
             hostServer.shutdown()

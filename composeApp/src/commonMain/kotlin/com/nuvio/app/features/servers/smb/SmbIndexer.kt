@@ -266,12 +266,14 @@ internal class SmbIndexer(
         val scanCompletedNow = nowMs()
         val walkMs = (scanCompletedNow - walkStartedMs).coerceAtLeast(0L)
 
-        // Fast path: if fingerprints are identical and previous index is already settled (or TMDB isn't configured), reuse!
+        // Fast path: if fingerprints are identical and previous index is already settled (or TMDB isn't configured),
+        // and no cached entry has a stale season-folder-like parsed title (e.g. "1° Serie" / "1' Season"), reuse!
         if (!forceRefresh &&
             !forceRebuildMetadata &&
             previous != null &&
             previous.kind == library.kind &&
             previous.fileFingerprints == currentFingerprints &&
+            !hasStaleSeasonTitledItem(previous) &&
             (!enricher.isConfigured() || allSettled(previous, scanCompletedNow, retryNegativeCache))
         ) {
             val slimCache = currentNfoCache.ifEmpty {
@@ -429,7 +431,15 @@ internal class SmbIndexer(
             val prev = previousMoviesById[acc.id]
                 ?: acc.files.firstNotNullOfOrNull { file ->
                     previousMovieByPath[normalizeSmbRelativePath(file.relativePath).lowercase()]
-                        ?.takeUnless { candidate -> externalIdsConflict(acc.externalIds, candidate.externalIds) }
+                        ?.takeIf { candidate ->
+                            canCarryOverByPath(
+                                accTitle = acc.parsedTitle,
+                                accIds = acc.externalIds,
+                                candidateTitle = candidate.parsedTitle,
+                                candidateIds = candidate.externalIds,
+                                isSeries = false,
+                            )
+                        }
                 }
             val nfoMeta = acc.nfo?.toRichMetadata() ?: SmbRichMetadata()
             baseMovieRebuildInputs += acc.externalIds to nfoMeta
@@ -470,7 +480,15 @@ internal class SmbIndexer(
                 ?: acc.episodes.values.firstNotNullOfOrNull { ep ->
                     ep.files.firstNotNullOfOrNull { file ->
                         previousSeriesByPath[normalizeSmbRelativePath(file.relativePath).lowercase()]
-                            ?.takeUnless { candidate -> externalIdsConflict(acc.externalIds, candidate.externalIds) }
+                            ?.takeIf { candidate ->
+                                canCarryOverByPath(
+                                    accTitle = acc.parsedTitle,
+                                    accIds = acc.externalIds,
+                                    candidateTitle = candidate.parsedTitle,
+                                    candidateIds = candidate.externalIds,
+                                    isSeries = true,
+                                )
+                            }
                     }
                 }
             val prevEpisodes = prev?.episodes.orEmpty().associateBy { it.season to it.episode }
@@ -736,10 +754,48 @@ internal class SmbIndexer(
         return LocalArt(poster, backdrop, logo)
     }
 
+    private fun hasStaleSeasonTitledItem(library: SmbIndexedLibrary): Boolean =
+        library.series.any { SmbFilenameParser.parseSeasonFolderNumber(it.parsedTitle) != null } ||
+            library.movies.any { SmbFilenameParser.parseSeasonFolderNumber(it.parsedTitle) != null }
+
     private fun externalIdsConflict(a: SmbExternalIds, b: SmbExternalIds): Boolean =
         (a.tmdb != null && b.tmdb != null && a.tmdb != b.tmdb) ||
             (a.tvdb != null && b.tvdb != null && a.tvdb != b.tvdb) ||
             (a.imdb != null && b.imdb != null && !a.imdb.equals(b.imdb, ignoreCase = true))
+
+    private fun externalIdsMatch(a: SmbExternalIds, b: SmbExternalIds): Boolean =
+        (a.tmdb != null && a.tmdb == b.tmdb) ||
+            (a.tvdb != null && a.tvdb == b.tvdb) ||
+            (!a.imdb.isNullOrBlank() && a.imdb.equals(b.imdb, ignoreCase = true))
+
+    private fun canCarryOverByPath(
+        accTitle: String,
+        accIds: SmbExternalIds,
+        candidateTitle: String,
+        candidateIds: SmbExternalIds,
+        isSeries: Boolean,
+    ): Boolean {
+        if (externalIdsConflict(accIds, candidateIds)) return false
+        if (SmbFilenameParser.parseSeasonFolderNumber(candidateTitle) != null) return false
+        if (externalIdsMatch(accIds, candidateIds)) return true
+        // Allow absorbed merged movies/series (different parsedTitle resolved to the same TMDB ID)
+        // to reuse cached TMDB metadata on incremental scans, while rejecting stale season-titled
+        // entries above (e.g. "1° Serie" / "1' Season").
+        if (candidateIds.tmdb != null || !candidateIds.imdb.isNullOrBlank() || candidateIds.tvdb != null) {
+            return true
+        }
+        val accKey = if (isSeries) {
+            SmbFilenameParser.normalizeSeriesTitleKey(accTitle)
+        } else {
+            SmbFilenameParser.normalizeTitleKey(accTitle)
+        }
+        val candidateKey = if (isSeries) {
+            SmbFilenameParser.normalizeSeriesTitleKey(candidateTitle)
+        } else {
+            SmbFilenameParser.normalizeTitleKey(candidateTitle)
+        }
+        return accKey.isNotEmpty() && accKey == candidateKey
+    }
 
     private fun buildMovieGroupKey(ids: SmbExternalIds, title: String, year: Int?): String = when {
         ids.tmdb != null -> "tmdb:${ids.tmdb}"

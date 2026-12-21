@@ -52,9 +52,11 @@ internal object SmbFilenameParser {
     private val TVDB_TAG = Regex("""[\[{]\s*tvdb(?:id)?[-=:\s]+(\d+)\s*[\]}]""", RegexOption.IGNORE_CASE)
 
     private const val SEASON_KEYWORDS =
-        """season|series|stagione|stag\.?|st\.?|staffel|saison|temporada|vol\.?|volume|cour"""
+        """season|series|serie|stagione|stag\.?|st\.?|staffel|saison|temporada|vol\.?|volume|cour"""
     private const val ORDINAL_SEASON_KEYWORDS =
-        """season|stagione|stag\.?|st\.?|saison|staffel|temporada"""
+        """season|series|serie|stagione|stag\.?|st\.?|saison|staffel|temporada"""
+    private const val ORDINAL_SUFFIX =
+        """(?:st|nd|rd|th|[aª°ºo'’′`^.])"""
     private const val ROMAN_NUMERAL_TOKEN =
         """(?:X{1,3}(?:IX|IV|V?I{0,3})|IX|IV|V?I{1,3}|V)"""
 
@@ -63,7 +65,11 @@ internal object SmbFilenameParser {
         RegexOption.IGNORE_CASE,
     )
     private val ORDINAL_SEASON_DIR_REGEX = Regex(
-        """^0*(\d{1,2})(?:st|nd|rd|th|[aª°])[\s._-]+(?:$ORDINAL_SEASON_KEYWORDS)(?=$|[\s._\-(\[])""",
+        """^0*(\d{1,2})$ORDINAL_SUFFIX[\s._-]*(?:$ORDINAL_SEASON_KEYWORDS)(?=$|[\s._\-(\[])""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val CARDINAL_SEASON_DIR_REGEX = Regex(
+        """^0*(\d{1,2})[\s._-]+(?:$ORDINAL_SEASON_KEYWORDS)(?=$|[\s._\-(\[])""",
         RegexOption.IGNORE_CASE,
     )
     private val SPECIALS_DIR_REGEX = Regex(
@@ -87,7 +93,7 @@ internal object SmbFilenameParser {
         RegexOption.IGNORE_CASE,
     )
     private val SHOW_ORDINAL_SEASON_SUFFIX = Regex(
-        """(?:^|[\s._\-(\[:]+)0*(\d{1,2})(?:st|nd|rd|th|[aª°])[\s._-]+(?:$ORDINAL_SEASON_KEYWORDS)(?=$|[\s._\-\])(\[{]).*$""",
+        """(?:^|[\s._\-(\[:]+)0*(\d{1,2})$ORDINAL_SUFFIX[\s._-]*(?:$ORDINAL_SEASON_KEYWORDS)(?=$|[\s._\-\])(\[{]).*$""",
         RegexOption.IGNORE_CASE,
     )
     private val SHOW_SHORT_SEASON_SUFFIX = Regex(
@@ -171,6 +177,8 @@ internal object SmbFilenameParser {
     private val VCODEC_H264 = Regex("""(?i)(?:^|[\s._\-\[(])(avc|x264|h\.?264)(?=$|[\s._\-\])])""")
     private val VCODEC_VP9 = Regex("""(?i)(?:^|[\s._\-\[(])(vp9)(?=$|[\s._\-\])])""")
     private val VCODEC_MPEG2 = Regex("""(?i)(?:^|[\s._\-\[(])(mpeg2)(?=$|[\s._\-\])])""")
+    private val VCODEC_XVID = Regex("""(?i)(?:^|[\s._\-\[(])(xvid)(?=$|[\s._\-\])])""")
+    private val VCODEC_DIVX = Regex("""(?i)(?:^|[\s._\-\[(])(divx)(?=$|[\s._\-\])])""")
 
     private val ACODEC_ATMOS = Regex("""(?i)(?:^|[\s._\-\[(])atmos(?=$|[\s._\-\])])""")
     private val ACODEC_TRUEHD = Regex("""(?i)(?:^|[\s._\-\[(])truehd(?=$|[\s._\-\])])""")
@@ -254,13 +262,26 @@ internal object SmbFilenameParser {
         return false
     }
 
+    private val SERIE_WORD_REGEX = Regex("""(?i)\bserie\b""")
+
     fun inferLibraryKindFromFolderName(name: String): ServerMediaKind {
         val lower = name.trim().lowercase()
         return when {
-            lower in setOf("movies", "movie", "films", "film", "cinema", "4k movies", "uhd movies", "peliculas", "filmek") ||
+            lower in setOf(
+                "tv", "tv shows", "tvshows", "shows", "series", "serie", "serie tv", "serietv",
+                "telefilm", "anime", "cartoons", "cartoni", "cartoni animati", "documentaries",
+                "documentari", "seriale", "series tv",
+            ) ||
+                lower.contains("telefilm") ||
+                lower.contains("tv show") ||
+                lower.contains("serie tv") ||
+                lower.contains("serietv") ||
+                lower.contains("series") ||
+                lower.contains("anime") ||
+                (SERIE_WORD_REGEX.containsMatchIn(lower) && !lower.contains("movie") && !lower.contains("film")) ->
+                ServerMediaKind.SERIES
+            lower in setOf("movies", "movie", "films", "film", "cinema", "4k movies", "uhd movies", "peliculas", "películas", "filmek") ||
                 lower.contains("movie") || lower.contains("film") -> ServerMediaKind.MOVIE
-            lower in setOf("tv", "tv shows", "tvshows", "shows", "series", "anime", "cartoons", "documentaries", "seriale", "serie tv") ||
-                lower.contains("tv show") || lower.contains("series") || lower.contains("anime") -> ServerMediaKind.SERIES
             else -> ServerMediaKind.MIXED
         }
     }
@@ -304,6 +325,7 @@ internal object SmbFilenameParser {
         if (SPECIALS_DIR_REGEX.matches(trimmed)) return 0
         SEASON_DIR_REGEX.find(trimmed)?.groupValues?.get(1)?.let(::parseSeasonNumberToken)?.let { return it }
         ORDINAL_SEASON_DIR_REGEX.find(trimmed)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
+        CARDINAL_SEASON_DIR_REGEX.find(trimmed)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
         return null
     }
 
@@ -371,7 +393,7 @@ internal object SmbFilenameParser {
         libraryKind: ServerMediaKind,
     ): ParsedSmbMedia {
         val normalized = relativePath.replace('\\', '/').trim('/')
-        val segments = normalized.split('/').filter { it.isNotEmpty() }
+        val segments = normalized.split('/').map { it.trim() }.filter { it.isNotEmpty() }
         val fileName = segments.lastOrNull().orEmpty()
         val parentDir = segments.getOrNull(segments.size - 2)
         val grandParentDir = segments.getOrNull(segments.size - 3)
@@ -674,6 +696,8 @@ internal object SmbFilenameParser {
             VCODEC_H264.containsMatchIn(stem) -> "H.264"
             VCODEC_VP9.containsMatchIn(stem) -> "VP9"
             VCODEC_MPEG2.containsMatchIn(stem) -> "MPEG-2"
+            VCODEC_XVID.containsMatchIn(stem) -> "Xvid"
+            VCODEC_DIVX.containsMatchIn(stem) -> "DivX"
             else -> null
         }
 
@@ -862,8 +886,10 @@ internal object SmbFilenameParser {
         val lower = dirName.trim().lowercase()
         return lower in setOf(
             "movies", "movie", "films", "film", "cinema", "4k", "uhd", "4k movies", "uhd movies",
-            "tv", "tv shows", "tvshows", "shows", "series", "anime", "cartoons", "media", "videos", "video",
-            "downloads", "library", "kids", "documentaries", "misc", "other",
+            "peliculas", "películas",
+            "tv", "tv shows", "tvshows", "shows", "series", "series tv", "serie", "serie tv", "serietv",
+            "telefilm", "anime", "cartoons", "cartoni", "cartoni animati", "media", "videos", "video",
+            "downloads", "library", "kids", "documentaries", "documentari", "misc", "other",
         )
     }
 

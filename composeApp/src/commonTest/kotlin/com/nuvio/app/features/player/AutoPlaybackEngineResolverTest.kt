@@ -229,6 +229,86 @@ class AutoPlaybackEngineResolverTest {
         assertEquals(AndroidPlaybackEngine.ExoPlayer, resolve(videoId = "", title = ""))
     }
 
+    @Test
+    fun legacyAviDivxAndXvidRouteProactivelyToLibmpvWhenAutoOrExoAutoSwitchEnabled() {
+        // Under Auto mode: .avi, .divx, Xvid/DivX in filename, URL, name, or description route straight to Libmpv.
+        assertEquals(
+            AndroidPlaybackEngine.Libmpv,
+            resolve(setting = AndroidPlaybackEngine.Auto, filename = "Classic.Film.2005.avi"),
+        )
+        assertEquals(
+            AndroidPlaybackEngine.Libmpv,
+            resolve(setting = AndroidPlaybackEngine.Auto, filename = "Old.Movie.DIVX"),
+        )
+        assertEquals(
+            AndroidPlaybackEngine.Libmpv,
+            resolve(
+                setting = AndroidPlaybackEngine.Auto,
+                sourceUrl = "http://127.0.0.1:41234/smb/tok/Movie.2007.DVDRip.avi",
+            ),
+        )
+        assertEquals(
+            AndroidPlaybackEngine.Libmpv,
+            resolve(setting = AndroidPlaybackEngine.Auto, description = "Xvid • AC3 • AVI"),
+        )
+        assertEquals(
+            AndroidPlaybackEngine.Libmpv,
+            resolve(setting = AndroidPlaybackEngine.Auto, streamName = "DVDRip.XviD.ITA.mkv"),
+        )
+
+        // Under ExoPlayer mode with autoSwitchPlaybackEngineOnError = true: proactively skips ExoPlayer 1-frame glitch.
+        assertEquals(
+            AndroidPlaybackEngine.Libmpv,
+            resolve(
+                setting = AndroidPlaybackEngine.ExoPlayer,
+                filename = "Film.XviD.AC3.avi",
+                autoSwitchPlaybackEngineOnError = true,
+            ),
+        )
+        assertEquals(
+            AndroidPlaybackEngine.Libmpv,
+            resolve(
+                setting = AndroidPlaybackEngine.ExoPlayer,
+                sourceUrl = "http://127.0.0.1:41234/smb/tok/Episode.01.avi",
+                autoSwitchPlaybackEngineOnError = true,
+            ),
+        )
+
+        // Under ExoPlayer mode with autoSwitchPlaybackEngineOnError = false: explicit setting is respected.
+        assertNull(
+            resolve(
+                setting = AndroidPlaybackEngine.ExoPlayer,
+                filename = "Film.XviD.AC3.avi",
+                autoSwitchPlaybackEngineOnError = false,
+            ),
+        )
+
+        // Explicit Libmpv returns null (no override needed).
+        assertNull(
+            resolve(
+                setting = AndroidPlaybackEngine.Libmpv,
+                filename = "Film.XviD.AC3.avi",
+                autoSwitchPlaybackEngineOnError = true,
+            ),
+        )
+
+        // Normal H.264/HEVC files and words merely containing "avi" stay untouched under ExoPlayer + autoSwitch.
+        assertNull(
+            resolve(
+                setting = AndroidPlaybackEngine.ExoPlayer,
+                filename = "Avatar.2009.1080p.BluRay.x264.AC3.mkv",
+                autoSwitchPlaybackEngineOnError = true,
+            ),
+        )
+        assertEquals(
+            AndroidPlaybackEngine.ExoPlayer,
+            resolve(
+                setting = AndroidPlaybackEngine.Auto,
+                filename = "David.Copperfield.1080p.x264.mkv",
+            ),
+        )
+    }
+
     private fun resolve(
         setting: AndroidPlaybackEngine = AndroidPlaybackEngine.Auto,
         videoId: String? = null,
@@ -238,6 +318,8 @@ class AutoPlaybackEngineResolverTest {
         title: String? = null,
         genres: List<String> = emptyList(),
         country: String? = null,
+        sourceUrl: String? = null,
+        autoSwitchPlaybackEngineOnError: Boolean = false,
     ): AndroidPlaybackEngine? = resolveAutoPlaybackEngine(
         playbackEngineSetting = setting,
         videoId = videoId,
@@ -247,5 +329,7 @@ class AutoPlaybackEngineResolverTest {
         contentTitle = title,
         genres = genres,
         country = country,
+        sourceUrl = sourceUrl,
+        autoSwitchPlaybackEngineOnError = autoSwitchPlaybackEngineOnError,
     )
 }

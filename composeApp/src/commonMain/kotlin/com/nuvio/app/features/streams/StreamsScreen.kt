@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -81,6 +82,7 @@ import androidx.compose.ui.window.PopupProperties
 import com.nuvio.app.core.build.AppFeaturePolicy
 import com.nuvio.app.core.ui.ArtworkBackdrop
 import com.nuvio.app.core.ui.LocalOnBackdrop
+import com.nuvio.app.core.ui.MediaFileDetailsDialog
 import com.nuvio.app.core.ui.NuvioBackButton
 import com.nuvio.app.core.ui.desktopPageHorizontalPaddingForWidth
 import com.nuvio.app.core.ui.NuvioBottomSheetActionRow
@@ -110,6 +112,7 @@ import com.nuvio.app.features.debrid.DirectDebridPlaybackResolver
 import com.nuvio.app.features.debrid.toastMessage
 import com.nuvio.app.features.details.MetaScreenBackgroundMode
 import com.nuvio.app.features.player.PlayerSettingsRepository
+import com.nuvio.app.features.servers.MediaFileDetailsRequest
 import com.nuvio.app.features.watchprogress.WatchProgressRepository
 import com.nuvio.app.features.watchprogress.WatchProgressEntry
 import com.nuvio.app.features.watched.WatchedRepository
@@ -192,6 +195,7 @@ fun StreamsScreen(
     val streamLinkCopiedText = stringResource(Res.string.streams_link_copied)
     val noDirectStreamLinkText = stringResource(Res.string.streams_no_direct_link)
     var streamActionsTarget by remember(videoId) { mutableStateOf<StreamActionsTarget?>(null) }
+    var fileDetailsRequest by remember(videoId) { mutableStateOf<MediaFileDetailsRequest?>(null) }
     val downloadScope = rememberCoroutineScope()
     var preferredFilterApplied by remember(videoId) { mutableStateOf(false) }
     val episodeProgress = watchProgressUiState.progressForVideo(
@@ -455,6 +459,21 @@ fun StreamsScreen(
                     effectiveResumeProgressFraction,
                 )
             },
+            onFileDetails = { stream ->
+                stream.serverTarget?.let { target ->
+                    fileDetailsRequest = MediaFileDetailsRequest.ServerItem(
+                        ref = target.item,
+                        season = seasonNumber,
+                        episode = episodeNumber,
+                        fallbackTitle = stream.streamLabel,
+                    )
+                }
+            },
+        )
+
+        MediaFileDetailsDialog(
+            request = fileDetailsRequest,
+            onDismiss = { fileDetailsRequest = null },
         )
     }
 }
@@ -1136,6 +1155,7 @@ private fun StreamActionsHost(
     onCopyLink: (StreamItem) -> Unit,
     onDownload: (StreamItem) -> Unit,
     onOpen: (StreamItem, openExternally: Boolean) -> Unit,
+    onFileDetails: (StreamItem) -> Unit,
 ) {
     if (target == null) return
 
@@ -1151,6 +1171,7 @@ private fun StreamActionsHost(
             onCopyLink = onCopyLink,
             onDownload = onDownload,
             onOpen = onOpen,
+            onFileDetails = onFileDetails,
         )
     } else {
         StreamActionsSheet(
@@ -1162,6 +1183,7 @@ private fun StreamActionsHost(
             onCopyLink = onCopyLink,
             onDownload = onDownload,
             onOpen = onOpen,
+            onFileDetails = onFileDetails,
         )
     }
 }
@@ -1183,11 +1205,21 @@ private fun DesktopStreamActionsMenu(
     onCopyLink: (StreamItem) -> Unit,
     onDownload: (StreamItem) -> Unit,
     onOpen: (StreamItem, openExternally: Boolean) -> Unit,
+    onFileDetails: (StreamItem) -> Unit,
 ) {
     val density = LocalDensity.current
     val edgeMarginPx = with(density) { 8.dp.roundToPx() }
     val menuShape = RoundedCornerShape(8.dp)
     val actions = buildList {
+        if (stream.serverTarget != null) {
+            add(
+                DesktopStreamAction(
+                    icon = Icons.Rounded.Folder,
+                    title = stringResource(Res.string.media_file_details_action),
+                    onClick = { onFileDetails(stream) },
+                ),
+            )
+        }
         add(
             DesktopStreamAction(
                 icon = Icons.Rounded.ContentCopy,
@@ -1360,6 +1392,7 @@ private fun StreamActionsSheet(
     onCopyLink: (StreamItem) -> Unit,
     onDownload: (StreamItem) -> Unit,
     onOpen: (StreamItem, openExternally: Boolean) -> Unit,
+    onFileDetails: (StreamItem) -> Unit,
 ) {
     if (stream == null) return
 
@@ -1407,6 +1440,18 @@ private fun StreamActionsSheet(
             }
 
             NuvioBottomSheetDivider()
+            if (stream.serverTarget != null) {
+                NuvioBottomSheetActionRow(
+                    icon = Icons.Rounded.Folder,
+                    title = stringResource(Res.string.media_file_details_action),
+                    onClick = {
+                        onFileDetails(stream)
+                        coroutineScope.launch {
+                            dismissNuvioBottomSheet(sheetState = sheetState, onDismiss = onDismiss)
+                        }
+                    },
+                )
+            }
             NuvioBottomSheetActionRow(
                 icon = Icons.Rounded.ContentCopy,
                 title = stringResource(Res.string.streams_copy_link),

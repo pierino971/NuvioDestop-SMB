@@ -134,12 +134,12 @@ class AndroidAvSyncAndLowRamTest {
             lowRamDevice = false,
             nativeMemoryEnabled = false,
         )
-        assertEquals(5_000, loopbackHeap.minBufferMs)
-        assertEquals(15_000, loopbackHeap.maxBufferMs)
+        assertEquals(10_000, loopbackHeap.minBufferMs)
+        assertEquals(25_000, loopbackHeap.maxBufferMs)
         assertEquals(1_500, loopbackHeap.bufferForPlaybackMs)
         assertEquals(2_500, loopbackHeap.bufferForPlaybackAfterRebufferMs)
         assertEquals(0, loopbackHeap.backBufferMs)
-        assertEquals(16 * 1024 * 1024, loopbackHeap.targetBufferBytes)
+        assertEquals(24 * 1024 * 1024, loopbackHeap.targetBufferBytes)
         assertFalse(loopbackHeap.prioritizeTimeOverSizeThresholds)
 
         val loopbackNative = NuvioExoPlayerPerformanceHelper.resolveStockLoadControlProfile(
@@ -148,6 +148,8 @@ class AndroidAvSyncAndLowRamTest {
             lowRamDevice = false,
             nativeMemoryEnabled = true,
         )
+        assertEquals(10_000, loopbackNative.minBufferMs)
+        assertEquals(25_000, loopbackNative.maxBufferMs)
         assertEquals(32 * 1024 * 1024, loopbackNative.targetBufferBytes)
 
         val lowRam = NuvioExoPlayerPerformanceHelper.resolveStockLoadControlProfile(
@@ -271,8 +273,11 @@ class AndroidAvSyncAndLowRamTest {
 
         val allModes = listOf(mode1080p60, mode1080p5994, mode1080p50, mode1080p24, mode1080p23976, mode4k23976)
 
-        // Exact 23.976 Hz wins over 24.0 Hz when both exist at active 1080p resolution.
+        // Exact 23.976 Hz wins over 24.0 Hz when both exist at active 1080p resolution (including 23.976216 fps H.264).
         assertEquals(mode1080p23976, selectBestDisplayMode(23.976f, mode1080p60, allModes))
+        assertEquals(mode1080p23976, selectBestDisplayMode(23.976216f, mode1080p60, allModes))
+        // Exact 59.94 Hz wins over 60.0 Hz when both exist.
+        assertEquals(mode1080p5994, selectBestDisplayMode(59.94006f, mode1080p60, allModes))
         // Falls back to 24.0 Hz when 23.976 Hz is absent (never picks 4K mode for a 1080p active display).
         assertEquals(
             mode1080p24,
@@ -454,9 +459,10 @@ class AndroidAvSyncAndLowRamTest {
         assertFalse(defaultExoNativeMemoryEnabledFor(sdkInt = Build.VERSION_CODES.N_MR1, isLowRam = true))
         assertFalse(defaultExoNativeMemoryEnabledFor(sdkInt = Build.VERSION_CODES.P, isLowRam = false))
 
-        // Legacy GLES color options, libmpv yuv420p default, and libass OVERLAY on API <= 28 / GLES 2.0.
-        assertTrue(defaultAndroidLibmpvYuv420pEnabledFor(sdkInt = Build.VERSION_CODES.P, isAmlogic = false))
-        assertTrue(defaultAndroidLibmpvYuv420pEnabledFor(sdkInt = Build.VERSION_CODES.R, isAmlogic = true))
+        // Legacy GLES color options, libmpv zero-copy default (yuv420p OFF to prevent CPU swscale stutter),
+        // and libass OVERLAY on API <= 28 / GLES 2.0.
+        assertFalse(defaultAndroidLibmpvYuv420pEnabledFor(sdkInt = Build.VERSION_CODES.P, isAmlogic = false))
+        assertFalse(defaultAndroidLibmpvYuv420pEnabledFor(sdkInt = Build.VERSION_CODES.R, isAmlogic = true))
         assertFalse(defaultAndroidLibmpvYuv420pEnabledFor(sdkInt = Build.VERSION_CODES.R, isAmlogic = false))
         assertTrue(shouldApplyLegacyGlesColorOptions(sdkInt = Build.VERSION_CODES.P, isAmlogic = false))
         assertEquals("OVERLAY", resolveEffectiveLibassRenderMode("ASS", tunnelingEnabled = false, sdkInt = Build.VERSION_CODES.P, glEsVersion = 0x30000))

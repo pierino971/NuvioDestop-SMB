@@ -10,15 +10,18 @@ import kotlinx.atomicfu.locks.synchronized
 internal class FakeServerProvider(
     private val movieCount: Int = 120,
     private val transcodes: Boolean = false,
+    private val supportsTranscoding: Boolean = transcodes,
+    private val directPlayBeforeFallback: Boolean = false,
 ) : ServerProvider {
     override val id: String = "fake"
     override val displayName: String = "Fake"
     override val minimumVersion: String = "1.0"
-    override val capabilities: Set<ServerCapability> = setOf(
-        ServerCapability.SEARCH,
-        ServerCapability.EXTERNAL_ID_LOOKUP,
-        ServerCapability.USER_STATE_WRITE,
-    )
+    override val capabilities: Set<ServerCapability> = buildSet {
+        add(ServerCapability.SEARCH)
+        add(ServerCapability.EXTERNAL_ID_LOOKUP)
+        add(ServerCapability.USER_STATE_WRITE)
+        if (supportsTranscoding) add(ServerCapability.TRANSCODING)
+    }
 
     val movies = MOVIE_LIBRARY
     val shows = SERIES_LIBRARY
@@ -97,7 +100,7 @@ internal class FakeServerProvider(
 
     override suspend fun preparePlayback(session: ServerSession, request: ServerPlaybackRequest): ServerPlaybackSession {
         playbackRequests += request
-        if (transcodes) {
+        if (transcodes && (!directPlayBeforeFallback || !request.capabilities.allowDirectPlay)) {
             val audio = request.audioStreamIndex ?: 1
             val subtitle = request.subtitleStreamIndex
             return ServerPlaybackSession(

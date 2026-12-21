@@ -122,12 +122,40 @@ class ServerPlaybackTest {
 
     @Test
     fun providerWithoutTranscodingHasNoFallback() = runTest {
-        val connection = installFakeServer()
+        val provider = FakeServerProvider(transcodes = false)
+        val connection = installFakeServer(provider)
         val prepared = ServerPlayback.prepare(ServerStreams.candidates(ServerItemRef(connection.id, "7")).single())
         val url = assertNotNull(prepared.playableDirectUrl)
 
+        assertFalse(ServerPlayback.canFallback(url))
+        assertFalse(ServerPlayback.canFallback(null))
+        assertFalse(ServerPlayback.canFallback(""))
+        assertFalse(ServerPlayback.canFallback("https://unknown.example/video.mkv"))
         assertNull(ServerPlayback.fallback(url))
+        assertEquals(
+            1,
+            provider.playbackRequests.size,
+            "fallback() must NOT call preparePlayback() on providers without ServerCapability.TRANSCODING",
+        )
         ServerPlayback.stop(url)
+    }
+
+    @Test
+    fun transcodingProviderAllowsFallbackFromDirectPlayOnceThenStops() = runTest {
+        val provider = FakeServerProvider(transcodes = true, supportsTranscoding = true, directPlayBeforeFallback = true)
+        val connection = installFakeServer(provider)
+        val prepared = ServerPlayback.prepare(ServerStreams.candidates(ServerItemRef(connection.id, "42")).single())
+        val directUrl = assertNotNull(prepared.playableDirectUrl)
+
+        assertTrue(ServerPlayback.canFallback(directUrl))
+        val transcoded = assertNotNull(ServerPlayback.fallback(directUrl))
+        assertEquals(ServerPlayMethod.TRANSCODE, transcoded.playMethod)
+        assertFalse(provider.playbackRequests.last().capabilities.allowDirectPlay)
+
+        // Already transcoding -> canFallback/fallback must return false/null (no infinite restart loop)
+        assertFalse(ServerPlayback.canFallback(transcoded.url))
+        assertNull(ServerPlayback.fallback(transcoded.url))
+        ServerPlayback.stop(transcoded.url)
     }
 
     @Test

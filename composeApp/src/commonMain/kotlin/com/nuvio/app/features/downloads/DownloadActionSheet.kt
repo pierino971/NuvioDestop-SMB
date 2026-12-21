@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -37,6 +38,7 @@ import nuvio.composeapp.generated.resources.action_resume
 import nuvio.composeapp.generated.resources.action_retry
 import nuvio.composeapp.generated.resources.compose_action_pause
 import nuvio.composeapp.generated.resources.cw_action_go_to_details
+import nuvio.composeapp.generated.resources.media_file_details_action
 import org.jetbrains.compose.resources.stringResource
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -48,6 +50,7 @@ internal fun DownloadActionSheet(
     onPlay: () -> Unit,
     onToggleTransfer: () -> Unit,
     onOpenDetails: () -> Unit,
+    onFileDetails: (() -> Unit)? = null,
     onDelete: () -> Unit,
 ) {
     if (item == null) return
@@ -106,6 +109,13 @@ internal fun DownloadActionSheet(
                 title = stringResource(Res.string.cw_action_go_to_details),
                 onClick = { dismissAfter(onOpenDetails) },
             )
+            if (onFileDetails != null) {
+                NuvioBottomSheetActionRow(
+                    icon = Icons.Rounded.Folder,
+                    title = stringResource(Res.string.media_file_details_action),
+                    onClick = { dismissAfter(onFileDetails) },
+                )
+            }
             NuvioBottomSheetActionRow(
                 icon = Icons.Rounded.DeleteOutline,
                 title = stringResource(Res.string.action_delete),

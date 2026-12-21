@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -87,6 +88,7 @@ import nuvio.composeapp.generated.resources.shuffle_stop
 import nuvio.composeapp.generated.resources.hero_mark_watched
 import nuvio.composeapp.generated.resources.hero_remove_from_favorites
 import nuvio.composeapp.generated.resources.hero_remove_from_library
+import nuvio.composeapp.generated.resources.media_file_details_action
 import nuvio.composeapp.generated.resources.rating_imdb
 import nuvio.composeapp.generated.resources.source_imdb
 import org.jetbrains.compose.resources.painterResource
@@ -225,6 +227,7 @@ fun DesktopDetailHero(
     onSaveClick: () -> Unit,
     onSaveLongClick: (() -> Unit)?,
     onFavoriteClick: (() -> Unit)? = null,
+    onFileDetailsClick: (() -> Unit)? = null,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val space = NuvioTokens.Space
@@ -370,6 +373,15 @@ fun DesktopDetailHero(
                         onClick = onSaveClick,
                         onLongClick = onSaveLongClick,
                     ))
+                    onFileDetailsClick?.let { onClick ->
+                        add(
+                            DetailSecondaryAction(
+                                label = stringResource(Res.string.media_file_details_action),
+                                icon = Icons.Default.Info,
+                                onClick = onClick,
+                            ),
+                        )
+                    }
                 },
                 isTablet = true,
                 onPlayClick = onPlayClick,

@@ -38,6 +38,13 @@ interface ServerProvider {
 
     suspend fun candidates(session: ServerSession, itemId: String): List<ServerCandidate>
 
+    suspend fun fileDetails(
+        session: ServerSession,
+        itemId: String,
+        season: Int? = null,
+        episode: Int? = null,
+    ): ServerItemFileDetails? = null
+
     suspend fun preparePlayback(session: ServerSession, request: ServerPlaybackRequest): ServerPlaybackSession
 
     suspend fun report(session: ServerSession, playback: ServerPlaybackSession, event: ServerPlaybackEvent) = Unit
@@ -145,6 +152,58 @@ data class ServerEpisode(
 )
 
 fun ServerProvider.supports(capability: ServerCapability): Boolean = capability in capabilities
+
+internal suspend fun ServerProvider.fileDetailsFromCandidates(
+    session: ServerSession,
+    itemId: String,
+    season: Int? = null,
+    episode: Int? = null,
+): ServerItemFileDetails? {
+    val resolvedItemId = if (season != null && episode != null) {
+        runCatching { findEpisode(session, itemId, season, episode)?.itemId }
+            .getOrNull()
+            ?: itemId
+    } else {
+        itemId
+    }
+    val itemDetails = runCatching { details(session, itemId) }.getOrNull()
+    val items = runCatching { candidates(session, resolvedItemId) }.getOrDefault(emptyList())
+    if (items.isEmpty() && itemDetails == null) return null
+    val files = items.map { candidate ->
+        val rawPath = candidate.filename?.takeIf { it.isNotBlank() }
+            ?: candidate.target.mediaSourceId?.takeIf { it.isNotBlank() }
+            ?: candidate.title
+        val fileName = rawPath.replace('\\', '/').substringAfterLast('/').ifBlank { candidate.title }
+        ServerFileDetailEntry(
+            fileName = fileName,
+            relativePath = rawPath,
+            sizeBytes = candidate.sizeBytes,
+            qualityTags = candidate.description
+                ?.split('·', '|', '\n')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() && it != fileName }
+                .orEmpty(),
+            season = season,
+            episode = episode,
+        )
+    }
+    val folders = files.mapNotNull { entry ->
+        val normalized = entry.relativePath.replace('\\', '/').trim('/')
+        if ('/' in normalized) normalized.substringBeforeLast('/') else null
+    }.distinct()
+    return ServerItemFileDetails(
+        serverName = session.connection.name,
+        providerName = displayName,
+        shareOrServerUrl = session.connection.address,
+        folderPaths = folders,
+        displayTitle = itemDetails?.meta?.name?.takeIf { it.isNotBlank() }
+            ?: items.firstOrNull()?.title
+            ?: itemId,
+        externalIds = itemDetails?.externalIds ?: TrackingExternalIds(),
+        tmdbMatched = itemDetails?.externalIds?.tmdb != null,
+        files = files,
+    )
+}
 
 private fun unsupported(): Nothing = throw ServerException(ServerFailure.UNSUPPORTED)
 

@@ -3,6 +3,10 @@ package com.nuvio.app.features.player
 /**
  * Mirrors NuvioTV's `resolveAutoInternalPlayerEngine()`: anime goes to libmpv, everything else to
  * ExoPlayer, HDR/Dolby Vision takes precedence over anime.
+ *
+ * Also proactively routes legacy ExoPlayer-incompatible containers/codecs (`.avi`, `.divx`,
+ * Xvid/DivX) straight to libmpv when either Auto mode is active or ExoPlayer is selected with
+ * [autoSwitchPlaybackEngineOnError] enabled, avoiding a 1-frame ExoPlayer failure glitch.
  */
 internal fun resolveAutoPlaybackEngine(
     playbackEngineSetting: AndroidPlaybackEngine,
@@ -13,7 +17,24 @@ internal fun resolveAutoPlaybackEngine(
     contentTitle: String?,
     genres: List<String>,
     country: String?,
+    sourceUrl: String? = null,
+    autoSwitchPlaybackEngineOnError: Boolean = false,
 ): AndroidPlaybackEngine? {
+    if (playbackEngineSetting == AndroidPlaybackEngine.Libmpv) return null
+
+    if (
+        (playbackEngineSetting == AndroidPlaybackEngine.Auto ||
+            (playbackEngineSetting == AndroidPlaybackEngine.ExoPlayer && autoSwitchPlaybackEngineOnError)) &&
+        isExoIncompatibleLegacyVideo(
+            streamFilename = streamFilename,
+            sourceUrl = sourceUrl,
+            streamName = streamName,
+            streamDescription = streamDescription,
+        )
+    ) {
+        return AndroidPlaybackEngine.Libmpv
+    }
+
     if (playbackEngineSetting != AndroidPlaybackEngine.Auto) return null
 
     val streamMetadataText = buildString {
@@ -44,7 +65,37 @@ internal fun resolveAutoPlaybackEngine(
     return AndroidPlaybackEngine.ExoPlayer
 }
 
+internal fun isExoIncompatibleLegacyVideo(
+    streamFilename: String?,
+    sourceUrl: String? = null,
+    streamName: String? = null,
+    streamDescription: String? = null,
+): Boolean {
+    val fileCandidates = listOfNotNull(
+        streamFilename?.trim()?.takeIf { it.isNotEmpty() },
+        sourceFilenameFromUrl(sourceUrl),
+    )
+    if (fileCandidates.any { name ->
+            val ext = name.substringAfterLast('.', "").lowercase()
+            ext == "avi" || ext == "divx"
+        }
+    ) {
+        return true
+    }
+    val text = buildString {
+        fileCandidates.forEach { appendLine(it) }
+        streamName?.let { appendLine(it) }
+        streamDescription?.let { appendLine(it) }
+    }
+    return text.isNotBlank() && (
+        LEGACY_EXO_INCOMPATIBLE_EXT_REGEX.containsMatchIn(text) ||
+            LEGACY_EXO_INCOMPATIBLE_CODEC_REGEX.containsMatchIn(text)
+        )
+}
+
 private val HDR_OR_DOLBY_VISION_REGEX = Regex("""(?i)\b(hdr|hdr10\+?|dv|dolby\s*vision)\b""")
+private val LEGACY_EXO_INCOMPATIBLE_EXT_REGEX = Regex("""(?i)\.(avi|divx)(?=$|[\s?#"'\]\)\}])""")
+private val LEGACY_EXO_INCOMPATIBLE_CODEC_REGEX = Regex("""(?i)(?:^|[\s._\-\[(/])(xvid|divx)(?=$|[\s._\-\])/,])""")
 
 // TMDB enrichment rewrites `country` as comma-joined ISO codes ("US, GB"), addon metadata as
 // full names ("Japan") — match whole comma-separated tokens.

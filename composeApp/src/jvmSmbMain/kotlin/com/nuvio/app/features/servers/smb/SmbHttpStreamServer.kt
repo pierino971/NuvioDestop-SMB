@@ -14,9 +14,12 @@ import java.net.SocketException
 import java.net.URLEncoder
 import java.security.SecureRandom
 import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -63,6 +66,9 @@ internal class SmbHttpStreamServer(
 
     @Volatile
     private var executor: ExecutorService? = null
+
+    @Volatile
+    private var prefetchExecutor: ExecutorService? = null
 
     val port: Int
         get() {
@@ -119,6 +125,8 @@ internal class SmbHttpStreamServer(
         acceptThread = null
         runCatching { executor?.shutdownNow() }
         executor = null
+        runCatching { prefetchExecutor?.shutdownNow() }
+        prefetchExecutor = null
     }
 
     @Synchronized
@@ -132,6 +140,11 @@ internal class SmbHttpStreamServer(
         val socket = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
         val pool = Executors.newFixedThreadPool(MAX_WORKER_THREADS) { runnable ->
             Thread(runnable, "nuvio-smb-http-${threadCounter.getAndIncrement()}").apply {
+                isDaemon = true
+            }
+        }
+        val prefetchPool = Executors.newFixedThreadPool(MAX_PREFETCH_THREADS) { runnable ->
+            Thread(runnable, "nuvio-smb-prefetch-${threadCounter.getAndIncrement()}").apply {
                 isDaemon = true
             }
         }
@@ -158,6 +171,7 @@ internal class SmbHttpStreamServer(
 
         serverSocket = socket
         executor = pool
+        prefetchExecutor = prefetchPool
         acceptThread = acceptor
         started.set(true)
         log.i { "SMB loopback streaming proxy listening on 127.0.0.1:${socket.localPort}" }
@@ -335,26 +349,54 @@ internal class SmbHttpStreamServer(
                 ANDROID_STREAM_CHUNK_SIZE
             }
             val bufferSize = minOf(contentLength, maxChunk.toLong()).toInt().coerceAtLeast(1)
-            val buffer = ByteArray(bufferSize)
-            var offset = range.start
-            var remaining = contentLength
+            val readAheadPool = prefetchExecutor?.takeIf { pool ->
+                !isSmallOrAsset &&
+                    contentLength > maxChunk.toLong() &&
+                    !pool.isShutdown
+            }
             try {
-                while (remaining > 0L) {
-                    if (offset >= totalSize) break
-                    val toRead = minOf(remaining, buffer.size.toLong()).toInt()
-                    var read = byteReader.readAt(offset, buffer, toRead)
-                    if (read == 0 && offset < totalSize) {
-                        // Distinguish transient 0-byte reads from true EOF (read < 0 or offset >= totalSize):
-                        // retry once before aborting so a transient 0-byte read doesn't truncate the response.
-                        read = byteReader.readAt(offset, buffer, toRead)
+                if (readAheadPool != null) {
+                    SmbSequentialReadAhead(
+                        reader = byteReader,
+                        startOffset = range.start,
+                        length = contentLength,
+                        totalSize = totalSize,
+                        chunkSize = bufferSize,
+                        readAheadSlots = READ_AHEAD_SLOTS,
+                        executor = readAheadPool,
+                    ).use { readAhead ->
+                        while (true) {
+                            val chunk = readAhead.takeNext()
+                            chunk.error?.let { throw it }
+                            if (chunk.length <= 0) break
+                            try {
+                                output.write(chunk.buffer, 0, chunk.length)
+                            } finally {
+                                readAhead.recycle(chunk.buffer)
+                            }
+                        }
                     }
-                    if (read <= 0) break
-                    output.write(buffer, 0, read)
-                    if (read < toRead) {
-                        output.flush()
+                } else {
+                    val buffer = ByteArray(bufferSize)
+                    var offset = range.start
+                    var remaining = contentLength
+                    while (remaining > 0L) {
+                        if (offset >= totalSize) break
+                        val toRead = minOf(remaining, buffer.size.toLong()).toInt()
+                        var read = byteReader.readAt(offset, buffer, toRead)
+                        if (read == 0 && offset < totalSize) {
+                            // Distinguish transient 0-byte reads from true EOF (read < 0 or offset >= totalSize):
+                            // retry once before aborting so a transient 0-byte read doesn't truncate the response.
+                            read = byteReader.readAt(offset, buffer, toRead)
+                        }
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        if (read < toRead) {
+                            output.flush()
+                        }
+                        offset += read
+                        remaining -= read
                     }
-                    offset += read
-                    remaining -= read
                 }
                 output.flush()
             } catch (_: SocketException) {
@@ -426,11 +468,13 @@ internal class SmbHttpStreamServer(
 
     companion object {
         private const val MAX_WORKER_THREADS = 8
-        private const val OUTPUT_BUFFER_SIZE = 16 * 1024
+        private const val MAX_PREFETCH_THREADS = 4
+        private const val OUTPUT_BUFFER_SIZE = 64 * 1024
         private const val SMALL_STREAM_CHUNK_SIZE = 64 * 1024
         private const val SMALL_ASSET_THRESHOLD_BYTES = 1024L * 1024L
         private const val DESKTOP_STREAM_CHUNK_SIZE = 1024 * 1024
-        private const val ANDROID_STREAM_CHUNK_SIZE = 256 * 1024
+        internal const val ANDROID_STREAM_CHUNK_SIZE = 512 * 1024
+        internal const val READ_AHEAD_SLOTS = 2
         private const val MAX_HEADER_LINE_LENGTH = 8192
         private const val MAX_HEADER_COUNT = 100
         private const val HEX_CHARS = "0123456789abcdef"
@@ -489,5 +533,102 @@ internal class SmbHttpStreamServer(
             "webp" -> "image/webp"
             else -> "application/octet-stream"
         }
+    }
+}
+
+/**
+ * Bounded single-producer / single-consumer async sequential read-ahead pipeline over an
+ * [SmbByteReader]. Keeps at most [readAheadSlots] prefetched chunks queued ahead of the HTTP
+ * writer using a fixed ring of `[readAheadSlots] + 1` reusable buffers (zero per-chunk GC churn),
+ * and cancels cleanly on seek or client disconnect.
+ */
+internal class SmbSequentialReadAhead(
+    private val reader: SmbByteReader,
+    startOffset: Long,
+    length: Long,
+    totalSize: Long,
+    private val chunkSize: Int,
+    readAheadSlots: Int,
+    executor: ExecutorService,
+) : Closeable {
+    internal class PrefetchChunk(
+        val buffer: ByteArray,
+        val length: Int,
+        val error: Throwable?,
+    )
+
+    private val slots = readAheadSlots.coerceAtLeast(1)
+    private val bufferCount = slots + 1
+    private val freeBuffers = ArrayBlockingQueue<ByteArray>(bufferCount).apply {
+        repeat(bufferCount) { offer(ByteArray(chunkSize)) }
+    }
+    // Capacity slots + 2 holds all bufferCount data chunks plus the terminal EOF/error sentinel without blocking.
+    private val readyChunks = ArrayBlockingQueue<PrefetchChunk>(bufferCount + 1)
+    private val cancelled = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
+    private val producerFuture: Future<*>
+
+    init {
+        producerFuture = executor.submit {
+            var offset = startOffset
+            var remaining = length
+            var failure: Throwable? = null
+            try {
+                while (!cancelled.get() && remaining > 0L && offset < totalSize) {
+                    val buf = freeBuffers.take()
+                    if (cancelled.get()) {
+                        freeBuffers.offer(buf)
+                        break
+                    }
+                    val toRead = minOf(remaining, chunkSize.toLong(), totalSize - offset).toInt()
+                    var read = reader.readAt(offset, buf, toRead)
+                    if (read == 0 && offset < totalSize && !cancelled.get()) {
+                        read = reader.readAt(offset, buf, toRead)
+                    }
+                    if (read <= 0 || cancelled.get()) {
+                        freeBuffers.offer(buf)
+                        break
+                    }
+                    offset += read
+                    remaining -= read
+                    readyChunks.put(PrefetchChunk(buf, read, null))
+                }
+            } catch (_: InterruptedException) {
+                // Cancelled during seek or socket disconnect.
+            } catch (error: Throwable) {
+                if (!cancelled.get()) {
+                    failure = error
+                }
+            } finally {
+                readyChunks.offer(PrefetchChunk(EMPTY_BYTES, -1, failure))
+            }
+        }
+    }
+
+    fun takeNext(): PrefetchChunk = readyChunks.take()
+
+    fun recycle(buffer: ByteArray) {
+        if (buffer.isNotEmpty() && !cancelled.get()) {
+            freeBuffers.offer(buffer)
+        }
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        cancelled.set(true)
+        producerFuture.cancel(true)
+        val drained = mutableListOf<PrefetchChunk>()
+        readyChunks.drainTo(drained)
+        for (chunk in drained) {
+            if (chunk.buffer.isNotEmpty()) {
+                freeBuffers.offer(chunk.buffer)
+            }
+        }
+        runCatching { producerFuture.get(CANCEL_JOIN_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+    }
+
+    companion object {
+        private val EMPTY_BYTES = ByteArray(0)
+        private const val CANCEL_JOIN_TIMEOUT_MS = 500L
     }
 }

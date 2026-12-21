@@ -11,8 +11,10 @@ import com.nuvio.app.features.servers.ServerCapability
 import com.nuvio.app.features.servers.ServerEpisode
 import com.nuvio.app.features.servers.ServerException
 import com.nuvio.app.features.servers.ServerFailure
+import com.nuvio.app.features.servers.ServerFileDetailEntry
 import com.nuvio.app.features.servers.ServerIndexEntry
 import com.nuvio.app.features.servers.ServerItemDetails
+import com.nuvio.app.features.servers.ServerItemFileDetails
 import com.nuvio.app.features.servers.ServerItemRef
 import com.nuvio.app.features.servers.ServerLibrary
 import com.nuvio.app.features.servers.ServerMediaKind
@@ -130,10 +132,89 @@ internal class TailnetPeerProvider(
         }
     }
 
+    override suspend fun fileDetails(
+        session: ServerSession,
+        itemId: String,
+        season: Int?,
+        episode: Int?,
+    ): ServerItemFileDetails? {
+        val token = parseToken(session.token)
+        val (hostedConnId, rawItemId) = decodeCompound(itemId)
+        val path = "/v1/tailnet/details?connectionId=${urlEncode(hostedConnId)}&itemId=${urlEncode(rawItemId)}"
+        val dto: TailnetItemDetailsDto = fetchJson(token.peerHost, token.servicePort, path, timeoutMs = 15_000)
+        val rawEntries = when {
+            dto.files.isNotEmpty() -> dto.files
+            dto.episodes.isNotEmpty() -> dto.episodes
+            else -> emptyList()
+        }.filter { entry ->
+            val matchesSeason = season == null || entry.season == season || (dto.files.isNotEmpty() && entry.season == 0)
+            val matchesEpisode = episode == null || entry.episode == episode || (dto.files.isNotEmpty() && entry.episode == 0)
+            matchesSeason && matchesEpisode
+        }
+        val files = rawEntries.map { entry ->
+            val relPath = entry.mediaSourceId.replace('\\', '/').trim('/').ifBlank { entry.fileName }
+            val fileName = entry.fileName.ifBlank { relPath.substringAfterLast('/') }
+            val ext = fileName.substringAfterLast('.', "").uppercase()
+            val quality = SmbFilenameParser.parseQuality(fileName.substringBeforeLast('.'), ext)
+            ServerFileDetailEntry(
+                fileName = fileName,
+                relativePath = relPath,
+                sizeBytes = entry.sizeBytes.takeIf { it > 0L },
+                qualityTags = listOfNotNull(
+                    quality.resolution,
+                    quality.hdr,
+                    quality.source,
+                    quality.videoCodec,
+                    quality.audioCodec,
+                    quality.container.takeIf { it.isNotBlank() },
+                    quality.edition,
+                ),
+                season = entry.season.takeIf { it > 0 || dto.episodes.isNotEmpty() },
+                episode = entry.episode.takeIf { it > 0 || dto.episodes.isNotEmpty() },
+                episodeTitle = entry.name.takeIf { it.isNotBlank() && it != dto.item.name },
+                sidecarSubtitles = entry.subtitles.map { sub ->
+                    val label = sub.title?.takeIf { it.isNotBlank() } ?: sub.language
+                    "$label (${sub.path.substringAfterLast('/')})"
+                },
+            )
+        }
+        val folders = files.map { entry ->
+            val norm = entry.relativePath.replace('\\', '/').trim('/')
+            if ('/' in norm) norm.substringBeforeLast('/') else "/"
+        }.distinct().sorted()
+        val localArt = listOfNotNull(
+            dto.item.localPosterPath?.let { "Poster: $it" },
+            dto.item.localBackdropPath?.let { "Backdrop: $it" },
+            dto.item.localLogoPath?.let { "Logo: $it" },
+        )
+        return ServerItemFileDetails(
+            serverName = session.connection.name,
+            providerName = displayName,
+            shareOrServerUrl = "tailnet://${token.peerHost}:${token.servicePort}",
+            libraryName = dto.libraryName,
+            libraryKind = dto.libraryKind,
+            folderPaths = folders,
+            displayTitle = dto.item.name,
+            parsedTitle = dto.parsedTitle,
+            parsedYear = dto.parsedYear ?: dto.item.year,
+            externalIds = TrackingExternalIds(
+                imdb = dto.item.externalIds.imdb,
+                tmdb = dto.item.externalIds.tmdb,
+                tvdb = dto.item.externalIds.tvdb,
+            ),
+            tmdbMatched = dto.tmdbEnriched ?: (dto.item.externalIds.tmdb != null),
+            localArtworkPaths = localArt,
+            files = files,
+        )
+    }
+
     override suspend fun preparePlayback(
         session: ServerSession,
         request: ServerPlaybackRequest,
     ): ServerPlaybackSession {
+        if (!request.capabilities.allowDirectPlay) {
+            throw ServerException(ServerFailure.UNSUPPORTED, "Direct play only")
+        }
         val token = parseToken(session.token)
         val (hostedConnId, rawItemId) = decodeCompound(request.target.item.itemId)
         val path = "/v1/tailnet/details?connectionId=${urlEncode(hostedConnId)}&itemId=${urlEncode(rawItemId)}"

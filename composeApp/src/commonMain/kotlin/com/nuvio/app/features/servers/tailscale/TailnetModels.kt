@@ -96,6 +96,11 @@ internal data class TailnetItemDetailsDto(
     val castNames: List<String> = emptyList(),
     val directorNames: List<String> = emptyList(),
     val status: String? = null,
+    val parsedTitle: String? = null,
+    val parsedYear: Int? = null,
+    val tmdbEnriched: Boolean? = null,
+    val libraryName: String? = null,
+    val libraryKind: ServerMediaKind? = null,
 )
 
 @Serializable

@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAddCheckCircle
 import androidx.compose.material.icons.filled.Shuffle
@@ -103,6 +104,7 @@ import com.nuvio.app.core.i18n.localizedEpisodeTitle
 import com.nuvio.app.core.i18n.localizedSeasonEpisodeCode
 import com.nuvio.app.core.ui.ArtworkBackdrop
 import com.nuvio.app.core.ui.LocalOnBackdrop
+import com.nuvio.app.core.ui.MediaFileDetailsDialog
 import com.nuvio.app.core.ui.NuvioBackButton
 import com.nuvio.app.core.ui.NuvioDesktopVerticalScrollbar
 import com.nuvio.app.core.ui.LocalVerticalBarPadding
@@ -168,6 +170,8 @@ import com.nuvio.app.features.shuffle.ShuffleSurface
 import com.nuvio.app.features.shuffle.rememberShuffleSave
 import com.nuvio.app.features.shuffle.shufflePrimaryAction
 import com.nuvio.app.features.profiles.ProfileRepository
+import com.nuvio.app.features.servers.MediaFileDetailsRequest
+import com.nuvio.app.features.servers.canInspectMediaFileDetails
 import com.nuvio.app.features.streams.rememberPlaybackAvailability
 import com.nuvio.app.features.streams.StreamAutoPlayPolicy
 import com.nuvio.app.features.tmdb.TmdbSettingsRepository
@@ -310,6 +314,7 @@ fun MetaDetailsScreen(
     var episodeToRate by remember(type, id) { mutableStateOf<MetaVideo?>(null) }
     val episodeOverlayHazeState = rememberHazeState()
     var selectedSeasonForActions by remember(type, id) { mutableStateOf<Int?>(null) }
+    var fileDetailsRequest by remember(type, id) { mutableStateOf<MediaFileDetailsRequest?>(null) }
     val commentsEnabled by remember {
         TraktCommentsSettings.ensureLoaded()
         TraktCommentsSettings.enabled
@@ -1421,6 +1426,17 @@ fun MetaDetailsScreen(
                                             onSaveClick = toggleSaved,
                                             onSaveLongClick = openLibraryListPicker,
                                             onFavoriteClick = if (canFavorite) toggleFavorite else null,
+                                            onFileDetailsClick = if (canInspectMediaFileDetails(meta.id, meta.type)) {
+                                                {
+                                                    fileDetailsRequest = MediaFileDetailsRequest.CatalogItem(
+                                                        type = meta.type,
+                                                        metaId = meta.id,
+                                                        title = meta.name,
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
                                         )
                                     }
                                     configuredMetaSectionItems(
@@ -1449,6 +1465,17 @@ fun MetaDetailsScreen(
                                         onSaveLongClick = openLibraryListPicker,
                                         onWatchedClick = toggleWatched,
                                         onFavoriteClick = if (canFavorite) toggleFavorite else null,
+                                        onFileDetailsClick = if (canInspectMediaFileDetails(meta.id, meta.type)) {
+                                            {
+                                                fileDetailsRequest = MediaFileDetailsRequest.CatalogItem(
+                                                    type = meta.type,
+                                                    metaId = meta.id,
+                                                    title = meta.name,
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
                                         showManualPlayOption = showManualPlayOption,
                                         preferredEpisodeSeasonNumber = seriesAction?.seasonNumber,
                                         preferredEpisodeNumber = seriesAction?.episodeNumber,
@@ -1555,6 +1582,17 @@ fun MetaDetailsScreen(
                                                             onSaveClick = toggleSaved,
                                                             onSaveLongClick = openLibraryListPicker,
                                                             onFavoriteClick = if (canFavorite) toggleFavorite else null,
+                                                            onFileDetailsClick = if (canInspectMediaFileDetails(meta.id, meta.type)) {
+                                                                {
+                                                                    fileDetailsRequest = MediaFileDetailsRequest.CatalogItem(
+                                                                        type = meta.type,
+                                                                        metaId = meta.id,
+                                                                        title = meta.name,
+                                                                    )
+                                                                }
+                                                            } else {
+                                                                null
+                                                            },
                                                         )
                                                     }
                                                 } else {
@@ -1630,6 +1668,17 @@ fun MetaDetailsScreen(
                                         onSaveLongClick = openLibraryListPicker,
                                         onWatchedClick = toggleWatched,
                                         onFavoriteClick = if (canFavorite) toggleFavorite else null,
+                                        onFileDetailsClick = if (canInspectMediaFileDetails(meta.id, meta.type)) {
+                                            {
+                                                fileDetailsRequest = MediaFileDetailsRequest.CatalogItem(
+                                                    type = meta.type,
+                                                    metaId = meta.id,
+                                                    title = meta.name,
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
                                         showManualPlayOption = showManualPlayOption,
                                         preferredEpisodeSeasonNumber = seriesAction?.seasonNumber,
                                         preferredEpisodeNumber = seriesAction?.episodeNumber,
@@ -1880,6 +1929,20 @@ fun MetaDetailsScreen(
                                     onEpisodeManualPlayClick(selectedEpisode)
                                 },
                                 ratingMedia = remember(meta, selectedEpisode) { meta.ratingReference(selectedEpisode) },
+                                onFileDetailsClick = if (canInspectMediaFileDetails(meta.id, meta.type, selectedEpisode.id)) {
+                                    {
+                                        fileDetailsRequest = MediaFileDetailsRequest.CatalogItem(
+                                            type = meta.type,
+                                            metaId = meta.id,
+                                            videoId = selectedEpisode.id,
+                                            season = selectedEpisode.season,
+                                            episode = selectedEpisode.episode,
+                                            title = meta.name,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                             )
                         }
 
@@ -1935,6 +1998,18 @@ fun MetaDetailsScreen(
                                         episodes = previousSeasonEpisodes,
                                         areCurrentlyWatched = false,
                                     )
+                                },
+                                onFileDetailsClick = if (canInspectMediaFileDetails(meta.id, meta.type)) {
+                                    {
+                                        fileDetailsRequest = MediaFileDetailsRequest.CatalogItem(
+                                            type = meta.type,
+                                            metaId = meta.id,
+                                            season = selectedSeason,
+                                            title = meta.name,
+                                        )
+                                    }
+                                } else {
+                                    null
                                 },
                             )
                         }
@@ -2244,6 +2319,24 @@ fun MetaDetailsScreen(
                             ),
                         )
                     }
+                    if (canInspectMediaFileDetails(meta.id, meta.type, selectedEpisode.id)) {
+                        add(
+                            PosterZoomOverlayAction(
+                                icon = Icons.Default.Folder,
+                                label = stringResource(Res.string.media_file_details_action),
+                                onSelected = {
+                                    fileDetailsRequest = MediaFileDetailsRequest.CatalogItem(
+                                        type = meta.type,
+                                        metaId = meta.id,
+                                        videoId = selectedEpisode.id,
+                                        season = selectedEpisode.season,
+                                        episode = selectedEpisode.episode,
+                                        title = meta.name,
+                                    )
+                                },
+                            ),
+                        )
+                    }
                 },
                 hazeState = episodeOverlayHazeState,
                 onDismissed = {
@@ -2265,6 +2358,11 @@ fun MetaDetailsScreen(
                 onDismiss = { episodeToRate = null },
             )
         }
+
+        MediaFileDetailsDialog(
+            request = fileDetailsRequest,
+            onDismiss = { fileDetailsRequest = null },
+        )
     }
 }
 
@@ -2371,6 +2469,7 @@ private fun LazyListScope.configuredMetaSectionItems(
     onSaveLongClick: (() -> Unit)?,
     onWatchedClick: () -> Unit,
     onFavoriteClick: (() -> Unit)? = null,
+    onFileDetailsClick: (() -> Unit)? = null,
     showManualPlayOption: Boolean,
     preferredEpisodeSeasonNumber: Int?,
     preferredEpisodeNumber: Int?,
@@ -2460,6 +2559,7 @@ private fun LazyListScope.configuredMetaSectionItems(
                     onSaveLongClick = onSaveLongClick,
                     onWatchedClick = onWatchedClick,
                     onFavoriteClick = onFavoriteClick,
+                    onFileDetailsClick = onFileDetailsClick,
                     showManualPlayOption = showManualPlayOption,
                     preferredEpisodeSeasonNumber = preferredEpisodeSeasonNumber,
                     preferredEpisodeNumber = preferredEpisodeNumber,
@@ -2693,6 +2793,7 @@ private fun ConfiguredMetaSections(
     onSaveLongClick: (() -> Unit)?,
     onWatchedClick: () -> Unit,
     onFavoriteClick: (() -> Unit)? = null,
+    onFileDetailsClick: (() -> Unit)? = null,
     showManualPlayOption: Boolean,
     preferredEpisodeSeasonNumber: Int?,
     preferredEpisodeNumber: Int?,
@@ -2766,6 +2867,7 @@ private fun ConfiguredMetaSections(
                     onSaveClick = onSaveClick,
                     onSaveLongClick = onSaveLongClick,
                     onFavoriteClick = onFavoriteClick,
+                    onFileDetailsClick = onFileDetailsClick,
                 )
             }
             MetaScreenSectionKey.OVERVIEW -> {

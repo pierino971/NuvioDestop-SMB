@@ -1,17 +1,17 @@
 package com.nuvio.app.features.details.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CheckCircleOutline
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.rounded.Favorite
@@ -38,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -48,14 +50,20 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.nuvio.app.core.ui.AppIconResource
+import com.nuvio.app.core.ui.DialogButton
+import com.nuvio.app.core.ui.DialogButtonStyle
+import com.nuvio.app.core.ui.DialogButtons
+import com.nuvio.app.core.ui.DialogSurface
 import com.nuvio.app.core.ui.appIconPainter
+import com.nuvio.app.core.ui.backdropControlColor
+import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.core.ui.nuvioFocusBorder
 import com.nuvio.app.core.ui.secondaryClick
-import com.nuvio.app.core.ui.backdropControlColor
 import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.action_play
 import nuvio.composeapp.generated.resources.details_actions_menu_label
@@ -65,6 +73,8 @@ import nuvio.composeapp.generated.resources.hero_mark_unwatched
 import nuvio.composeapp.generated.resources.hero_mark_watched
 import nuvio.composeapp.generated.resources.hero_remove_from_favorites
 import nuvio.composeapp.generated.resources.hero_remove_from_library
+import nuvio.composeapp.generated.resources.media_file_details_action
+import nuvio.composeapp.generated.resources.media_file_details_close
 import nuvio.composeapp.generated.resources.playback_unavailable
 import nuvio.composeapp.generated.resources.random_episode_title
 import nuvio.composeapp.generated.resources.shuffle_stop
@@ -105,12 +115,7 @@ fun DetailActionButtons(
     val iconButtonSize = buttonHeight
     val playShape = RoundedCornerShape(40.dp)
     val hapticFeedback = LocalHapticFeedback.current
-    var actionsExpanded by remember { mutableStateOf(false) }
-    val menuProgress by animateFloatAsState(
-        targetValue = if (actionsExpanded) 1f else 0f,
-        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-        label = "detail_action_menu_progress",
-    )
+    var actionsMenuOpen by remember { mutableStateOf(false) }
     val hasSecondaryActions = secondaryActions.isNotEmpty()
 
     Box(
@@ -213,60 +218,21 @@ fun DetailActionButtons(
 
             if (hasSecondaryActions) {
                 Spacer(modifier = Modifier.width(12.dp))
-                secondaryActions.forEachIndexed { index, action ->
-                    Box(
-                        modifier = Modifier
-                            .width(iconButtonSize * menuProgress)
-                            .height(iconButtonSize)
-                            .graphicsLayer {
-                                clip = menuProgress < 0.99f
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (actionsExpanded || menuProgress > 0.01f) {
-                            DetailIconAction(
-                                label = action.label,
-                                icon = action.icon,
-                                active = action.isActive,
-                                progress = menuProgress,
-                                size = iconButtonSize,
-                                onClick = {
-                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    action.onClick()
-                                },
-                                onLongClick = action.onLongClick?.let { longClick ->
-                                    {
-                                        hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        longClick()
-                                    }
-                                },
-                            )
-                        }
-                    }
-
-                    if (index != secondaryActions.lastIndex) {
-                        Spacer(modifier = Modifier.width(12.dp * menuProgress))
-                    }
-                }
-                Spacer(modifier = Modifier.width(12.dp * menuProgress))
-            }
-
-            if (hasSecondaryActions) {
                 Surface(
                     modifier = Modifier
                         .size(iconButtonSize)
                         .nuvioFocusBorder(CircleShape)
                         .clickable(role = Role.Button) {
                             hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            actionsExpanded = !actionsExpanded
+                            actionsMenuOpen = true
                         },
                     shape = CircleShape,
-                    color = if (actionsExpanded) {
+                    color = if (actionsMenuOpen) {
                         MaterialTheme.colorScheme.onBackground
                     } else {
                         backdropControlColor(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.82f))
                     },
-                    contentColor = if (actionsExpanded) {
+                    contentColor = if (actionsMenuOpen) {
                         MaterialTheme.colorScheme.background
                     } else {
                         MaterialTheme.colorScheme.onSurface
@@ -279,15 +245,105 @@ fun DetailActionButtons(
                         Icon(
                             imageVector = Icons.Default.MoreHoriz,
                             contentDescription = actionsMenuLabel,
-                            modifier = Modifier
-                                .size(24.dp)
-                                .graphicsLayer {
-                                    rotationZ = 90f * menuProgress
-                                },
+                            modifier = Modifier.size(24.dp),
                         )
                     }
                 }
             }
+        }
+    }
+
+    if (actionsMenuOpen && hasSecondaryActions) {
+        DetailLabeledActionsMenuDialog(
+            title = actionsMenuLabel,
+            actions = secondaryActions,
+            onDismiss = { actionsMenuOpen = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DetailLabeledActionsMenuDialog(
+    title: String,
+    actions: List<DetailSecondaryAction>,
+    onDismiss: () -> Unit,
+) {
+    val tokens = MaterialTheme.nuvio
+    val hapticFeedback = LocalHapticFeedback.current
+    DialogSurface(
+        onDismissRequest = onDismiss,
+        title = title,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            actions.forEach { action ->
+                val rowShape = tokens.shapes.compactCard
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(rowShape)
+                        .nuvioFocusBorder(rowShape)
+                        .background(
+                            if (action.isActive) {
+                                tokens.colors.accent.copy(alpha = tokens.opacity.selected)
+                            } else {
+                                tokens.colors.textPrimary.copy(alpha = tokens.opacity.subtle)
+                            },
+                        )
+                        .combinedClickable(
+                            role = Role.Button,
+                            onClick = {
+                                hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onDismiss()
+                                action.onClick()
+                            },
+                            onLongClick = action.onLongClick?.let { longClick ->
+                                {
+                                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onDismiss()
+                                    longClick()
+                                }
+                            },
+                        )
+                        .secondaryClick(
+                            action.onLongClick?.let { longClick ->
+                                {
+                                    onDismiss()
+                                    longClick()
+                                }
+                            },
+                        )
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = action.icon,
+                        contentDescription = null,
+                        tint = if (action.isActive) tokens.colors.accent else tokens.colors.textPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = action.label,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = if (action.isActive) FontWeight.SemiBold else FontWeight.Medium,
+                        color = tokens.colors.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+        DialogButtons {
+            DialogButton(
+                text = stringResource(Res.string.media_file_details_close),
+                style = DialogButtonStyle.Secondary,
+                onClick = onDismiss,
+            )
         }
     }
 }
@@ -310,6 +366,7 @@ fun DetailActions(
     onSaveClick: () -> Unit,
     onSaveLongClick: (() -> Unit)?,
     onFavoriteClick: (() -> Unit)? = null,
+    onFileDetailsClick: (() -> Unit)? = null,
 ) {
     val favoriteAction = onFavoriteClick?.let { onClick ->
         DetailSecondaryAction(
@@ -351,6 +408,15 @@ fun DetailActions(
                     onLongClick = onSaveLongClick,
                 ),
             )
+            onFileDetailsClick?.let { onClick ->
+                add(
+                    DetailSecondaryAction(
+                        label = stringResource(Res.string.media_file_details_action),
+                        icon = Icons.Default.Info,
+                        onClick = onClick,
+                    ),
+                )
+            }
         },
         isTablet = isTablet,
         primaryFocusRequester = primaryFocusRequester,

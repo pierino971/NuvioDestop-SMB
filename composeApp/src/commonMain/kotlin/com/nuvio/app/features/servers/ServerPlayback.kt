@@ -65,10 +65,19 @@ internal object ServerPlayback {
         return playback
     }
 
+    fun canFallback(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val failed = synchronized(lock) { active[url] } ?: return false
+        if (failed.isBrowseOnly) return false
+        if (failed.playback.playMethod != ServerPlayMethod.DIRECT_PLAY) return false
+        return failed.provider.supports(ServerCapability.TRANSCODING)
+    }
+
     suspend fun fallback(url: String): ServerPlaybackSession? {
         val failed = synchronized(lock) { active[url] } ?: return null
         if (failed.isBrowseOnly) return null
         if (failed.playback.playMethod != ServerPlayMethod.DIRECT_PLAY) return null
+        if (!failed.provider.supports(ServerCapability.TRANSCODING)) return null
         return restart(url, failed, audioStreamIndex = null, subtitleStreamIndex = null)
     }
 

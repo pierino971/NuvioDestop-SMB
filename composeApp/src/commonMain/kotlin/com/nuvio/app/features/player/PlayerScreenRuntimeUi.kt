@@ -329,12 +329,17 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
             resolvedAutoEngineState.value = resolveAutoPlaybackEngine(
                 playbackEngineSetting = playerSettingsUiState.androidPlaybackEngine,
                 videoId = activeVideoId,
-                streamFilename = activeTorrentFilename ?: activeStreamFilename,
+                streamFilename = activeTorrentFilename
+                    ?: activeSourceFilename
+                    ?: currentStreamFilename
+                    ?: activeStreamFilename,
                 streamName = activeStreamTitle,
                 streamDescription = activeStreamSubtitle,
                 contentTitle = title,
                 genres = playerMeta?.genres.orEmpty(),
                 country = playerMeta?.country,
+                sourceUrl = activeSourceUrl,
+                autoSwitchPlaybackEngineOnError = playerSettingsUiState.autoSwitchPlaybackEngineOnError,
             )
         }
         val resolvedAutoEngine = resolvedAutoEngineState.value
@@ -387,21 +392,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
                     }
                 },
                 onError = { message ->
-                    if (message != null && tryRefreshExpiredLinkAfterError(message)) {
-                        return@PlatformPlayerSurface
-                    }
-                    if (message != null && tryFallbackToNextSourceAfterError(message)) {
-                        return@PlatformPlayerSurface
-                    }
-                    if (message != null && !isDesktop && maybeFailoverPlaybackEngine(resolvedAutoEngine)) {
-                        return@PlatformPlayerSurface
-                    }
-                    errorMessage = message
-                    if (message != null) {
-                        scrubbingPositionMs = null
-                        controlsVisible = !playerControlsLocked
-                        removeFailedStreamFromCache()
-                    }
+                    handlePlaybackError(message = message, resolvedAutoEngine = resolvedAutoEngine)
                 },
             )
         }

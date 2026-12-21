@@ -286,6 +286,89 @@ class SmbHttpStreamServerTest {
     }
 
     @Test
+    fun asyncSequentialReadAheadStreamsLargePayloadsAndCancelsCleanlyOnDisconnect() {
+        assertEquals(512 * 1024, SmbHttpStreamServer.ANDROID_STREAM_CHUNK_SIZE)
+        assertEquals(2, SmbHttpStreamServer.READ_AHEAD_SLOTS)
+
+        // > 2 MB payload triggers SmbSequentialReadAhead on both desktop (1 MB chunk) and Android (512 KB chunk)
+        val totalSize = 2 * 1024 * 1024 + 345_678
+        val payload = ByteArray(totalSize) { idx -> ((idx * 29 + 11) and 0xFF).toByte() }
+        val readCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val closedCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val trackingSource = object : SmbRandomAccessSource {
+            override fun sizeBytes(): Long = payload.size.toLong()
+            override fun openReader(): SmbByteReader = object : SmbByteReader {
+                override fun readAt(offset: Long, buffer: ByteArray, length: Int): Int {
+                    readCalls.incrementAndGet()
+                    if (offset >= payload.size) return -1
+                    val count = minOf(length, payload.size - offset.toInt())
+                    System.arraycopy(payload, offset.toInt(), buffer, 0, count)
+                    return count
+                }
+
+                override fun close() {
+                    closedCount.incrementAndGet()
+                }
+            }
+        }
+        val handle = server.register("conn-readahead", "BigFilm.1080p.mkv", trackingSource)
+
+        // 1. Full GET matches payload byte-for-byte
+        val full = request(handle.url)
+        assertEquals(200, full.status)
+        assertContentEquals(payload, full.body)
+        assertTrue(readCalls.get() >= 3, "Expected multi-chunk read-ahead reads, got ${readCalls.get()}")
+
+        // 2. Large Range GET (> 1 MB) matches exact slice
+        val rangeStart = 123_456
+        val rangeEnd = rangeStart + 1_500_000
+        val ranged = request(handle.url, range = "bytes=$rangeStart-$rangeEnd")
+        assertEquals(206, ranged.status)
+        assertContentEquals(payload.copyOfRange(rangeStart, rangeEnd + 1), ranged.body)
+
+        // 3. Direct SmbSequentialReadAhead cancellation closes promptly and bounds prefetch slots
+        val prefetchPool = Executors.newFixedThreadPool(2)
+        try {
+            val startedReads = java.util.concurrent.atomic.AtomicInteger(0)
+            val gate = java.util.concurrent.CountDownLatch(1)
+            val slowReader = object : SmbByteReader {
+                override fun readAt(offset: Long, buffer: ByteArray, length: Int): Int {
+                    val call = startedReads.incrementAndGet()
+                    if (call == 4) {
+                        gate.await(2, java.util.concurrent.TimeUnit.SECONDS)
+                    }
+                    if (offset >= payload.size) return -1
+                    val count = minOf(length, payload.size - offset.toInt())
+                    System.arraycopy(payload, offset.toInt(), buffer, 0, count)
+                    return count
+                }
+
+                override fun close() = Unit
+            }
+            SmbSequentialReadAhead(
+                reader = slowReader,
+                startOffset = 0L,
+                length = payload.size.toLong(),
+                totalSize = payload.size.toLong(),
+                chunkSize = 256 * 1024,
+                readAheadSlots = 2,
+                executor = prefetchPool,
+            ).use { readAhead ->
+                val first = readAhead.takeNext()
+                assertNull(first.error)
+                assertEquals(256 * 1024, first.length)
+                assertContentEquals(payload.copyOfRange(0, 256 * 1024), first.buffer.copyOf(first.length))
+                readAhead.recycle(first.buffer)
+                // Closing mid-stream interrupts the producer without hanging
+                gate.countDown()
+            }
+        } finally {
+            prefetchPool.shutdownNow()
+        }
+        assertTrue(closedCount.get() >= 2)
+    }
+
+    @Test
     fun servesStatelessArtworkUrlsForOver500ItemsWithPublicCacheControlAndTokenGuard() {
         val posters = (0 until 520).associate { i ->
             val path = "Movies/Movie $i/poster.jpg"

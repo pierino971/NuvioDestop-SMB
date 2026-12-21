@@ -21,12 +21,12 @@ internal object NuvioExoPlayerPerformanceHelper {
     private const val LOCAL_FILE_MIN_BUFFER_MS = 5_000
     private const val LOCAL_FILE_MAX_BUFFER_MS = 15_000
     private const val LOCAL_FILE_TARGET_BUFFER_MB = 48
-    private const val LOOPBACK_MIN_BUFFER_MS = 5_000
-    private const val LOOPBACK_MAX_BUFFER_MS = 15_000
+    private const val LOOPBACK_MIN_BUFFER_MS = 10_000
+    private const val LOOPBACK_MAX_BUFFER_MS = 25_000
     private const val LOOPBACK_BUFFER_FOR_PLAYBACK_MS = 1_500
     private const val LOOPBACK_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_500
     private const val LOOPBACK_TARGET_BUFFER_MB = 32
-    private const val LOOPBACK_HEAP_TARGET_BUFFER_MB = 16
+    private const val LOOPBACK_HEAP_TARGET_BUFFER_MB = 24
     private const val LOW_RAM_MIN_BUFFER_MS = 10_000
     private const val LOW_RAM_MAX_BUFFER_MS = 25_000
     private const val LOW_RAM_TARGET_BUFFER_MB = 32
@@ -317,8 +317,13 @@ internal object NuvioExoPlayerPerformanceHelper {
             )
         }
         Log.i(TAG, "native load control targetMb=$targetBufferMb backBufferMs=$backBufferMs")
+        // Keep initialAllocationCount = 0 for forceNativeAllocation: DefaultAllocator.trim()
+        // explicitly skips freeAllocation() on initialAllocations[], which otherwise leaks
+        // initialAllocationCount * 64 KB out of DefaultAllocatorNative's static 32 MB arenaPool
+        // on every ExoPlayer release() cycle. With 0, allocate() still pops zero-syscall chunks
+        // from arenaPool and reset()/trim() returns 100% of them back to arenaPool.
         return DefaultLoadControl.Builder()
-            .setAllocator(DefaultAllocator(true, ALLOCATOR_SEGMENT_SIZE, 64, true))
+            .setAllocator(DefaultAllocator(true, ALLOCATOR_SEGMENT_SIZE, 0, true))
             .setTargetBufferBytes(targetBufferBytes)
             .setBufferDurationsMs(
                 minBufferMs,
