@@ -1106,10 +1106,13 @@ internal fun homeHeroLayout(
         )
     }
 
+    val maxViewportHeroHeight = viewportHeightDp?.let { (it * 0.56f).dp.coerceAtLeast(200.dp) }
+    fun capHeroHeight(base: Dp): Dp = maxViewportHeroHeight?.let { base.coerceAtMost(it) } ?: base
+
     return when {
         maxWidthDp >= 1200f -> HomeHeroLayout(
             isTablet = true,
-            heroHeight = (maxWidthDp * 0.42f).dp.coerceIn(360.dp, 440.dp),
+            heroHeight = capHeroHeight((maxWidthDp * 0.42f).dp.coerceIn(360.dp, 440.dp)),
             contentMaxWidth = 640.dp,
             contentContainerMaxWidth = maxWidthDp.dp,
             contentWidthFraction = 0.56f,
@@ -1122,7 +1125,7 @@ internal fun homeHeroLayout(
         )
         maxWidthDp >= 840f -> HomeHeroLayout(
             isTablet = true,
-            heroHeight = (maxWidthDp * 0.46f).dp.coerceIn(340.dp, 420.dp),
+            heroHeight = capHeroHeight((maxWidthDp * 0.46f).dp.coerceIn(340.dp, 420.dp)),
             contentMaxWidth = 560.dp,
             contentContainerMaxWidth = maxWidthDp.dp,
             contentWidthFraction = 0.62f,
@@ -1135,7 +1138,7 @@ internal fun homeHeroLayout(
         )
         maxWidthDp >= 600f -> HomeHeroLayout(
             isTablet = true,
-            heroHeight = (maxWidthDp * 0.58f).dp.coerceIn(320.dp, 380.dp),
+            heroHeight = capHeroHeight((maxWidthDp * 0.58f).dp.coerceIn(320.dp, 380.dp)),
             contentMaxWidth = 520.dp,
             contentContainerMaxWidth = maxWidthDp.dp,
             contentWidthFraction = 0.72f,

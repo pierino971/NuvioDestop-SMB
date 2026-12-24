@@ -2,12 +2,18 @@ package com.nuvio.app.controller
 
 import androidx.compose.ui.geometry.Rect
 import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class ControllerFocusEngineTvTest {
+
+    @BeforeTest
+    fun setUp() {
+        ControllerFocusEngine.deferNavigationToCompose = false
+    }
 
     @AfterTest
     fun tearDown() {

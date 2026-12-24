@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -26,6 +27,8 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -37,6 +40,7 @@ import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
@@ -85,6 +89,12 @@ private fun hideAndroidSoftInput(view: View?) {
 internal object AndroidTvNavigationBridge {
     @Volatile
     private var rootFocusManager: FocusManager? = null
+
+    @Volatile
+    private var rootInputModeManager: InputModeManager? = null
+
+    @Volatile
+    private var rootComposeViewRef: WeakReference<View>? = null
 
     private val keyRoutingLock = Any()
     private val keyRoutingState = TvKeyRoutingState()
@@ -167,6 +177,22 @@ internal object AndroidTvNavigationBridge {
         rootFocusManager = focusManager
     }
 
+    internal fun registerInputModeHost(inputModeManager: InputModeManager?, view: View?) {
+        rootInputModeManager = inputModeManager
+        rootComposeViewRef = view?.let { WeakReference(it) }
+    }
+
+    internal fun ensureKeyboardInputMode() {
+        val manager = rootInputModeManager ?: return
+        if (manager.inputMode != InputMode.Keyboard) {
+            runCatching { manager.requestInputMode(InputMode.Keyboard) }
+            if (manager.inputMode != InputMode.Keyboard) {
+                val view = rootComposeViewRef?.get()
+                (view as? ViewTreeObserver.OnTouchModeChangeListener)?.onTouchModeChanged(false)
+            }
+        }
+    }
+
     internal fun markKeyConsumed(keyCode: Int) {
         synchronized(keyRoutingLock) {
             keyRoutingState.markKeyConsumed(keyCode)
@@ -186,6 +212,8 @@ internal object AndroidTvNavigationBridge {
             imeGateStack.clear()
         }
         rootFocusManager = null
+        rootInputModeManager = null
+        rootComposeViewRef = null
         PlatformVirtualKeyboard.notifyKeyboardActiveChanged(false)
     }
 
@@ -227,6 +255,7 @@ internal object AndroidTvNavigationBridge {
             -> {
                 if (isRepeat) return false
                 ControllerManager.notifyNavigationInput()
+                ensureKeyboardInputMode()
                 if (!ControllerFocusEngine.deferNavigationToCompose && ControllerManager.dispatchKeyboardSelect()) {
                     markKeyConsumed(event.keyCode)
                     return true
@@ -278,6 +307,7 @@ internal object AndroidTvNavigationBridge {
         }
 
         ControllerManager.notifyNavigationInput()
+        ensureKeyboardInputMode()
 
         if (!ControllerFocusEngine.deferNavigationToCompose &&
             ControllerManager.dispatchKeyboardNavigation(direction)
@@ -288,13 +318,16 @@ internal object AndroidTvNavigationBridge {
 
         // If nothing holds Compose focus yet (e.g. first D-pad press after launch or tab change),
         // seed focus immediately into screen content so the very first remote press lands visibly.
+        // Only consume the key if focus was actually acquired; otherwise let super.dispatchKeyEvent
+        // and handleUnhandledKeyEvent proceed instead of swallowing every D-pad press forever.
         if (ComposePopupFocus.active == null && !FocusPresence.hasAnyFocus && activeFocusManager != null) {
-            activeFocusManager.clearFocus(force = true)
-            if (!ContentEntry.request()) {
-                activeFocusManager.moveFocus(FocusDirection.Next)
+            val seeded = ContentEntry.request() ||
+                activeFocusManager.moveFocus(FocusDirection.Next) ||
+                TopBarEntry.request()
+            if (seeded || FocusPresence.hasAnyFocus) {
+                markKeyConsumed(event.keyCode)
+                return true
             }
-            markKeyConsumed(event.keyCode)
-            return true
         }
 
         // Let Compose's focused key handlers (sliders, text fields, onPreviewKeyEvent, native 2D
@@ -319,6 +352,7 @@ internal object AndroidTvNavigationBridge {
             KeyEvent.KEYCODE_DPAD_DOWN -> ControllerDirection.Down
             else -> return false
         }
+        ensureKeyboardInputMode()
         val activeFocusManager = ComposePopupFocus.active ?: rootFocusManager ?: return false
         val composeDirection = when (direction) {
             ControllerDirection.Left -> FocusDirection.Left
@@ -336,11 +370,29 @@ internal object AndroidTvNavigationBridge {
             direction == ControllerDirection.Down &&
             ComposePopupFocus.active == null
         ) {
-            activeFocusManager.clearFocus(force = true)
-            if (ContentEntry.request() || activeFocusManager.moveFocus(FocusDirection.Next)) {
+            if (ContentEntry.request()) {
                 markKeyConsumed(event.keyCode)
                 return true
             }
+            activeFocusManager.clearFocus(force = true)
+            if (activeFocusManager.moveFocus(FocusDirection.Next)) {
+                markKeyConsumed(event.keyCode)
+                return true
+            }
+            if (!FocusPresence.hasAnyFocus) {
+                TopBarEntry.request()
+            }
+        }
+        if (!PlayerControllerBridge.isPlayerActive &&
+            !TopBarFocus.hasFocus &&
+            direction == ControllerDirection.Up &&
+            ComposePopupFocus.active == null &&
+            ControllerFocusEngine.isActivePageAtTopItem() &&
+            TopBarEntry.request()
+        ) {
+            ControllerFocusEngine.scrollActivePageToTop()
+            markKeyConsumed(event.keyCode)
+            return true
         }
         if (!PlayerControllerBridge.isPlayerActive &&
             ComposePopupFocus.active == null &&
@@ -361,6 +413,15 @@ internal object AndroidTvNavigationBridge {
             markKeyConsumed(event.keyCode)
             return true
         }
+        if (ComposePopupFocus.active == null && !FocusPresence.hasAnyFocus) {
+            val recovered = ContentEntry.request() ||
+                TopBarEntry.request() ||
+                activeFocusManager.moveFocus(FocusDirection.Next)
+            if (recovered || FocusPresence.hasAnyFocus) {
+                markKeyConsumed(event.keyCode)
+                return true
+            }
+        }
         return false
     }
 }
@@ -369,11 +430,15 @@ internal object AndroidTvNavigationBridge {
 actual fun PlatformKeyboardNavigationHost() {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val inputModeManager = LocalInputModeManager.current
+    val view = LocalView.current
 
-    DisposableEffect(focusManager) {
+    DisposableEffect(focusManager, inputModeManager, view) {
         AndroidTvNavigationBridge.registerFocusManager(focusManager)
+        AndroidTvNavigationBridge.registerInputModeHost(inputModeManager, view)
         onDispose {
             AndroidTvNavigationBridge.registerFocusManager(null)
+            AndroidTvNavigationBridge.registerInputModeHost(null, null)
         }
     }
 
@@ -382,6 +447,7 @@ actual fun PlatformKeyboardNavigationHost() {
     LaunchedEffect(context) {
         if (AndroidTvNavigationBridge.isAndroidTvDevice(context)) {
             ControllerManager.notifyNavigationInput()
+            AndroidTvNavigationBridge.ensureKeyboardInputMode()
         }
     }
 
@@ -399,12 +465,11 @@ actual fun PlatformKeyboardNavigationHost() {
                     ControllerFocusEngine.ensureValidFocus()
                 }
             } else if (!FocusPresence.hasAnyFocus) {
-                focusManager.clearFocus(force = true)
                 repeat(4) {
                     if (ContentEntry.request()) return@collectLatest
                     withFrameNanos { }
                 }
-                if (!FocusPresence.hasAnyFocus) {
+                if (!FocusPresence.hasAnyFocus && !TopBarFocus.hasFocus) {
                     focusManager.moveFocus(FocusDirection.Next)
                 }
             }

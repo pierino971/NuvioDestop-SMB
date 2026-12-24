@@ -76,7 +76,7 @@ fun NuvioModalBottomSheet(
         // On Android, ModalBottomSheet runs in a separate Dialog window driven by Compose focus.
         ControllerFocusEngine.deferNavigationToCompose = !isDesktop
         ControllerFocusEngine.clearFocus()
-        onDispose { ControllerFocusEngine.deferNavigationToCompose = previousDefer }
+        onDispose { ControllerFocusEngine.deferNavigationToCompose = if (isDesktop) previousDefer else true }
     }
     RegisterControllerHandler(
         key = "nuvio_bottom_sheet",

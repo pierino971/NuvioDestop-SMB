@@ -106,7 +106,15 @@ private fun RootTabPane(
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer()
-                    .focusProperties { canFocus = active }
+                    .focusProperties {
+                        // Only disable focus when inactive. Writing `canFocus = true` on a container
+                        // without its own focusTarget() overrides descendant `canFocus = false` modifiers
+                        // (such as NuvioScreen's LazyColumn nuvioContentEntry) during Compose's ancestor
+                        // walk, turning the full-screen scroll container into a focus trap.
+                        if (!active) {
+                            canFocus = false
+                        }
+                    }
                     .pointerInput(active) {
                         if (!active) {
                             awaitPointerEventScope {

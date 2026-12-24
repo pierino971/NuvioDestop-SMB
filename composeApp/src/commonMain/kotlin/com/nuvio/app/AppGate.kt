@@ -567,7 +567,7 @@ internal fun AppGate(
                 }
                 AppGateScreen.Main.name -> {
                     if (renderMainContent) {
-                        CompositionLocalProvider(LocalScreenActive provides (gateScreen == AppGateScreen.Main.name)) {
+                        CompositionLocalProvider(LocalScreenActive provides (gateScreen == AppGateScreen.Main.name && !profileOverlayVisible)) {
                             MainAppContent(
                                 initialTab = initialTab,
                                 initialRoute = initialRoute,
@@ -663,43 +663,47 @@ internal fun AppGate(
                 ) {
                     onBack?.invoke()
                 }
-                ProfileSelectionScreen(
-                    onProfileSelected = { profile ->
-                        if (
-                            !profileSelectionLoading &&
-                            (autoSkipProfileSelection || profile.profileIndex != ProfileRepository.state.value.activeProfile?.profileIndex)
-                        ) {
-                            profileSelectionLoading = true
-                            profileSelectionTransitionActive = true
-                            skipProfileSelectionEnterAnimation = false
-                            gateScope.launch {
-                                selectProfile(
-                                    profile = profile,
-                                    sync = authState is AuthState.Authenticated,
-                                )
-                                gateScreen = AppGateScreen.Main.name
-                                if (!renderMainContent) {
-                                    onActivate?.invoke(AppScreenTab.Home)
+                CompositionLocalProvider(
+                    LocalScreenActive provides (gateScreen == AppGateScreen.ProfileSelection.name && !profileSelectionLoading),
+                ) {
+                    ProfileSelectionScreen(
+                        onProfileSelected = { profile ->
+                            if (
+                                !profileSelectionLoading &&
+                                (autoSkipProfileSelection || profile.profileIndex != ProfileRepository.state.value.activeProfile?.profileIndex)
+                            ) {
+                                profileSelectionLoading = true
+                                profileSelectionTransitionActive = true
+                                skipProfileSelectionEnterAnimation = false
+                                gateScope.launch {
+                                    selectProfile(
+                                        profile = profile,
+                                        sync = authState is AuthState.Authenticated,
+                                    )
+                                    gateScreen = AppGateScreen.Main.name
+                                    if (!renderMainContent) {
+                                        onActivate?.invoke(AppScreenTab.Home)
+                                    }
                                 }
                             }
-                        }
-                    },
-                    onEditProfile = { profile ->
-                        editingProfile = profile
-                        skipProfileSelectionEnterAnimation = false
-                        gateScreen = AppGateScreen.ProfileEdit.name
-                    },
-                    onAddProfile = {
-                        editingProfile = null
-                        skipProfileSelectionEnterAnimation = false
-                        gateScreen = AppGateScreen.ProfileEdit.name
-                    },
-                    interactionEnabled = !profileSelectionLoading,
-                    onBack = onBack,
-                    activeProfileIndex = if (autoSkipProfileSelection) null else profileState.activeProfile?.profileIndex,
-                    contentVisible = !profileSelectionTransitionActive,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                        },
+                        onEditProfile = { profile ->
+                            editingProfile = profile
+                            skipProfileSelectionEnterAnimation = false
+                            gateScreen = AppGateScreen.ProfileEdit.name
+                        },
+                        onAddProfile = {
+                            editingProfile = null
+                            skipProfileSelectionEnterAnimation = false
+                            gateScreen = AppGateScreen.ProfileEdit.name
+                        },
+                        interactionEnabled = !profileSelectionLoading,
+                        onBack = onBack,
+                        activeProfileIndex = if (autoSkipProfileSelection) null else profileState.activeProfile?.profileIndex,
+                        contentVisible = !profileSelectionTransitionActive,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
                 androidx.compose.animation.AnimatedVisibility(
                     visible = profileSelectionTransitionActive,
                     enter = fadeIn(tween(180)),

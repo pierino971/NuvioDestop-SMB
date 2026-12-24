@@ -110,7 +110,7 @@ internal fun MainTabsDestination(
         } else {
             null
         }
-        val effectiveRootRouteActive = rootRouteActive && LocalScreenActive.current
+        val effectiveRootRouteActive = rootRouteActive && LocalScreenActive.current && initialHomeReady
         val tabsRouteActiveState = rememberUpdatedState(effectiveRootRouteActive)
         val navBarScrollState = rememberNuvioNavBarScrollState()
         LaunchedEffect(selectedTab) {

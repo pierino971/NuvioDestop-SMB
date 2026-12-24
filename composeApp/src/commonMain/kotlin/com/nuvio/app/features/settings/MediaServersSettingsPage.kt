@@ -1,7 +1,5 @@
 package com.nuvio.app.features.settings
 
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
@@ -35,7 +33,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.app.core.ui.NuvioLoadingIndicator
 import com.nuvio.app.core.ui.NuvioStatusModal
 import com.nuvio.app.core.ui.NuvioToastController
-import com.nuvio.app.core.ui.NuvioTokens
 import com.nuvio.app.core.ui.nuvio
 import com.nuvio.app.features.servers.ServerConnection
 import com.nuvio.app.features.servers.ServerFailure
@@ -90,42 +87,16 @@ internal fun LazyListScope.mediaServersSettingsContent(
     onServerClick: () -> Unit,
     onBackupTransferClick: (() -> Unit)? = null,
 ) {
-    item {
+    fun open(connection: ServerConnection) {
+        MediaServerSelection.connectionId = connection.id
+        onServerClick()
+    }
+
+    item(key = "media_servers_connected") {
         val uiState by remember {
             ServerRepository.ensureLoaded()
             ServerRepository.uiState
         }.collectAsStateWithLifecycle()
-        val tailscaleState by TailscaleRepository.uiState.collectAsStateWithLifecycle()
-        LaunchedEffect(tailscaleState.state) {
-            if (tailscaleState.state == TailscaleConnectionState.CONNECTED) {
-                TailnetPlatformService.refreshPeers()
-            }
-        }
-        val scope = rememberCoroutineScope()
-        val uriHandler = LocalUriHandler.current
-        @Suppress("DEPRECATION")
-        val clipboardManager = LocalClipboardManager.current
-        var lastAutoOpenedAuthUrl by remember { mutableStateOf<String?>(null) }
-        LaunchedEffect(tailscaleState.state, tailscaleState.authUrl) {
-            val url = tailscaleState.authUrl
-            if (tailscaleState.state == TailscaleConnectionState.NEEDS_LOGIN &&
-                !url.isNullOrBlank() &&
-                url != lastAutoOpenedAuthUrl
-            ) {
-                lastAutoOpenedAuthUrl = url
-                runCatching { uriHandler.openUri(url) }
-            } else if (tailscaleState.state == TailscaleConnectionState.CONNECTED ||
-                tailscaleState.state == TailscaleConnectionState.STOPPED
-            ) {
-                lastAutoOpenedAuthUrl = null
-            }
-        }
-        var confirmTailscaleLogout by remember { mutableStateOf(false) }
-        var signIn by remember { mutableStateOf<ServerSignInRequest?>(null) }
-        fun open(connection: ServerConnection) {
-            MediaServerSelection.connectionId = connection.id
-            onServerClick()
-        }
 
         SettingsSection(
             title = stringResource(Res.string.servers_section_connected),
@@ -156,8 +127,11 @@ internal fun LazyListScope.mediaServersSettingsContent(
                 }
             }
         }
+    }
 
-        Spacer(modifier = Modifier.height(NuvioTokens.Space.s16))
+    item(key = "media_servers_add") {
+        var signIn by remember { mutableStateOf<ServerSignInRequest?>(null) }
+
         SettingsSection(
             title = stringResource(Res.string.servers_section_add),
             isTablet = isTablet,
@@ -179,7 +153,48 @@ internal fun LazyListScope.mediaServersSettingsContent(
             }
         }
 
-        Spacer(modifier = Modifier.height(NuvioTokens.Space.s16))
+        signIn?.let { request ->
+            key(request.provider.id, request.existingConnection?.id) {
+                ServerSignInSheet(
+                    request = request,
+                    onConnected = { connection ->
+                        signIn = null
+                        open(connection)
+                    },
+                    onDismiss = { signIn = null },
+                )
+            }
+        }
+    }
+
+    item(key = "media_servers_tailscale") {
+        val tailscaleState by TailscaleRepository.uiState.collectAsStateWithLifecycle()
+        LaunchedEffect(tailscaleState.state) {
+            if (tailscaleState.state == TailscaleConnectionState.CONNECTED) {
+                TailnetPlatformService.refreshPeers()
+            }
+        }
+        val scope = rememberCoroutineScope()
+        val uriHandler = LocalUriHandler.current
+        @Suppress("DEPRECATION")
+        val clipboardManager = LocalClipboardManager.current
+        var lastAutoOpenedAuthUrl by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(tailscaleState.state, tailscaleState.authUrl) {
+            val url = tailscaleState.authUrl
+            if (tailscaleState.state == TailscaleConnectionState.NEEDS_LOGIN &&
+                !url.isNullOrBlank() &&
+                url != lastAutoOpenedAuthUrl
+            ) {
+                lastAutoOpenedAuthUrl = url
+                runCatching { uriHandler.openUri(url) }
+            } else if (tailscaleState.state == TailscaleConnectionState.CONNECTED ||
+                tailscaleState.state == TailscaleConnectionState.STOPPED
+            ) {
+                lastAutoOpenedAuthUrl = null
+            }
+        }
+        var confirmTailscaleLogout by remember { mutableStateOf(false) }
+
         SettingsSection(
             title = stringResource(Res.string.tailscale_section_title),
             isTablet = isTablet,
@@ -308,19 +323,6 @@ internal fun LazyListScope.mediaServersSettingsContent(
             }
         }
 
-        if (onBackupTransferClick != null) {
-            Spacer(modifier = Modifier.height(NuvioTokens.Space.s16))
-            SettingsGroup(isTablet = isTablet) {
-                SettingsNavigationRow(
-                    title = stringResource(Res.string.backup_quick_link_title),
-                    description = stringResource(Res.string.backup_quick_link_description),
-                    icon = Icons.Rounded.ImportExport,
-                    isTablet = isTablet,
-                    onClick = onBackupTransferClick,
-                )
-            }
-        }
-
         NuvioStatusModal(
             title = stringResource(Res.string.tailscale_logout_confirm_title),
             message = brandedStringResource(Res.string.tailscale_logout_confirm_message),
@@ -334,16 +336,17 @@ internal fun LazyListScope.mediaServersSettingsContent(
             },
             onDismiss = { confirmTailscaleLogout = false },
         )
+    }
 
-        signIn?.let { request ->
-            key(request.provider.id, request.existingConnection?.id) {
-                ServerSignInSheet(
-                    request = request,
-                    onConnected = { connection ->
-                        signIn = null
-                        open(connection)
-                    },
-                    onDismiss = { signIn = null },
+    if (onBackupTransferClick != null) {
+        item(key = "media_servers_backup") {
+            SettingsGroup(isTablet = isTablet) {
+                SettingsNavigationRow(
+                    title = stringResource(Res.string.backup_quick_link_title),
+                    description = stringResource(Res.string.backup_quick_link_description),
+                    icon = Icons.Rounded.ImportExport,
+                    isTablet = isTablet,
+                    onClick = onBackupTransferClick,
                 )
             }
         }

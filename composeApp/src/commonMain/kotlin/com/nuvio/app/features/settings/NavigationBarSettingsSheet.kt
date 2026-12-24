@@ -50,13 +50,15 @@ internal fun NavigationBarSettingsSheet(
     NuvioModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState) {
         LazyColumn(Modifier.fillMaxWidth().focusProperties { canFocus = false }) {
             item {
-                Text(
-                    text = stringResource(Res.string.settings_appearance_nav_bar_style),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-                )
-                NavigationBarPreview(selectedStyle, isTablet, glowEnabled)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = stringResource(Res.string.settings_appearance_nav_bar_style),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    )
+                    NavigationBarPreview(selectedStyle, isTablet, glowEnabled)
+                }
             }
             if (!isTablet) {
                 NavBarStyle.entries.forEach { style ->

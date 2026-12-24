@@ -300,7 +300,10 @@ open class MainActivity : AppCompatActivity() {
             KeyEvent.KEYCODE_MEDIA_PAUSE,
             KeyEvent.KEYCODE_MEDIA_REWIND,
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
-            -> ControllerManager.notifyNavigationInput()
+            -> {
+                ControllerManager.notifyNavigationInput()
+                AndroidTvNavigationBridge.ensureKeyboardInputMode()
+            }
         }
         val alwaysHandledCommand = when (event.keyCode) {
             KeyEvent.KEYCODE_MEDIA_STOP -> if (!isRepeat) PlayerCommand.Back else null

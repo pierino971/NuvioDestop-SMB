@@ -322,12 +322,13 @@ fun SettingsScreen(
             if (!ControllerManager.isNavigationActive.value) return@LaunchedEffect
             delay(120)
             if (TopBarFocus.hasFocus || ComposePopupFocus.active != null) return@LaunchedEffect
-            focusManager.clearFocus(force = true)
             repeat(4) {
                 if (ContentEntry.request()) return@LaunchedEffect
                 withFrameNanos { }
             }
-            focusManager.moveFocus(FocusDirection.Next)
+            if (!FocusPresence.hasAnyFocus) {
+                focusManager.moveFocus(FocusDirection.Next)
+            }
         }
 
         fun openPage(targetPage: SettingsPage) {
@@ -1467,8 +1468,9 @@ private fun SubPageEntrySlot(
             }
         }
     }
-    Box(
+    Column(
         modifier = Modifier
+            .fillMaxWidth()
             .focusRequester(requester)
             .focusProperties { canFocus = false }
             .focusTarget(),

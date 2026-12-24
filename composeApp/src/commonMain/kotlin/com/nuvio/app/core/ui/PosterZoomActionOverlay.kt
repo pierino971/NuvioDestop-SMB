@@ -225,7 +225,7 @@ fun NuvioPosterZoomActionOverlay(
         if (!isDesktop) {
             ControllerFocusEngine.clearFocus()
         }
-        onDispose { ControllerFocusEngine.deferNavigationToCompose = previous }
+        onDispose { ControllerFocusEngine.deferNavigationToCompose = if (isDesktop) previous else true }
     }
 
     DisposableEffect(source) {

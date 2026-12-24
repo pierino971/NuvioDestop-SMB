@@ -106,7 +106,7 @@ import nuvio.composeapp.generated.resources.settings_meta_background_mode_normal
 import org.jetbrains.compose.resources.stringResource
 
 internal fun LazyListScope.streamsSettingsContent(isTablet: Boolean) {
-    item {
+    item(key = "streams_badges") {
         val currentSettings by remember {
             StreamBadgeSettingsRepository.ensureLoaded()
             StreamBadgeSettingsRepository.uiState
@@ -115,7 +115,6 @@ internal fun LazyListScope.streamsSettingsContent(isTablet: Boolean) {
         var showBadgeImportDialog by rememberSaveable { mutableStateOf(false) }
         var showBadgePositionDialog by rememberSaveable { mutableStateOf(false) }
         var showPlayerBadgesDialog by rememberSaveable { mutableStateOf(false) }
-        var showBackgroundDialog by rememberSaveable { mutableStateOf(false) }
         val badgePlacementLabel = streamBadgePlacementLabel(currentSettings.badgePlacement)
 
         SettingsSection(
@@ -161,11 +160,43 @@ internal fun LazyListScope.streamsSettingsContent(isTablet: Boolean) {
             }
         }
 
-        Spacer(
-            modifier = Modifier.height(
-                if (isTablet) NuvioTokens.Space.s18 else MaterialTheme.nuvio.spacing.listGap,
-            ),
-        )
+        if (showBadgeImportDialog) {
+            BadgeUrlManagerDialog(
+                currentRules = currentRules,
+                onDismiss = { showBadgeImportDialog = false },
+            )
+        }
+
+        if (showPlayerBadgesDialog) {
+            PlayerBadgesDialog(
+                rules = currentRules,
+                selectedSource = currentSettings.playerBadgeSource,
+                onSourceSelected = { source ->
+                    StreamBadgeSettingsRepository.setPlayerBadgeSource(source)
+                    showPlayerBadgesDialog = false
+                },
+                onDismiss = { showPlayerBadgesDialog = false },
+            )
+        }
+
+        if (showBadgePositionDialog) {
+            StreamBadgePositionDialog(
+                selectedPlacement = currentSettings.badgePlacement,
+                onPlacementSelected = { placement ->
+                    StreamBadgeSettingsRepository.setBadgePlacement(placement)
+                    showBadgePositionDialog = false
+                },
+                onDismiss = { showBadgePositionDialog = false },
+            )
+        }
+    }
+
+    item(key = "streams_display") {
+        val currentSettings by remember {
+            StreamBadgeSettingsRepository.ensureLoaded()
+            StreamBadgeSettingsRepository.uiState
+        }.collectAsStateWithLifecycle()
+        var showBackgroundDialog by rememberSaveable { mutableStateOf(false) }
 
         SettingsSection(
             title = stringResource(Res.string.settings_stream_display_section),
@@ -190,25 +221,6 @@ internal fun LazyListScope.streamsSettingsContent(isTablet: Boolean) {
             }
         }
 
-        if (showBadgeImportDialog) {
-            BadgeUrlManagerDialog(
-                currentRules = currentRules,
-                onDismiss = { showBadgeImportDialog = false },
-            )
-        }
-
-        if (showPlayerBadgesDialog) {
-            PlayerBadgesDialog(
-                rules = currentRules,
-                selectedSource = currentSettings.playerBadgeSource,
-                onSourceSelected = { source ->
-                    StreamBadgeSettingsRepository.setPlayerBadgeSource(source)
-                    showPlayerBadgesDialog = false
-                },
-                onDismiss = { showPlayerBadgesDialog = false },
-            )
-        }
-
         if (showBackgroundDialog && !isTablet) {
             StreamBackgroundModeDialog(
                 selectedMode = currentSettings.backgroundMode,
@@ -217,17 +229,6 @@ internal fun LazyListScope.streamsSettingsContent(isTablet: Boolean) {
                     showBackgroundDialog = false
                 },
                 onDismiss = { showBackgroundDialog = false },
-            )
-        }
-
-        if (showBadgePositionDialog) {
-            StreamBadgePositionDialog(
-                selectedPlacement = currentSettings.badgePlacement,
-                onPlacementSelected = { placement ->
-                    StreamBadgeSettingsRepository.setBadgePlacement(placement)
-                    showBadgePositionDialog = false
-                },
-                onDismiss = { showBadgePositionDialog = false },
             )
         }
     }

@@ -225,7 +225,7 @@ object ControllerFocusEngine {
      * PlatformKeyboardNavigationHost instead of the spatial engine, which would otherwise move its
      * ring across off-screen poster nodes.
      */
-    var deferNavigationToCompose: Boolean = false
+    var deferNavigationToCompose: Boolean = !com.nuvio.app.isDesktop
 
     private val _routeGeneration = MutableStateFlow(0)
     /** Increments on every route/tab change; used to re-seed Compose focus for the new screen. */
@@ -641,6 +641,13 @@ object ControllerFocusEngine {
         val listState = entry.lazyListState
         val gridState = entry.lazyGridState
         val scrollState = entry.scrollState
+        val canScroll = when {
+            listState != null -> if (down) listState.canScrollForward else listState.canScrollBackward
+            gridState != null -> if (down) gridState.canScrollForward else gridState.canScrollBackward
+            scrollState != null -> if (down) scrollState.value < scrollState.maxValue else scrollState.value > 0
+            else -> false
+        }
+        if (!canScroll) return false
         val viewport = listState?.layoutInfo?.viewportSize?.height?.toFloat()
             ?: gridState?.layoutInfo?.viewportSize?.height?.toFloat()
             ?: 720f
@@ -653,6 +660,33 @@ object ControllerFocusEngine {
             }
         }
         return true
+    }
+
+    fun isActivePageAtTopItem(): Boolean {
+        val entry = getActiveScrollable() ?: return true
+        val listState = entry.lazyListState
+        val gridState = entry.lazyGridState
+        val scrollState = entry.scrollState
+        return when {
+            listState != null -> listState.firstVisibleItemIndex == 0
+            gridState != null -> gridState.firstVisibleItemIndex == 0
+            scrollState != null -> scrollState.value == 0
+            else -> true
+        }
+    }
+
+    fun scrollActivePageToTop() {
+        val entry = getActiveScrollable() ?: return
+        val listState = entry.lazyListState
+        val gridState = entry.lazyGridState
+        val scrollState = entry.scrollState
+        entry.scope.launch {
+            when {
+                listState != null && listState.canScrollBackward -> runCatching { listState.scrollToItem(0, 0) }
+                gridState != null && gridState.canScrollBackward -> runCatching { gridState.scrollToItem(0, 0) }
+                scrollState != null && scrollState.value > 0 -> runCatching { scrollState.scrollTo(0) }
+            }
+        }
     }
 
     /** Focuses the topmost node of a group (used by popups and sheets). */
